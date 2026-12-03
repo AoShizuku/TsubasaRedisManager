@@ -63,9 +63,9 @@
   ○ 匹配模式  [ cache:page:*              ]  [试算]
 ```
 
-两个对话框共用一个组件 `KeyScopePicker.vue`（判定与任务参数在 `lib/keyScope.ts`），
+批量 TTL、批量删除与导出三处共用一个组件 `KeyScopePicker.vue`（判定与任务参数在 `lib/keyScope.ts`），
 这一节的规则只在那里写一遍。试算不在组件里：批量对话框把 [试算] 按钮放进它的 `pattern-action` 插槽、
-把结果传给 `estimated`，作废也由对话框自己管。
+把结果传给 `estimated`，作废也由对话框自己管；导出不试算，两样都不传（[import-export](import-export.md)「作用范围」）。
 
 **显式列表**数量确定，直接写出来。没有勾选时这一项置灰并注明。
 

@@ -229,6 +229,19 @@ function openBatchDelete() {
     prefix: null,
   })
 }
+
+/**
+ * 导出勾选的 key。导出是读操作，只读会话照常可用；模式框预填浏览器当前的筛选模式，
+ * 想导「全部匹配」而不只是已加载的行，在对话框里切到模式。见 doc/frontend/import-export.md「入口」。
+ */
+function openExport() {
+  ui.openExport({
+    sessionId: props.tab.sessionId,
+    keys: selectedKeys.value,
+    pattern: pattern.value,
+    scope: 'keys',
+  })
+}
 </script>
 
 <template>
@@ -334,13 +347,14 @@ function openBatchDelete() {
     <MenuItem icon="plus" :disabled="!session || readonly" @select="ui.openCreateKey(tab.sessionId)">新建 Key…</MenuItem>
   </CtxMenu>
 
-  <!-- 勾选后浮出。只读连接下勾选照常可用（选中不是写操作），只有按钮置灰。 -->
+  <!-- 勾选后浮出。只读连接下勾选照常可用（选中不是写操作），只有写操作的按钮置灰；导出是读，照常可用。 -->
   <div v-if="selected.size" class="dt-bulkbar">
     <span class="count">已选 <b>{{ formatCount(selected.size) }}</b> 个 Key</span>
     <!-- 勾的只可能是已加载的行。想对"全部匹配"动手要用模式作用范围 —— 说出来。 -->
     <span class="scope">仅限已加载的 {{ formatCount(rows.length) }} 行</span>
 
     <span class="spacer" />
+    <Btn size="sm" icon="download" @click="openExport">导出…</Btn>
     <Btn
       size="sm"
       icon="clock"

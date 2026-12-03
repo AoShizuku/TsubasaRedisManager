@@ -4,7 +4,8 @@
 
 长耗时、可取消、带进度的操作是**任务**：`redis_start_*` 注册一个任务、立即返回 `task_id`，
 之后的进度与结局都走 `redis://task-progress` 事件，快照是 `TaskStatusSnapshot`。
-界面上的批量对话框见 [frontend/batch](../frontend/batch.md)，集群下怎么发见 [cluster](cluster.md)。
+界面上的批量对话框见 [frontend/batch](../frontend/batch.md)，导入导出对话框见 [frontend/import-export](../frontend/import-export.md)，
+集群下怎么发见 [cluster](cluster.md)。
 
 ## 任务不是命令
 

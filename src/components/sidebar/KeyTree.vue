@@ -257,6 +257,34 @@ function openBatchDeleteFor(sessionId: string, prefix: string) {
   })
 }
 
+/* ── 导入 / 导出（doc/frontend/import-export.md「入口」）──────────────────
+   导出的作用范围跟着右键落点走：namespace 段给 `matchPatternFor` 拼出的模式（已转义），
+   key 给只含它自己的显式列表，DB 给 `*`。导出是读操作，只读会话照常可用。
+   导入的范围在读文件之前未知，只挂在 DB 行上。 */
+
+function exportPrefix(sessionId: string, prefix: string) {
+  const session = sessions.sessions.get(sessionId)
+  ui.openExport({
+    sessionId,
+    keys: [],
+    pattern: matchPatternFor(prefix, session?.separator ?? ':'),
+    scope: 'pattern',
+  })
+}
+
+function exportKey(sessionId: string, key: string) {
+  ui.openExport({ sessionId, keys: [key], pattern: '', scope: 'keys' })
+}
+
+/** DB 行可能还没打开：与「新建 Key…」一样先开会话，只读判断交给对话框（它读的是会话）。 */
+async function transferInDb(row: Extract<SidebarRow, { kind: 'db' }>, action: 'export' | 'import') {
+  try {
+    const sessionId = row.sessionId ?? await sessions.openDb(row.connectionKey, row.db)
+    if (action === 'export') ui.openExport({ sessionId, keys: [], pattern: '*', scope: 'pattern' })
+    else ui.openImport({ sessionId })
+  } catch (error) { ui.notifyError(error, '打开数据库失败') }
+}
+
 function isReadonly(sessionId: string) {
   return !!sessions.sessions.get(sessionId)?.readonly
 }
@@ -526,6 +554,16 @@ watch(
             命令行
           </MenuItem>
           <div class="menu-sep" />
+          <MenuItem icon="download" @select="transferInDb(row, 'export')">导出…</MenuItem>
+          <MenuItem
+            icon="upload"
+            :disabled="!!row.sessionId && isReadonly(row.sessionId)"
+            :title="row.sessionId && isReadonly(row.sessionId) ? '该连接为只读模式，无法导入' : undefined"
+            @select="transferInDb(row, 'import')"
+          >
+            导入…
+          </MenuItem>
+          <div class="menu-sep" />
           <MenuItem
             icon="refresh"
             :disabled="!row.sessionId"
@@ -619,6 +657,7 @@ watch(
             </MenuItem>
             <MenuItem icon="copy" @select="copyText(row.row.path)">复制 Key 名</MenuItem>
             <MenuItem icon="copy" @select="ui.openCloneKey(row.sessionId, row.row.path)">克隆 Key…</MenuItem>
+            <MenuItem icon="download" @select="exportKey(row.sessionId, row.row.path)">导出…</MenuItem>
             <!-- 既是 key 又是前缀的节点，或右键落在合并行的中间段（那一段是
                  命名空间）：前缀那套操作也得留着。 -->
             <template v-if="row.row.hasChildren || ctxSegment?.path !== row.row.path">
@@ -638,6 +677,10 @@ watch(
               </MenuItem>
               <MenuItem icon="list-tree" @select="openBrowserFor(row.sessionId, ctxSegment?.path ?? '')">
                 在 Key 浏览器中打开
+              </MenuItem>
+              <!-- 上面那个「导出…」只导这一个 key；这一项导整个前缀，文案得分开 -->
+              <MenuItem icon="download" @select="exportPrefix(row.sessionId, ctxSegment?.path ?? '')">
+                导出此前缀…
               </MenuItem>
               <!-- `user` 与 `user:1` 同时存在时，这一行是从树里删掉 `user:*`
                    的唯一入口。不给的话用户只会看到一个「删除」，而它删的是
@@ -679,6 +722,9 @@ watch(
               在 Key 浏览器中打开
             </MenuItem>
             <MenuItem icon="copy" @select="copyText(ctxSegment?.path ?? '')">复制前缀</MenuItem>
+            <MenuItem icon="download" @select="exportPrefix(row.sessionId, ctxSegment?.path ?? '')">
+              导出…
+            </MenuItem>
             <div class="menu-sep" />
             <!-- v0.1 这里刻意留空：当时没有 batch_ttl 任务类型，
                  画一个点不动的按钮比不画更糟。v0.3 补上了后端，入口才开放。 -->

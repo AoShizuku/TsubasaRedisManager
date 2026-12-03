@@ -13,7 +13,7 @@
 | 加或改 Tauri 命令 | [backend/ipc-contract](backend/ipc-contract.md) |
 | 改连接、会话、集群路由 | [backend/sessions](backend/sessions.md)、[backend/cluster](backend/cluster.md) |
 | 功能依赖服务端版本、参数或模块；处理权限错误 | [backend/capabilities](backend/capabilities.md) |
-| 改长耗时任务（扫描、批量、导入导出、克隆） | [backend/tasks](backend/tasks.md)；克隆另见 [backend/key-write](backend/key-write.md) |
+| 改长耗时任务（扫描、批量、导入导出、克隆） | [backend/tasks](backend/tasks.md)；克隆另见 [backend/key-write](backend/key-write.md)；导入导出的界面见 [frontend/import-export](frontend/import-export.md) |
 | 加或改编解码器 | [backend/codec](backend/codec.md) → [frontend/codecs](frontend/codecs.md) → [frontend/codec-formats](frontend/codec-formats.md) |
 | 看下一步做什么 | [roadmap](roadmap.md) → [proposals/](proposals/)；未排期的在 [backlog](backlog.md) |
 
@@ -40,6 +40,7 @@
 | `src/lib/codec/php.ts`、`src/lib/codec/msgpack.ts`、`src/lib/codec/protobuf.ts`、`src/lib/codec/pickle.ts`、`src/lib/codec/java.ts` | [frontend/codec-formats](frontend/codec-formats.md) |
 | `src/components/dialogs/BatchTtlDialog.vue`、`src/components/dialogs/BatchDeleteDialog.vue`、`src/components/dialogs/KeyScopePicker.vue`、`src/lib/keyScope.ts`、`src/stores/ui.ts`（批量对话框目标）、`src/lib/ttl.ts`（条件 flag）、`src/styles/overlay.css`（`.bulk-*`） | [frontend/batch](frontend/batch.md) |
 | `src/components/sidebar/KeyTree.vue`（批量入口）、`src/stores/sessions.ts`（`forgetPrefix`、`invalidateKeyspace`） | [frontend/batch](frontend/batch.md) |
+| `src/components/dialogs/ExportDialog.vue`、`src/components/dialogs/ImportDialog.vue`、`src/lib/transfer.ts`、`src/stores/ui.ts`（`ExportTarget`、`ImportTarget`）、`src/api/native.ts`（`pickSavePath`、`pickOpenPath`）、`src/styles/overlay.css`（`.transfer-*`）；入口：`src/components/shell/TabBar.vue`、`src/components/sidebar/KeyTree.vue`、`src/components/browser/KeyBrowserTab.vue`（「导出…」） | [frontend/import-export](frontend/import-export.md) |
 | `src/components/browser/KeyBrowserTab.vue`、`src/components/browser/useKeyAnalysis.ts`、`src/components/ui/VirtualTable.vue`（复选框列）、`src/stores/settings.ts`（`analysisMode`） | [frontend/key-browser](frontend/key-browser.md) |
 | `src/lib/keyTree.ts`、`src/styles/tree.css`、`src/lib/format.ts`（`formatPartialCount`、`formatApproxPercent`）、`src/stores/settings.ts`（`compactPaths`、`indentGuides`、`treeTtl`、`defaultTreeMode`） | [frontend/key-tree](frontend/key-tree.md) |
 | `src/stores/sessions.ts`（展开态、搜索、前缀扫描与前缀权威、失效标记）、`src/components/sidebar/KeyTree.vue`（行网格、分段命中、计数徽标、TTL 标记、失效行、搜索态行、「在此搜索」「扫描此前缀」）、`src/components/sidebar/sidebarRows.ts`、`src/components/sidebar/Sidebar.vue`（模式切换与紧凑开关、漏斗弹层、搜索框、作用域 chip、窗口隐藏暂停） | [frontend/key-tree](frontend/key-tree.md) |

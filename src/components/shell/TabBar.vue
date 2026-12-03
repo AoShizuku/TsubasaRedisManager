@@ -43,13 +43,30 @@ const scopeText = computed(() =>
   scopeSessionId.value ? tabs.scopeLabel(scopeSessionId.value) : '未连接',
 )
 
-function openTab(kind: Exclude<TabKind, 'key'>) {
+function requireScope(): string | null {
   const sessionId = scopeSessionId.value
-  if (!sessionId) {
-    ui.notify('warn', '请先在左侧打开一个数据库')
-    return
-  }
-  tabs.open({ kind, sessionId })
+  if (!sessionId) ui.notify('warn', '请先在左侧打开一个数据库')
+  return sessionId
+}
+
+function openTab(kind: Exclude<TabKind, 'key'>) {
+  const sessionId = requireScope()
+  if (sessionId) tabs.open({ kind, sessionId })
+}
+
+/**
+ * 导入 / 导出是对话框不是标签页，但作用域与新标签页同一个（菜单底部写着）。
+ * 从这里导出没有更具体的范围，预填 `*` = 整个 DB，模式框里可以改。
+ * 更窄的范围从树的右键或 Key 浏览器的勾选条进来，见 doc/frontend/import-export.md「入口」。
+ */
+function openExport() {
+  const sessionId = requireScope()
+  if (sessionId) ui.openExport({ sessionId, keys: [], pattern: '*', scope: 'pattern' })
+}
+
+function openImport() {
+  const sessionId = requireScope()
+  if (sessionId) ui.openImport({ sessionId })
 }
 </script>
 
@@ -114,14 +131,16 @@ function openTab(kind: Exclude<TabKind, 'key'>) {
       <MenuItem icon="bell" @select="openTab('pubsub')">订阅 (Pub/Sub)</MenuItem>
       <div class="menu-sep" />
       <MenuItem icon="chart" @select="openTab('memory')">内存分析</MenuItem>
-      <!-- 只读连接下只有导入需要置灰：浏览器、Monitor、订阅、内存分析都是读操作 -->
+      <div class="menu-sep" />
+      <MenuItem icon="download" @select="openExport">导出…</MenuItem>
+      <!-- 只读连接下只有导入需要置灰：浏览器、Monitor、订阅、内存分析、导出都是读操作 -->
       <MenuItem
         icon="upload"
         :disabled="!!scopeSession?.readonly"
         :title="scopeSession?.readonly ? '该连接为只读模式，无法导入' : undefined"
-        @select="ui.notify('info', '导入 / 导出请在 Key 树的右键菜单中选择目标范围')"
+        @select="openImport"
       >
-        导入 / 导出…
+        导入…
       </MenuItem>
 
       <div class="menu-foot">

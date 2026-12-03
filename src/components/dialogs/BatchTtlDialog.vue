@@ -213,21 +213,17 @@ async function report(taskId: string, sessionId: string) {
   const summary = await tasks.watchSettled(taskId)
   if (summary.status === 'failed') {
     ui.notify('danger', '批量设置过期时间失败', summary.message)
-    return
-  }
-  if (summary.status === 'cancelled') {
-    // 停下之前已经改掉的那些是真的改了，读数照样要刷
+  } else if (summary.status === 'cancelled') {
     ui.notify('warn', `已停止，已设置 ${formatCount(summary.succeeded)} 个 Key`)
-    sessions.invalidateKeyspace(sessionId)
-    return
+  } else {
+    const unchanged = Math.max(0, summary.processed - summary.succeeded - summary.failed)
+    const parts = [`已设置 ${formatCount(summary.succeeded)} 个`]
+    if (unchanged > 0) parts.push(`未变更 ${formatCount(unchanged)} 个`)
+    if (summary.failed > 0) parts.push(`失败 ${formatCount(summary.failed)} 个`)
+    ui.notify(summary.failed > 0 ? 'danger' : 'ok', parts.join(' · '), summary.message)
   }
 
-  const unchanged = Math.max(0, summary.processed - summary.succeeded - summary.failed)
-  const parts = [`已设置 ${formatCount(summary.succeeded)} 个`]
-  if (unchanged > 0) parts.push(`未变更 ${formatCount(unchanged)} 个`)
-  if (summary.failed > 0) parts.push(`失败 ${formatCount(summary.failed)} 个`)
-  ui.notify(summary.failed > 0 ? 'danger' : 'ok', parts.join(' · '), summary.message)
-
+  // 三种结局都要刷：停下之前改掉的是真改了，任务报错（比如连接中途断开）之前改掉的也是。
   // 打开着的标签页得刷新，否则 TTL chip 显示的是陈旧读数。
   // 只刷读数，不动标签状态 —— 「写入即转正」的判据是"你对**它**动过手"，
   // 批量是对一个范围动手，把碰巧开着的预览页转正会莫名其妙（doc/frontend/tabs.md「写入即转正」）。

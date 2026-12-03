@@ -178,17 +178,6 @@ key 标签页在窗口聚焦、倒计时归零时会自动重取元信息（[fro
 下在底部行或搜索框旁给「在 Key 浏览器中查看」，模式用会话当前的搜索模式（`Session.pattern`，含前缀作用域）。
 纯前端，`tabs.open({ kind: 'browser', pattern })` 已经支持。
 
-## 批量操作
-
-### 批量 TTL 中途失败后，已打开的标签页读数不刷新
-
-*批量给 `cache:*` 设 TTL，跑到一半连接抖了一下，任务报失败。开着的 `cache:page:home` 标签页上
-TTL chip 仍显示「不过期」，其实它已经被设上了。*
-
-`BatchTtlDialog` 的 `report` 在 `failed` 时直接返回，没有调 `sessions.invalidateKeyspace`；
-`completed` 与 `cancelled` 都调了。批量删除三种结局都刷（失败之前删掉的也是真删了），批量 TTL
-同理应该刷。见 [frontend/batch](frontend/batch.md)「结果反馈」。
-
 ## 新建与克隆
 
 ### 克隆只能一个一个来，大 Key 克隆不了

@@ -43,6 +43,8 @@
 /* ── 提示气泡 ───────────────────────────────────────────── */
 .tip { max-width: 260px; padding: 5px 8px; border-radius: var(--r-6); background: #26262e; color: #fff;
        font-size: var(--fs-11); line-height: 1.5; box-shadow: var(--sh-2); z-index: 50; }
+/* 气泡里的模式串是 key 路径的一部分 → 等宽；模式可能很长，独占一行、任意处折行 */
+.tip-pattern { display: block; font-family: var(--ff-mono-user); word-break: break-all; }
 
 /* ── 对话框 ─────────────────────────────────────────────── */
 .scrim { position: fixed; inset: 0; background: rgba(22, 22, 28, .34); z-index: 40; }

@@ -8,6 +8,7 @@ import Sw from '@/components/ui/Sw.vue'
 import Tip from '@/components/ui/Tip.vue'
 import KeyTree from './KeyTree.vue'
 import { deleteKeys } from '@/api/redis'
+import { searchBoxBrowserPattern } from '@/lib/keyTree'
 import { useConnectionsStore } from '@/stores/connections'
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
@@ -61,6 +62,23 @@ watch(
     }
   },
 )
+
+/** 搜索框尾部「在 Key 浏览器中查看」：只在搜索态出现。模式按输入框此刻的内容重算而不读
+    session.pattern —— 防抖窗口里后者还是旧词的模式，理由见 searchBoxBrowserPattern。
+    tooltip 显示的与点下去打开的是同一个值。 */
+const browserPattern = computed(() => {
+  const session = active.value
+  if (!session || session.searchStatus === 'idle') return null
+  return searchBoxBrowserPattern(session.searchScope, session.separator, search.value)
+})
+
+/** 不自动开分析模式、不按内存排序：analysisMode 是全局设置，会带到之后所有 Key 浏览器。 */
+function openSearchInBrowser() {
+  const session = active.value
+  const pattern = browserPattern.value
+  if (!session || pattern === null) return
+  tabs.open({ kind: 'browser', sessionId: session.id, pattern })
+}
 
 /** 清 chip 之后怎么走（词还在→全局搜；词空→回浏览态）由 store 定夺。 */
 function clearScope() {
@@ -127,7 +145,7 @@ async function onDeleteKey(sessionId: string, key: string) {
     </div>
 
     <div class="side-search">
-      <div class="input-wrap">
+      <div class="input-wrap" :class="{ 'has-side-browse': browserPattern !== null }">
         <span class="lead"><Icon name="search" :size="12" /></span>
         <!-- 前缀作用域 chip：前缀是 key 路径的一部分 → 等宽字体；
              作用域是过滤器不是危险物 → accent 一族，红色只留给危险。 -->
@@ -145,6 +163,23 @@ async function onDeleteKey(sessionId: string, key: string) {
           :disabled="!active"
           @keydown="onSearchKeydown"
         />
+        <!-- 带走的是一个过滤器，不是危险操作 → 幽灵按钮 + accent 一族，红色只留给危险 -->
+        <span v-if="browserPattern !== null" class="trail">
+          <Tip>
+            <button
+              class="side-browse"
+              type="button"
+              aria-label="在 Key 浏览器中查看"
+              @click="openSearchInBrowser"
+            >
+              <Icon name="list-tree" :size="12" />
+            </button>
+            <template #content>
+              在 Key 浏览器中查看
+              <span class="tip-pattern">{{ browserPattern }}</span>
+            </template>
+          </Tip>
+        </span>
       </div>
 
       <Pop :width="264" align="end">

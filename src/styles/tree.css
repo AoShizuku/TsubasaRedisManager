@@ -117,6 +117,12 @@
 .tcancel { margin-left: auto; flex: none; padding: 1px 6px; border-radius: 3px;
            font-size: var(--fs-11); color: var(--accent); }
 .tcancel:hover { background: var(--accent-weak); }
+/* 「已达上限」行：前半句可截断，后半句是转去 Key 浏览器的链接，不收缩 ——
+   侧栏再窄也得点得到。转去表格不丢任何东西 → accent，不用红 */
+.tsearch-limited { display: flex; align-items: center; min-width: 0; }
+.tsearch-limited .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tsearch-browse { flex: none; padding: 0; font-size: var(--fs-11); color: var(--accent); white-space: nowrap; }
+.tsearch-browse:hover { text-decoration: underline; }
 
 /* 精确命中置顶行（doc/frontend/key-tree.md「精确命中」）：与普通 key 行同构（类型点 +
    等宽 key 名），淡蓝底 + 徽标说明它为什么排在最上面。强调 = 蓝，红只给危险。 */

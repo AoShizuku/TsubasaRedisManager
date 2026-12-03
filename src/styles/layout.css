@@ -109,6 +109,13 @@ button.sb:hover { background: var(--bg-active); }
 .side-scope .x:hover { background: var(--accent-bd); }
 /* chip 已经把放大镜的位置让出来了，输入框不再需要给图标留的内边距 */
 .side-search .side-scope ~ .input { padding-left: 6px; }
+/* 搜索态的「在 Key 浏览器中查看」（doc/frontend/tabs.md「上下文入口：从树里带着上下文进去」）。
+   普通幽灵图标按钮，悬停走 accent 一族：带走的是一个过滤器，不是危险操作。
+   输入框右侧让出按钮的位置，type=search 自带的清除叉随 padding 左移，两者不重叠。 */
+.side-browse { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 4px;
+               color: var(--fg-3); flex: none; }
+.side-browse:hover { color: var(--accent); background: var(--accent-weak); }
+.side-search .has-side-browse .input { padding-right: 30px; }
 .side-modes { height: 30px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px;
               border-bottom: 1px solid var(--bd); }
 .side-ft { height: 30px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 6px;

@@ -5,6 +5,7 @@ import Icon from '@/components/ui/Icon.vue'
 import TypeDot from '@/components/ui/TypeDot.vue'
 import CtxMenu from '@/components/ui/CtxMenu.vue'
 import MenuItem from '@/components/ui/MenuItem.vue'
+import Tip from '@/components/ui/Tip.vue'
 import { collapseRow, expandRow, matchPatternFor } from '@/lib/keyTree'
 import { formatApproxPercent, formatCount, formatPartialCount, formatTtl } from '@/lib/format'
 import { useConnectionsStore } from '@/stores/connections'
@@ -211,6 +212,22 @@ function openBrowserFor(sessionId: string, prefix: string) {
     sessionId,
     pattern: matchPatternFor(prefix, session?.separator ?? ':'),
   })
+}
+
+/**
+ * 搜索「已达上限」行 → 带着这次搜索进 Key 浏览器。
+ *
+ * 这里读 `Session.pattern`，不像搜索框按钮那样按输入框重算（`searchBoxBrowserPattern`）：
+ * 这一行陈述的是树里正在显示的这批结果，而它们正是 `Session.pattern` 扫出来的 ——
+ * `startSearch` 在同一步里改 pattern 并清空 keys，作用域 chip 的增删也同步走 `startSearch`，
+ * 所以 limited 态下两者不会错开。唯一能与搜索框输入错开的是防抖窗口（刚改完词、新任务未起）：
+ * 那时眼前的树与这一行仍是旧词的结果，打开旧模式才与用户看到的一致；新任务一起，
+ * 这一行就随旧结果一起消失。
+ */
+function openSearchInBrowser(sessionId: string) {
+  const pattern = sessions.sessions.get(sessionId)?.pattern
+  if (!pattern) return
+  tabs.open({ kind: 'browser', sessionId, pattern })
 }
 
 /**
@@ -807,8 +824,19 @@ watch(
               取消
             </button>
           </template>
-          <span v-else-if="row.status === 'limited'">
-            已达上限（{{ formatCount(row.limit) }}），请细化模式
+          <!-- 树在这里放弃，正是最该转去表格的时刻。文案与链接拆成两段：侧栏窄时只截前半句，
+               可点的后半句永远露在外面。 -->
+          <span v-else-if="row.status === 'limited'" class="tsearch-limited">
+            <span class="t">已达上限（{{ formatCount(row.limit) }}），请细化模式，或</span>
+            <Tip>
+              <button class="tsearch-browse" type="button" @click="openSearchInBrowser(row.sessionId)">
+                在 Key 浏览器中查看
+              </button>
+              <template #content>
+                在 Key 浏览器中查看
+                <span class="tip-pattern">{{ sessions.sessions.get(row.sessionId)?.pattern }}</span>
+              </template>
+            </Tip>
           </span>
           <span v-else-if="row.status === 'cancelled'">
             已找到 {{ formatCount(row.found) }} 个 · 已取消

@@ -5,6 +5,7 @@ import {
   isPrefixCovered,
   matchPatternFor,
   scopedSearchPattern,
+  searchBoxBrowserPattern,
 } from './keyTree'
 import type { KeyEntry } from '@/types/ipc'
 
@@ -105,6 +106,32 @@ describe('scopedSearchPattern', () => {
   it('无前缀时退化成全局搜索的包裹规则', () => {
     expect(scopedSearchPattern('', ':', 'foo')).toBe('*foo*')
     expect(scopedSearchPattern('', ':', 'fo*o')).toBe('fo*o')
+  })
+})
+
+/*
+ * 搜索框「在 Key 浏览器中查看」的模式按输入框此刻的内容重算，不读 Session.pattern：
+ * 防抖窗口里后者还是旧词的模式（doc/frontend/tabs.md「上下文入口：从树里带着上下文进去」）。
+ */
+describe('searchBoxBrowserPattern', () => {
+  it('与搜索本身同一套拼法：全局搜索包 *词*，含 * 原样', () => {
+    expect(searchBoxBrowserPattern(null, ':', 'order')).toBe('*order*')
+    expect(searchBoxBrowserPattern(null, ':', 'order:*')).toBe('order:*')
+    expect(searchBoxBrowserPattern(null, ':', '  order ')).toBe(scopedSearchPattern('', ':', '  order '))
+  })
+
+  it('带前缀作用域：前缀与分隔符转义，词不转义', () => {
+    expect(searchBoxBrowserPattern('evil[ab]', ':', 'v?')).toBe('evil\\[ab\\]:*v?*')
+  })
+
+  it('作用域下词为空就是这个前缀本身', () => {
+    expect(searchBoxBrowserPattern('user', ':', '')).toBe('user:*')
+    expect(searchBoxBrowserPattern('user', ':', '  ')).toBe(matchPatternFor('user', ':'))
+  })
+
+  it('词空且无作用域 = 没有搜索可带走，不退化成 *', () => {
+    expect(searchBoxBrowserPattern(null, ':', '')).toBeNull()
+    expect(searchBoxBrowserPattern(null, ':', '   ')).toBeNull()
   })
 })
 

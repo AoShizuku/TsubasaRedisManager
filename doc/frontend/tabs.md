@@ -1,6 +1,6 @@
 # 标签页
 
-覆盖：`src/stores/tabs.ts`、`src/components/shell/TabBar.vue`、`src/components/shell/useShortcuts.ts`（`Ctrl B`、`` Ctrl ` ``、`Ctrl W`）、`src/components/main/MainArea.vue`（`renderKey`）、`src/components/shell/StatusBar.vue`（内存读数入口）、`src/components/cli/`、`src/lib/lineEdit.ts`
+覆盖：`src/stores/tabs.ts`、`src/components/shell/TabBar.vue`、`src/components/shell/useShortcuts.ts`（`Ctrl B`、`` Ctrl ` ``、`Ctrl W`）、`src/components/main/MainArea.vue`（`renderKey`）、`src/components/shell/StatusBar.vue`（内存读数入口）、`src/components/cli/`、`src/lib/lineEdit.ts`、`src/components/sidebar/Sidebar.vue` 与 `src/components/sidebar/KeyTree.vue`（搜索态的「在 Key 浏览器中查看」）、`src/lib/keyTree.ts`（`searchBoxBrowserPattern`）
 
 主区标签页有六种（`TabKind`）：key、Key 浏览器、CLI、Monitor、订阅、内存分析。
 key 标签页从树或表格里点出来，其余五种都要有明确的来路。
@@ -51,6 +51,7 @@ key 标签页从树或表格里点出来，其余五种都要有明确的来路�
 |---|---|
 | 右键 **DB 行** →「在 Key 浏览器中打开」 | 作用域 = 该 DB，MATCH `*` |
 | 右键 **namespace**（含紧凑合并行的单个段）→「在 Key 浏览器中打开」 | MATCH 由该前缀拼出（`matchPatternFor`），如 `cache:page:*` |
+| 搜索态下点搜索框尾部的图标，或搜索「已达上限」行里的「在 Key 浏览器中查看」 | MATCH 就是这次搜索的模式（含前缀作用域），如 `*order*`、`user:*order*` |
 | 右键 **DB 行** →「命令行」 | 在该 DB 上开 CLI |
 | 点状态栏的内存读数 | 打开 Key 浏览器，打开分析模式并按内存降序 |
 
@@ -58,7 +59,21 @@ key 标签页从树或表格里点出来，其余五种都要有明确的来路�
 下的全部 key 拉进表格按内存排序。**树负责定位，表格负责分析，两者用同一个前缀串起来。**
 前缀拼模式时要转义 glob 元字符，见 [key-tree](key-tree.md)「前缀生成模式必须转义 glob 元字符」。
 
-第四条是廉价的高价值细节：内存读数是唯一一眼能看到「库有多大」的地方，让它可点，就是排查大 key 的最短路径。
+第三条接住「搜出几千个 key，想按内存排一下」：树负责找，表格负责比。两个入口取模式的来源不同，
+都是为了让「界面上写的模式就是真正执行的模式」：
+
+- **搜索框尾部的按钮**只在搜索态出现，按输入框此刻的内容重算模式（`searchBoxBrowserPattern`，与搜索本身
+  同一个 `scopedSearchPattern`），不读 `Session.pattern`：搜索有防抖，刚改完词、新任务还没起时后者还是旧词的模式，
+  紧挨着输入框的按钮却打开旧模式。tooltip 里写的就是点下去要打开的模式。词空且无前缀作用域时不出现——
+  那是正在清空、马上回浏览态，给一个 `*` 只会误导。
+- **「已达上限」行**陈述的是树里正在显示的那批结果，读 `Session.pattern`：那批结果正是它扫出来的
+  （`startSearch` 改模式与清空结果是同一步）。它与输入框只在防抖窗口里错开，那时眼前仍是旧词的结果，
+  打开旧模式才与看到的一致。
+
+模式在 Key 浏览器的输入框里原样显示、可以改。这两个入口**不开分析模式、不按内存排序**：`analysisMode`
+是全局设置，顺手打开会带到之后每一个 Key 浏览器；要排就在工具条上打开分析模式、点内存列。
+
+第五条是廉价的高价值细节：内存读数是唯一一眼能看到「库有多大」的地方，让它可点，就是排查大 key 的最短路径。
 注意分析模式是全局设置（`analysisMode`），从这里打开之后，之后新开的 Key 浏览器也是开着的。
 
 ## 预览页与驻留页

@@ -224,6 +224,26 @@ export function scopedSearchPattern(prefix: string, separator: string, query: st
 }
 
 /**
+ * 搜索框尾部「在 Key 浏览器中查看」要带走的模式（doc/frontend/tabs.md「上下文入口：从树里带着上下文进去」）。
+ *
+ * 按搜索框**此刻**的输入重算，不读 `Session.pattern`：搜索有防抖，刚改完词、新任务还没起时
+ * `Session.pattern` 仍是旧词的模式，紧挨着输入框的按钮却打开旧模式，就违反了「界面上写的模式
+ * 必须就是真正执行的模式」。与搜索本身用同一个 `scopedSearchPattern`，防抖到点后起的任务
+ * 下发的正是这个串。
+ *
+ * 返回 null = 搜索框里没有搜索可带走（词空且无前缀作用域）：那是正在清空、马上回浏览态，
+ * 给一个 `*` 只会误导。
+ */
+export function searchBoxBrowserPattern(
+  scope: string | null,
+  separator: string,
+  input: string,
+): string | null {
+  if (!input.trim() && scope === null) return null
+  return scopedSearchPattern(scope ?? '', separator, input)
+}
+
+/**
  * 前缀权威集的包含关系判定（doc/frontend/key-tree.md「前缀权威」）：`path` 本身在集合里，
  * 或它的某个祖先前缀在集合里 —— `user` 权威则 `user:profile` 也权威，
  * 它是子树的子树。集合按**完整前缀**存，绝不是行索引：紧凑合并行裂开后

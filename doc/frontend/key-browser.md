@@ -14,7 +14,7 @@ cache:page:home                STRING   00:04:12     842 KB    raw
 lock:job:88213                 STRING   00:00:09     64 B      embstr
 ```
 
-入口（`+` 菜单、DB / namespace 右键、状态栏内存读数）见 [tabs](tabs.md)「入口」与「上下文入口」。
+入口（`+` 菜单、DB / namespace 右键、搜索态的「在 Key 浏览器中查看」、状态栏内存读数）见 [tabs](tabs.md)「入口」与「上下文入口」。
 
 ## 放在主区，不放侧栏
 

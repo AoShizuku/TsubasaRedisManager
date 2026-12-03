@@ -195,6 +195,7 @@ export const CAPABILITY_IDS = {
   expireConditions: 'expireConditions',
   setKeepTtl: 'setKeepTtl',
   scripting: 'scripting',
+  xtrimMinId: 'xtrimMinId',
 } as const
 export type CapabilityId = (typeof CAPABILITY_IDS)[keyof typeof CAPABILITY_IDS]
 
@@ -413,6 +414,15 @@ export interface StreamPage {
   total: number
 }
 
+/** XADD 的一对字段；字段名与值都是原始字节的 base64，允许重名。 */
+export interface StreamFieldInput {
+  fieldBase64: string
+  valueBase64: string
+}
+
+/** XTRIM 的两种方式：`maxLen` 保留最新 N 条，`minId` 删除早于某 ID 的条目。 */
+export type StreamTrimStrategy = 'maxLen' | 'minId'
+
 export interface StreamGroup {
   name: string
   consumers: number
@@ -438,6 +448,11 @@ export type ValueRef =
   /** field 可以是任意字节，所以跟写入参数一样走 base64 */
   | { kind: 'hashField'; key: string; fieldBase64: string }
   | { kind: 'listIndex'; key: string; index: number }
+  /**
+   * Stream 字段按 entry 内**下标**定位：字段允许重名，按名字会取到第一个同名字段。
+   * `fieldBase64` 只用来校验该位置的字段名，对不上报错；条目已不存在也报错，不回空值。
+   */
+  | { kind: 'streamField'; key: string; id: string; index: number; fieldBase64: string }
 
 /** 三种模式对应 PERSIST / EXPIRE / EXPIREAT，见 doc/frontend/ttl.md「三个模式直接对应三条命令」。 */
 export type TtlMode = 'persist' | 'relative' | 'absolute'

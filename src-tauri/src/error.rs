@@ -42,6 +42,14 @@ pub enum AppError {
         message: String,
         detail: Option<String>,
     },
+    /// Stream 的写入与字段重取。`message` 是给人看的中文，服务端的英文原话不透出
+    /// （认得出的错误由 `values.rs` 翻译，认不出的仍走 `RedisCommandFailed`）。
+    #[error("{message}")]
+    StreamFailed {
+        code: String,
+        message: String,
+        detail: Option<String>,
+    },
     #[error("Connection not found")]
     ConnectionNotFound(String),
     #[error("Readonly connection rejected write command")]
@@ -140,6 +148,16 @@ impl AppError {
             },
             AppError::CapabilityUnsupported { message, detail } => AppErrorPayload {
                 code: "redis.capability_unsupported".into(),
+                message: message.clone(),
+                detail: detail.clone(),
+                recoverable: true,
+            },
+            AppError::StreamFailed {
+                code,
+                message,
+                detail,
+            } => AppErrorPayload {
+                code: code.clone(),
                 message: message.clone(),
                 detail: detail.clone(),
                 recoverable: true,

@@ -1,6 +1,6 @@
 # 新建与克隆对话框
 
-覆盖：`src/components/dialogs/KeyWriteDialog.vue`、`src/components/dialogs/KeyBytesInput.vue`、`src/lib/keyCreation.ts`、`src/stores/clones.ts`、`src/stores/ui.ts`（`openCreateKey`、`openCloneKey`）、`src/styles/keywrite.css`、`src/components/shell/StatusBar.vue`（「克隆任务」菜单）
+覆盖：`src/components/dialogs/KeyWriteDialog.vue`、`src/components/dialogs/KeyBytesInput.vue`、`src/components/dialogs/ByteRowsEditor.vue`、`src/lib/keyCreation.ts`、`src/stores/clones.ts`、`src/stores/ui.ts`（`openCreateKey`、`openCloneKey`）、`src/styles/keywrite.css`、`src/components/shell/StatusBar.vue`（「克隆任务」菜单）
 
 六种类型的新建，以及单 Key 克隆：同 DB、跨 DB、跨连接。集群只有 db0，但源与目标可以在
 不同槽位、不同节点，也可以在单机与集群之间复制。后端那一半——创建原子性、DUMP/RESTORE 传输、
@@ -47,8 +47,13 @@
 - Hash 字段、Set 与 ZSet 成员**按原始字节判重**（前端比较的是规范化后的 base64）；
   List 保留顺序与重复项；Stream 字段不判重。
 - ZSet 的 score 接受有限数字与 `±inf`。
+- 行编辑是 `ByteRowsEditor.vue`，与 Stream 的「追加消息」共用（[stream-viewer](stream-viewer.md)「追加消息」）。
+  它只管编辑，按 `shape` 排出一行的格子（字段 + 值 / 成员 / 成员 + score），至少保留一行；判重、score、编码
+  都在提交时由调用方做（`initialValue`、`streamFieldInputs`）。
 - 行数上限由前端（添加按钮、`initialValue`）与后端同时拦；总字节上限**只由后端拦**。
-  两个数以 `key_write.rs` 的 `MAX_ROWS`、`MAX_INITIAL_BYTES` 为准，前端的 256 是同一个数的副本。
+  两个数**以后端为准**：`key_write.rs` 的 `MAX_ROWS`、`MAX_INITIAL_BYTES`。`keyCreation.ts` 的
+  `MAX_INITIAL_ROWS` / `MAX_INITIAL_BYTES` 是手工副本（前者拦行数，后者只进提示文案），改后端时一起改。
+  Stream 追加消息在后端共用同一对常量。
 
 ### 克隆的目标与过期时间
 

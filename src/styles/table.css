@@ -101,6 +101,14 @@
 .drawer.is-collapsed .drawer-hd { border-bottom: 0; cursor: default; }
 .drawer.is-collapsed .drawer-body { display: none; }
 
+/* Stream 字段小表：抽屉值区上方，点字段在下方看它的值。
+   一条 entry 只有几个字段，不虚拟化，走原生 table 布局。 */
+.stream-fields { border-bottom: 1px solid var(--bd-strong); }
+.stream-fields .sf-name { width: 30%; }
+.stream-fields .sf-size { width: 96px; color: var(--fg-3); font-size: var(--fs-11);
+                          font-variant-numeric: tabular-nums; }
+.stream-groups-error { max-width: 520px; text-align: center; font-size: var(--fs-11); color: var(--fg-3); }
+
 /* ── 终端 ───────────────────────────────────────────────── */
 /* CLI 是请求/响应，不是 PTY：没有 ANSI、没有行编辑器，
    所以用虚拟滚动的回显区 + 真实 input，而不是终端模拟器。 */

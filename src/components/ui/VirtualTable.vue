@@ -112,15 +112,20 @@ function toggleAll() {
   commit(new Set([...selected.value, ...keys.value]))
 }
 
-/** 上一次勾选的位置，用来支持 Shift 范围选 —— 这是表格的通用期待。 */
-let anchor: number | null = null
+/**
+ * 上一次勾选的行，用来支持 Shift 范围选 —— 这是表格的通用期待。
+ * 记 rowKey 而不是下标：行可能被就地插到表头或删除（Stream 的 XADD / XDEL），
+ * 下标锚点会整体错位，多勾上用户没选过的行。
+ */
+let anchor: string | null = null
 
 function toggleRow(row: T, index: number, event: MouseEvent) {
   const next = new Set(selected.value)
   const key = String(props.rowKey(row, index))
 
-  if (event.shiftKey && anchor !== null) {
-    const [from, to] = anchor <= index ? [anchor, index] : [index, anchor]
+  const anchorIndex = anchor === null ? -1 : keys.value.indexOf(anchor)
+  if (event.shiftKey && anchorIndex !== -1) {
+    const [from, to] = anchorIndex <= index ? [anchorIndex, index] : [index, anchorIndex]
     // 范围一律按锚点那一步的方向走：勾就全勾、取消就全消
     const turningOn = !next.has(key)
     for (let cursor = from; cursor <= to; cursor += 1) {
@@ -135,7 +140,7 @@ function toggleRow(row: T, index: number, event: MouseEvent) {
     next.add(key)
   }
 
-  anchor = index
+  anchor = key
   commit(next)
 }
 

@@ -182,6 +182,10 @@ async fn valkey_is_judged_by_its_own_version() {
             state_of(&opened, CapabilityId::SetKeepTtl),
             CapabilityState::Supported
         );
+        assert_eq!(
+            state_of(&opened, CapabilityId::XtrimMinId),
+            CapabilityState::Supported
+        );
         assert_save_keeps_ttl(&state, &opened.connection_id).await;
         close_connection(&state, &opened.connection_id)
             .await
@@ -204,6 +208,9 @@ async fn keydb_is_recognised_and_unregistered_arguments_stay_unknown() {
     let keep = &opened.capabilities[&CapabilityId::SetKeepTtl];
     assert_eq!(keep.state, CapabilityState::Unknown);
     assert!(keep.usable);
+    let trim = &opened.capabilities[&CapabilityId::XtrimMinId];
+    assert_eq!(trim.state, CapabilityState::Unknown);
+    assert!(trim.usable);
     // 未知时按 supported 发 KEEPTTL —— KeyDB 6.3 实际支持它
     assert_save_keeps_ttl(&state, &opened.connection_id).await;
     close_connection(&state, &opened.connection_id)
@@ -232,6 +239,10 @@ async fn dragonfly_is_recognised_by_its_own_version_field() {
         state_of(&opened, CapabilityId::ExpireConditions),
         CapabilityState::Unknown
     );
+    // 没登记 Dragonfly：XTRIM 在 COMMAND INFO 里，参数级结论是 unknown，未知时照常尝试
+    let trim = &opened.capabilities[&CapabilityId::XtrimMinId];
+    assert_eq!(trim.state, CapabilityState::Unknown, "{}", trim.reason);
+    assert!(trim.usable);
     assert_save_keeps_ttl(&state, &opened.connection_id).await;
     close_connection(&state, &opened.connection_id)
         .await
@@ -259,6 +270,10 @@ async fn redis_5_saves_through_the_script_and_keeps_the_ttl() {
         state_of(&opened, CapabilityId::Scripting),
         CapabilityState::Supported
     );
+    // MINID 是 6.2 加的；Redis 5 的 XTRIM 只认 MAXLEN
+    let trim = &opened.capabilities[&CapabilityId::XtrimMinId];
+    assert_eq!(trim.state, CapabilityState::Unsupported);
+    assert!(!trim.usable);
     assert_save_keeps_ttl(&state, &opened.connection_id).await;
 
     // 没有 TTL 的 key 保存后仍然没有 TTL —— 脚本只在 ttl > 0 时补 PEXPIRE
@@ -373,6 +388,11 @@ async fn redis_6_has_keepttl_but_no_expire_conditions() {
     );
     assert_eq!(
         state_of(&opened, CapabilityId::SetKeepTtl),
+        CapabilityState::Supported
+    );
+    // redis:6-alpine 是 6.2.x，MINID 正好在这个版本加入
+    assert_eq!(
+        state_of(&opened, CapabilityId::XtrimMinId),
         CapabilityState::Supported
     );
     assert_save_keeps_ttl(&state, id).await;

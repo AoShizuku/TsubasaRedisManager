@@ -7,10 +7,11 @@ import Icon from '@/components/ui/Icon.vue'
 import TypeChip from '@/components/ui/TypeChip.vue'
 import TtlModePicker from '@/components/keys/TtlModePicker.vue'
 import KeyBytesInput from './KeyBytesInput.vue'
+import ByteRowsEditor from './ByteRowsEditor.vue'
 import { startCloneKey, createKey, getKeyMeta, keyExists } from '@/api/redis'
 import { toFault } from '@/api/invoke'
 import { capabilityBlockedReason } from '@/lib/capabilities'
-import { CREATE_TYPES, initialValue, keyExpiry, newByteDraft, type CreateType, type InitialRow } from '@/lib/keyCreation'
+import { CREATE_TYPES, MAX_INITIAL_ROWS, initialValue, keyExpiry, newByteDraft, newInitialRow, type CreateType, type InitialRow } from '@/lib/keyCreation'
 import { newTtlDraft, useTtlDraft } from '@/lib/ttl'
 import { formatDateTime, formatBytes } from '@/lib/format'
 import { useConnectionsStore } from '@/stores/connections'
@@ -52,9 +53,7 @@ const targetCluster = computed(() => destination.value?.cluster ?? selectedConne
 const sameConnection = computed(() => connectionKey.value === (source.value?.connectionKey ?? ''))
 const type = ref<CreateType>('string')
 const string = ref(newByteDraft())
-let rowId = 0
-const newRow = (): InitialRow => ({ id: rowId++, field: newByteDraft(), value: newByteDraft(), score: '0' })
-const rows = ref<InitialRow[]>([newRow()])
+const rows = ref<InitialRow[]>([newInitialRow()])
 const draft = ref(newTtlDraft(null))
 const preserve = ref(true)
 const openAfter = ref(true)
@@ -81,8 +80,8 @@ const scriptingBlocked = computed(() =>
   ?? (cloning.value ? capabilityBlockedReason(source.value?.capabilities, 'scripting') : null),
 )
 const canSubmit = computed(() => !!source.value && !busy.value && !running.value && !written.value && !uncertain.value && !destination.value?.readonly && !scriptingBlocked.value)
-/** hash 与 stream 的一行是「字段 + 值」，其余类型只有一个成员格 */
-const hasField = computed(() => type.value === 'hash' || type.value === 'stream')
+/** hash 与 stream 的一行是「字段 + 值」，zset 是「成员 + score」，其余类型只有一个成员格 */
+const rowShape = computed(() => type.value === 'hash' || type.value === 'stream' ? 'pair' : type.value === 'zset' ? 'scored' : 'member')
 /** 克隆且勾了「保留到期时刻」时不用自己选 TTL */
 const customTtl = computed(() => !cloning.value || !preserve.value)
 let restoringForm = false
@@ -97,7 +96,7 @@ watch(target, async next => {
   name.value = next.mode === 'clone' ? `${next.key}_copy` : next.prefix
   type.value = 'string'
   string.value = newByteDraft()
-  rows.value = [newRow()]
+  rows.value = [newInitialRow()]
   draft.value = newTtlDraft(null)
   preserve.value = true
   openAfter.value = true
@@ -333,41 +332,12 @@ async function submit() {
             </div>
           </div>
 
-          <template v-else>
-            <div class="keywrite-rows">
-              <div v-for="(row, index) in rows" :key="row.id" class="keywrite-row">
-                <span class="keywrite-idx">{{ index + 1 }}</span>
-                <KeyBytesInput v-if="hasField" v-model="row.field" :label="`字段 ${index + 1}`" placeholder="字段" />
-                <KeyBytesInput
-                  v-model="row.value"
-                  :label="`${hasField ? '值' : '成员'} ${index + 1}`"
-                  :placeholder="hasField ? '值' : '成员'"
-                />
-                <input
-                  v-if="type === 'zset'"
-                  v-model="row.score"
-                  class="input mono num w-88"
-                  placeholder="score"
-                  :aria-label="`score ${index + 1}`"
-                />
-                <Btn
-                  variant="ghost"
-                  icon="x"
-                  icon-only
-                  size="sm"
-                  :title="`移除第 ${index + 1} 行`"
-                  :disabled="rows.length === 1"
-                  @click="rows.splice(index, 1)"
-                />
-              </div>
-            </div>
-            <div class="keywrite-rows-ft">
-              <Btn size="sm" icon="plus" :disabled="rows.length >= 256" @click="rows.push(newRow())">添加一行</Btn>
-              <span class="field-hint">
-                {{ type === 'stream' ? '作为第一条消息写入，ID 由服务端生成' : '至少一行，最多 256 行' }}
-              </span>
-            </div>
-          </template>
+          <ByteRowsEditor
+            v-else
+            v-model="rows"
+            :shape="rowShape"
+            :hint="type === 'stream' ? '作为第一条消息写入，ID 由服务端生成' : `至少一行，最多 ${MAX_INITIAL_ROWS} 行`"
+          />
         </div>
 
         <div class="form-sec">

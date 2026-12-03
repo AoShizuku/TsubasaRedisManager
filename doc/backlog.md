@@ -63,31 +63,17 @@ pickle 与 Java 序列化永远不进这条路（安全边界），界面上靠 
 
 ## Stream
 
-### Stream 里的字段值解不了码
+### Stream 的消费组与 PEL 只能去 CLI 管
 
-*一条 stream entry 的 `payload` 字段存着 gzip 的 JSON。点开那条 entry，抽屉里是整条 entry
-所有字段拼成的一坨文本，没有编码按钮。*
+*一个消费组卡着几百条待确认消息，持有它们的消费者早就下线了。想看是谁持有、认领给别的消费者或者直接确认掉，
+只能去 CLI。删条目时界面会警告「待确认消息会悬空」，但没有办法先把它们处理掉。*
 
-Stream 的选中粒度是条目而不是字段：抽屉拿到的是拼接文本，里面没有单个值可解，所以
-`StreamViewer` 给 `ValueDrawer` 传 `decodable=false`，把 `CodecPicker` 关掉了。Hash 的抽屉拿到的是单个值，
-不受影响。要做的是前端的字段级选中（抽屉里放字段小表，或表格行展开）。
-字段值在后端与 Hash 走同一条路径（`values::pairs_to_entries`），同样按 `MEMBER_VALUE_LIMIT` 截断，
-所以字段级选中之后还要接重取。
-后端很便宜：定位符 `key + entry id + field` 都现成且不截断，给 `ValueRef` 加一个
-`StreamField` 变体即可，实现是 `XRANGE key <id> <id> COUNT 1` 后在后端挑字段。
-Stream 是 append-only，只要解码不要编码。注意 `XRANGE` 是 entry 粒度的，
-`FULL_VALUE_LIMIT` 对 Stream 只保护 IPC 不保护网络。
+条目的追加、删除、裁剪已经有了（[frontend/stream-viewer](frontend/stream-viewer.md)），消费组页只读、只有
+`XINFO GROUPS` 的四个字段。剩下的分两层：
 
-### Stream 没有写路径
-
-*想往 stream 里追加一条测试消息、删掉几条坏消息，只能去 CLI。*
-
-分三层：
-
-- **v1**：字段级选中与解码（上一条）、`XADD`、勾选后 `XDEL`、`XTRIM`。已有 entry 不提供「编辑」，
-  Redis 只能新增或删除。
-- **v2**：`XINFO CONSUMERS`、`XPENDING` 明细、创建 / 删除消费组、设置 group ID、删除消费者。
-- **v3**：恢复与清理工作流：`XACK`、`XAUTOCLAIM`、Redis 8.2 的 `XACKDEL` / `XDELEX`、8.8 的 `XNACK`。
+- **v2**：查看与管理消费组——`XINFO CONSUMERS`、`XPENDING` 明细、创建 / 删除消费组、设置 group ID、删除消费者。
+- **v3**：恢复与清理工作流：`XACK`、`XAUTOCLAIM`、Redis 8.2 的 `XACKDEL` / `XDELEX`、8.8 的 `XNACK`；
+  以及 8.2 给 `XADD` / `XTRIM` 加的 `KEEPREF` / `DELREF` / `ACKED`，能从根上处理「删条目让 PEL 悬空」。
   必须清楚标明会改变 PEL 或删除消息。
 
 `XADD` 高级选项按能力开放：8.2 引用清理策略；8.6 `IDMP` / `IDMPAUTO` 幂等生产；

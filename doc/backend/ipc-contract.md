@@ -1,6 +1,6 @@
 # IPC 契约
 
-覆盖：`src-tauri/src/commands/`、`src-tauri/src/services/values.rs`、`src-tauri/src/services/redis_values.rs`、`src-tauri/src/models.rs`、`src/api/`、`src/types/ipc.ts`、`src/lib/redisText.ts`
+覆盖：`src-tauri/src/commands/`、`src-tauri/src/services/values.rs`、`src-tauri/src/services/redis_values.rs`、`src-tauri/src/models.rs`、`src-tauri/src/error.rs`（`StreamFailed`）、`src-tauri/tests/redis_stream_write.rs`、`src/api/`、`src/types/ipc.ts`、`src/lib/redisText.ts`
 
 前端与 Rust 之间的边界是一组**按类型划分的语义化命令**：前端说「取这个 hash 的下一页」，
 不说「发一条 `HSCAN`」。边界画在这里，是因为反过来的形状——前端拼命令、后端透传——
@@ -120,16 +120,63 @@ pipeline 不是事务，两条命令之间值可能被并发写大。窗口取�
 | String | key | 走与 `redis_get_string_value` 同一条窗口路径，只是上限更大 |
 | Hash | key + field | `HGET`。field 名在分页里不截断（`values::short_text`），按原始字节发 |
 | List | key + 下标 | `LINDEX` |
+| Stream | key + entry ID + entry 内字段下标，附字段名 | `XRANGE key <id> <id> COUNT 1` 后取第 `index` 对，见下文 |
 | Set / ZSet | 成员本身就是值 | **不能** |
+
+Stream 字段（`streamField`）的三条规矩，都在 `values::stream_field_value`：
+
+- **按下标定位，不按字段名。** 一条 entry 里字段允许重名（`XADD k * a 1 a 2` 合法，新建 key 时也不去重），
+  按名字定位取到的是第一个同名字段。entry 写入后不可改，字段位置是稳定的。
+- **字段名只用来校验**，按原始字节比较：该位置的字段名对不上就报错，不返回别的字段的值。ID 不会被复用，
+  但 key 被删掉再用显式 ID 重建（测试数据常见）后，同一个 `id + index` 会指向另一条内容。
+- **条目不存在时报错，不回空值。** `hashField` 取到 nil 回空值，这条路在这里不成立：空值在抽屉里看起来
+  就是「这个字段是空串」，而条目其实已被 `XDEL` / `XTRIM` 删掉了。
+
+ID 只收完整的 `<ms>-<seq>`：`-` / `+` 这类区间端点会取到别的条目。`XRANGE` 是 entry 粒度的，整条搬回来再取一格，
+所以 `FULL_VALUE_LIMIT` 对 Stream 只保护 IPC、不保护网络——重取仍然必须显式触发。
 
 **Set / ZSet 重取不了，这是 Redis 的数据模型。** 成员既是值又是定位符：要精确定位它得先有完整成员，
 而正是因为它被截断了才要重取。所以没有对应的 `ValueRef` 变体，`SetViewer` / `ZSetViewer` 不给抽屉传
 定位符，而是传 `noTargetReason`，横幅上照实写出原因，而不是把按钮一禁了事。谁想「补齐」这一格，
 先看这一段。
 
-调用方只有 `ValueDrawer`：`HashViewer` 传 `hashField`，`ListViewer` 传 `listIndex`。`string` 变体后端
+调用方只有 `ValueDrawer`：`HashViewer` 传 `hashField`，`ListViewer` 传 `listIndex`，`StreamViewer` 传
+`streamField`（字段级选中见 [frontend/stream-viewer](../frontend/stream-viewer.md)「字段级选中」）。`string` 变体后端
 可用，但目前没有前端调用方（`StringViewer` 的截断横幅不提供重取），见 [backlog](../backlog.md)
-「截断的 STRING 解不了码」。Stream 没有变体，见 [backlog](../backlog.md)「Stream 里的字段值解不了码」。
+「截断的 STRING 解不了码」。
+
+## Stream 写命令
+
+`redis_stream_add`（`XADD`）、`redis_stream_delete`（`XDEL`）、`redis_stream_trim`（`XTRIM`），实现在
+`values.rs` 的 STREAM 写入段。界面一侧见 [frontend/stream-viewer](../frontend/stream-viewer.md)。
+
+- **都是单 key 命令**，不走 pipeline，集群下按 key 的槽位路由，不涉及 `PipelineTarget` 与 CROSSSLOT。
+- **`XDEL` 在一个命令内部分块**（`XDEL_CHUNK`），每一块都是完整的 `XDEL key id…`，同一个 key 的块全部落在
+  同一个节点。一次调用的 ID 数有上限（`MAX_STREAM_DELETE_IDS`）：勾选只来自已加载的行，到这个量级已经是误操作，
+  所以它是命令而不是任务。返回实际删除数，不存在的 ID 不计。
+- **`XADD` 不带 `NOMKSTREAM`**：key 刚被别处删掉时会重新建出来，与 List 追加（`push_list_item`）一致。
+  字段允许重名，行数与总字节上限与新建 key 共用 `key_write.rs` 的 `MAX_ROWS` / `MAX_INITIAL_BYTES`——
+  追加一条消息和新建时写第一条是同一件事。
+- **`XTRIM` 精确模式不带运算符**，只有近似模式发 `~`。`MAXLEN = N` 的 `=` 与 `MINID` 同在 6.2 加入，
+  Redis 5 / 6.0 上是语法错误；不带运算符在所有版本上本来就是精确裁剪。`MINID` 由能力 `xtrimMinId`
+  守入口并包 `guard`，见 [capabilities](capabilities.md)「功能入口守卫」。
+
+### 错误
+
+认得出的失败走 `AppError::StreamFailed`，code 前缀 `redis.stream_`，`message` 是中文，服务端的英文原话不透出；
+认不出的照常走 `RedisCommandFailed`，权限拒绝照常是 `PermissionDenied`。各 code 与文案以 `values.rs` 里
+`stream_fault` 的调用为准。需要知道的语义：
+
+- **`id_too_small` 的判据是 `last-generated-id`**，不是表里能看到的最大 ID：被删掉的条目也推高过它。
+  文案必须说清这一点，否则用户会对着「明明比最大的那条大」的 ID 想不通。`0-0` 在新版本上单独报 `id_zero`，
+  在 Redis 5 上服务端归到「不大于栈顶」那一句，得到的是 `id_too_small`；前端两种都原样显示。
+- **`delete_partial`**：已经有块删成功之后才失败。只报「已确认」的条数——失败那一块可能已经在服务端执行（超时、断线）；
+  `XDEL` 重复执行无害。**第一块就失败时原样返回原错误**：那时什么都没删，权限、类型错误各自的 code 不能被它吞掉。
+- **`entry_missing` / `field_mismatch`** 是字段重取的两种对不上，见「完整值重取」。
+- 格式类（`invalid_id`、`invalid_fields`、`invalid_threshold`、`too_large`、`too_many_ids`）在拼命令时就拒绝，
+  什么都不发。前端有同样的格式校验（`lib/streamWrite.ts`），后端这一道不能省。
+
+e2e：`tests/redis_stream_write.rs`，凡是两个版本都该成立的在 Redis 7 与 Redis 5 上各跑一次。
 
 ## 不做
 

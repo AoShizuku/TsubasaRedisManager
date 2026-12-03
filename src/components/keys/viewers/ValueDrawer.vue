@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import CodecPicker from './CodecPicker.vue'
+import { toFault } from '@/api/invoke'
 import { getFullValue } from '@/api/redis'
 import {
   chainBytes,
@@ -27,27 +28,27 @@ import type { RedisText, ValueRef } from '@/types/ipc'
  * 任何 gzip / msgpack 的 hash 字段值在这里都必然解不开，而 hash 字段恰恰是它们
  * 最常见的存放位置；截断标记也会一并丢掉，判断不了能不能解。
  */
-const props = withDefaults(
-  defineProps<{
-    title: string
-    value: RedisText | null
-    /** 重取完整值要用的会话 id。 */
-    sessionId?: string | null
-    /**
-     * 重取完整值的定位符。为空 = 这个值没有独立的定位符（集合成员就是这样），
-     * 那时不能把按钮一禁了事 —— 要用 `noTargetReason` 说清为什么。
-     * 见 doc/backend/ipc-contract.md「完整值重取」。
-     */
-    target?: ValueRef | null
-    noTargetReason?: string | null
-    /**
-     * 这里显示的是不是**单个**值。Stream 传进来的是整条 entry 拼成的文本，
-     * 没有单个值可解，它的解码按钮是个死按钮 —— 那里要关掉而不是留着。
-     */
-    decodable?: boolean
-  }>(),
-  { decodable: true },
-)
+const props = defineProps<{
+  title: string
+  value: RedisText | null
+  /** 重取完整值要用的会话 id。 */
+  sessionId?: string | null
+  /**
+   * 重取完整值的定位符。为空 = 这个值没有独立的定位符（集合成员就是这样），
+   * 那时不能把按钮一禁了事 —— 要用 `noTargetReason` 说清为什么。
+   * 见 doc/backend/ipc-contract.md「完整值重取」。
+   */
+  target?: ValueRef | null
+  noTargetReason?: string | null
+}>()
+
+defineSlots<{
+  /**
+   * 值区上方的一块，随抽屉一起滚动。Stream 在这里放所选 entry 的字段小表：
+   * 一条 entry 有多个值，抽屉下方只显示选中的那一个。
+   */
+  'above-value'?: () => unknown
+}>()
 
 const ui = useUiStore()
 
@@ -66,12 +67,19 @@ const collapsed = ref(false)
  */
 const chain = shallowRef<CodecChain>(newChain(props.value ?? EMPTY_TEXT))
 const loading = ref(false)
+/**
+ * 重取失败的原因，写在截断横幅下面。只弹通知不够：Stream 字段的重取会因为
+ * 「条目已不存在」「字段名不符」失败，这些要留在值旁边，否则屏幕上那份截断值
+ * 看起来像是一切正常。
+ */
+const loadError = ref<string | null>(null)
 
 /* 换了一行就得扔掉上一行的链，否则会把 A 的解码结果当成 B 的值显示 */
 watch(
   () => props.value,
   (value) => {
     chain.value = newChain(value ?? EMPTY_TEXT)
+    loadError.value = null
   },
 )
 
@@ -118,15 +126,19 @@ const canReload = computed(() => Boolean(props.target && props.sessionId))
 
 async function loadFull() {
   if (!props.target || !props.sessionId) return
+  // 等待期间用户可能已经换了一行：回来的值属于发起时的那一行，不能装到新行上
+  const source = props.value
   loading.value = true
+  loadError.value = null
   try {
     const full = await getFullValue(props.sessionId, props.target)
+    if (props.value !== source) return
     // 换了源字节，上一条链就不再对应屏幕上的值了
     chain.value = newChain(full)
     // 仍然截断说明值超过了后端 8 MB 的重取上限，截断提示会自己留在原地
     ui.notify('ok', isTruncated(full) ? '值超过 8 MB，取回的仍然是截断值' : '已加载完整值')
   } catch (error) {
-    ui.notifyError(error, '加载完整值失败')
+    if (props.value === source) loadError.value = toFault(error).text
   } finally {
     loading.value = false
   }
@@ -186,7 +198,7 @@ async function copy() {
       <span v-if="truncated" class="tag tag-warn">截断</span>
       <span class="spacer" />
       <template v-if="shown && !collapsed">
-        <CodecPicker v-if="decodable" :source="shown" :chain="chain" @change="chain = $event" />
+        <CodecPicker :source="shown" :chain="chain" @change="chain = $event" />
         <Btn variant="ghost" size="sm" icon="copy" icon-only title="复制" @click="copy" />
       </template>
       <Btn
@@ -200,6 +212,7 @@ async function copy() {
     </div>
 
     <div class="drawer-body">
+      <slot name="above-value" />
       <div v-if="!shown" class="emptyline">
         <Icon name="eye" :size="16" />
         <span>选中一行查看完整值</span>
@@ -219,6 +232,11 @@ async function copy() {
           <Btn v-if="canReload" size="sm" icon="download" :disabled="loading" @click="loadFull">
             {{ loading ? '加载中…' : '加载完整值' }}
           </Btn>
+        </div>
+        <!-- 重取失败照实说，下面仍是原来那份截断值：不能让它看起来像取回了一个空值 -->
+        <div v-if="loadError" class="banner banner-danger" style="margin: 10px 12px 0">
+          <Icon name="alert-circle" :size="16" />
+          <span>加载完整值失败：{{ loadError }}</span>
         </div>
         <!-- 往返自检没过：解出来的结构编不回原字节，说明这份呈现是有损的。
              这里本来就没有保存路径，所以只需要如实说，不用改任何按钮状态。 -->

@@ -29,6 +29,7 @@ use crate::state::AppState;
 pub use super::key_write::{
     clone_key, create_key, key_exists, CreateKeyValue, KeyExpiry, KeyWriteResult,
 };
+use super::key_write::{MAX_INITIAL_BYTES, MAX_ROWS};
 
 /// 集合成员的单条截断上限。
 ///
@@ -750,10 +751,7 @@ fn close_exclusive_bound(bound: &str, is_start: bool) -> Option<String> {
     let Some(id) = bound.strip_prefix('(') else {
         return Some(bound.to_string());
     };
-    let parsed = id
-        .split_once('-')
-        .and_then(|(ms, seq)| Some((ms.parse::<u64>().ok()?, seq.parse::<u64>().ok()?)));
-    let Some((ms, seq)) = parsed else {
+    let Some((ms, seq)) = parse_stream_id(id) else {
         return Some(bound.to_string());
     };
     let adjacent = if is_start {
@@ -881,13 +879,276 @@ pub async fn get_stream_groups(
         .collect())
 }
 
+/* ── STREAM 写入 ──────────────────────────────────────── */
+
+/// 一次 `redis_stream_delete` 最多带的 ID 数。勾选只来自已加载的行，到这个量级已经是误操作。
+const MAX_STREAM_DELETE_IDS: usize = 10_000;
+/// 每条 `XDEL` 带的 ID 数：单条命令的参数越多，服务端单次阻塞越久。
+const XDEL_CHUNK: usize = 1_000;
+
+fn stream_fault(code: &str, message: impl Into<String>) -> AppError {
+    AppError::StreamFailed {
+        code: format!("redis.stream_{code}"),
+        message: message.into(),
+        detail: None,
+    }
+}
+
+/// 只认纯十进制数字：`u64::from_str` 还收 `+5`，那不是界面上会出现的 ID 形态。
+fn parse_decimal(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// 完整的 `<ms>-<seq>`。
+fn parse_stream_id(id: &str) -> Option<(u64, u64)> {
+    let (ms, seq) = id.split_once('-')?;
+    Some((parse_decimal(ms)?, parse_decimal(seq)?))
+}
+
+/// XADD 的一对字段。字段名与值都是任意字节，所以都走 base64。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamFieldInput {
+    pub field_base64: String,
+    pub value_base64: String,
+}
+
+/// 拼 `XADD`。字段允许重名（Redis 允许，新建 key 时也不去重）；行数与总字节的上限
+/// 与新建 key 共用一份，追加一条消息和新建时写第一条是同一件事。
+fn build_xadd(key: &str, id: &str, fields: &[StreamFieldInput]) -> AppResult<redis::Cmd> {
+    if id != "*" && parse_stream_id(id).is_none() {
+        return Err(stream_fault(
+            "invalid_id",
+            format!("ID 必须是 * 或完整的 <毫秒>-<序号>（如 1700000000000-0），收到「{id}」"),
+        ));
+    }
+    if fields.is_empty() || fields.len() > MAX_ROWS {
+        return Err(stream_fault(
+            "invalid_fields",
+            format!("一条消息需要 1 至 {MAX_ROWS} 个字段"),
+        ));
+    }
+    let mut command = redis::cmd("XADD");
+    command.arg(key).arg(id);
+    let mut total = 0;
+    for field in fields {
+        for encoded in [&field.field_base64, &field.value_base64] {
+            let bytes = decode_arg(encoded)?;
+            total += bytes.len();
+            if total > MAX_INITIAL_BYTES {
+                return Err(stream_fault(
+                    "too_large",
+                    format!(
+                        "一条消息的内容上限为 {} MiB",
+                        MAX_INITIAL_BYTES / 1024 / 1024
+                    ),
+                ));
+            }
+            command.arg(bytes);
+        }
+    }
+    Ok(command)
+}
+
+/// 显式 ID 被拒的两条错误翻成人话，其余原样。
+fn translate_xadd_error(error: AppError) -> AppError {
+    if let AppError::RedisCommandFailed(detail) = &error {
+        // 判据是 last-generated-id，被删掉的条目也推高过它 —— 用户手里只有表里看得到的 ID，
+        // 不说清楚这一点，他会对着「明明比最大的那条大」的 ID 想不通
+        if detail.contains("equal or smaller than the target stream top item") {
+            return stream_fault(
+                "id_too_small",
+                "ID 必须大于这个 Stream 生成过的最大 ID。已删除的条目也算，所以表里能看到的最大 ID 不一定是它；不确定时用 * 让服务端生成",
+            );
+        }
+        if detail.contains("must be greater than 0-0") {
+            return stream_fault("id_zero", "ID 必须大于 0-0");
+        }
+    }
+    error
+}
+
+/// XADD，返回新条目的 ID。
+///
+/// 不带 `NOMKSTREAM`：key 刚被别处删掉时会重新建出来，与 List 追加（`push_list_item`）一致。
+pub async fn stream_add(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    id: &str,
+    fields: &[StreamFieldInput],
+) -> AppResult<String> {
+    let command = build_xadd(key, id, fields)?;
+    let runtime = writable_runtime(state, connection_id, "XADD").await?;
+    let mut executor = runtime.executor.lock().await;
+    let value = executor
+        .query_raw(command)
+        .await
+        .map_err(translate_xadd_error)?;
+    Ok(plain_string(Some(&value)))
+}
+
+/// 校验并按 `XDEL_CHUNK` 分块拼 `XDEL`。单 key，集群下每一块都落在同一个节点。
+fn build_xdel_chunks(key: &str, ids: &[String]) -> AppResult<Vec<redis::Cmd>> {
+    if ids.len() > MAX_STREAM_DELETE_IDS {
+        return Err(stream_fault(
+            "too_many_ids",
+            format!(
+                "一次最多删除 {MAX_STREAM_DELETE_IDS} 条消息，收到 {} 条",
+                ids.len()
+            ),
+        ));
+    }
+    if let Some(bad) = ids.iter().find(|id| parse_stream_id(id).is_none()) {
+        return Err(stream_fault(
+            "invalid_id",
+            format!("「{bad}」不是完整的消息 ID（<毫秒>-<序号>）"),
+        ));
+    }
+    Ok(ids
+        .chunks(XDEL_CHUNK)
+        .map(|chunk| {
+            let mut command = redis::cmd("XDEL");
+            command.arg(key).arg(chunk);
+            command
+        })
+        .collect())
+}
+
+/// 已经有块删成功之后的失败。失败那一块可能已经在服务端执行（超时、断线），
+/// 所以只报「已确认」的条数；XDEL 重复执行无害，重新加载后再删即可。
+fn partial_delete_fault(deleted: u64, error: AppError) -> AppError {
+    let cause = error.payload();
+    AppError::StreamFailed {
+        code: "redis.stream_delete_partial".into(),
+        message: format!(
+            "删除中途失败：已确认删除 {deleted} 条，其余请重新加载后再删（重复删除是安全的）"
+        ),
+        detail: Some(match cause.detail {
+            Some(detail) => format!("{}：{detail}", cause.message),
+            None => cause.message,
+        }),
+    }
+}
+
+/// XDEL，返回实际删除数（不存在的、被并发删掉的不计）。
+pub async fn stream_delete(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    ids: &[String],
+) -> AppResult<u64> {
+    let commands = build_xdel_chunks(key, ids)?;
+    if commands.is_empty() {
+        return Ok(0);
+    }
+    let runtime = writable_runtime(state, connection_id, "XDEL").await?;
+    let mut executor = runtime.executor.lock().await;
+    let mut deleted = 0;
+    for (sent, command) in commands.into_iter().enumerate() {
+        match executor.query_raw(command).await {
+            Ok(value) => {
+                deleted +=
+                    crate::services::redis_values::optional_value::<u64>(Some(&value)).unwrap_or(0)
+            }
+            // 第一块就失败：没有已确认的删除数可报，原样报出，权限、类型这些分类不能丢。
+            // 超时 / 断线时这一块仍可能已在服务端执行，所以前端失败后整体重读
+            Err(error) if sent == 0 => return Err(error),
+            Err(error) => return Err(partial_delete_fault(deleted, error)),
+        }
+    }
+    Ok(deleted)
+}
+
+/// XTRIM 的两种方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StreamTrimStrategy {
+    /// 保留最新 N 条。
+    MaxLen,
+    /// 删除 ID 小于阈值的条目。Redis 6.2 起，能力 `xtrimMinId`。
+    MinId,
+}
+
+fn build_xtrim(
+    key: &str,
+    strategy: StreamTrimStrategy,
+    threshold: &str,
+    approximate: bool,
+) -> AppResult<redis::Cmd> {
+    let mut command = redis::cmd("XTRIM");
+    command.arg(key);
+    match strategy {
+        StreamTrimStrategy::MaxLen => {
+            if parse_decimal(threshold).is_none() {
+                return Err(stream_fault(
+                    "invalid_threshold",
+                    format!("保留条数必须是非负整数，收到「{threshold}」"),
+                ));
+            }
+            command.arg("MAXLEN");
+        }
+        StreamTrimStrategy::MinId => {
+            // 只写毫秒时服务端按 <ms>-0 处理
+            if parse_decimal(threshold).is_none() && parse_stream_id(threshold).is_none() {
+                return Err(stream_fault(
+                    "invalid_threshold",
+                    format!("ID 必须是 <毫秒> 或 <毫秒>-<序号>，收到「{threshold}」"),
+                ));
+            }
+            command.arg("MINID");
+        }
+    }
+    // 精确模式什么都不写，不写 `=`：`=` 与 MINID 同在 6.2 加入，Redis 5 / 6.0 的
+    // `MAXLEN = N` 是语法错误；不带运算符本来就是精确裁剪
+    if approximate {
+        command.arg("~");
+    }
+    command.arg(threshold);
+    Ok(command)
+}
+
+/// XTRIM，返回删除数。删到 0 条 key 仍然在（Stream 不随清空消失）。
+pub async fn stream_trim(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    strategy: StreamTrimStrategy,
+    threshold: &str,
+    approximate: bool,
+) -> AppResult<u64> {
+    let command = build_xtrim(key, strategy, threshold, approximate)?;
+    let runtime = writable_runtime(state, connection_id, "XTRIM").await?;
+    let by_id = strategy == StreamTrimStrategy::MinId;
+    if by_id {
+        capabilities::require(&runtime, CapabilityId::XtrimMinId)?;
+    }
+    let mut executor = runtime.executor.lock().await;
+    let result = executor.query_raw(command).await;
+    let value = if by_id {
+        capabilities::guard(
+            state,
+            connection_id,
+            &runtime,
+            CapabilityId::XtrimMinId,
+            result,
+        )?
+    } else {
+        result?
+    };
+    Ok(crate::services::redis_values::optional_value::<u64>(Some(&value)).unwrap_or(0))
+}
+
 /* ── 按定位符重取完整值 ───────────────────────────────── */
 
 /// 一个值在库里的定位符。
 ///
 /// **这不是 `redis_get_key_detail` 的覆辙。** 那个撑不住是因为它把三种不同的
 /// **分页语义**（游标 / 下标 / ID 区间）塞进一个签名：参数互斥、返回形状随类型变。
-/// 这里是**同一个语义**（按定位符取单个完整值）的三种定位形态，返回形状恒定是
+/// 这里是**同一个语义**（按定位符取单个完整值）的几种定位形态，返回形状恒定是
 /// `RedisText`，是真正的 sum type。
 ///
 /// **没有 Set / ZSet 变体，而且补不出来**：集合成员本身既是值又是定位符，
@@ -912,6 +1173,15 @@ pub enum ValueRef {
     ListIndex {
         key: String,
         index: i64,
+    },
+    /// 按 entry 内的**下标**定位：字段允许重名，按名字会取到第一个同名字段。
+    /// `field_base64` 只用来校验该位置的字段名 —— key 被删掉再用显式 ID 重建后，
+    /// 同一个 `id + index` 会指向另一条内容。
+    StreamField {
+        key: String,
+        id: String,
+        index: usize,
+        field_base64: String,
     },
 }
 
@@ -939,7 +1209,70 @@ fn full_value_command(target: &ValueRef) -> AppResult<redis::Cmd> {
             command.arg(key).arg(*index);
             Ok(command)
         }
+        ValueRef::StreamField {
+            key,
+            id,
+            field_base64,
+            ..
+        } => {
+            // `-` / `+` 之类的区间端点会取到别的条目，只收完整 ID
+            if parse_stream_id(id).is_none() {
+                return Err(stream_fault(
+                    "invalid_id",
+                    format!("「{id}」不是完整的消息 ID（<毫秒>-<序号>）"),
+                ));
+            }
+            // 字段名在取回后才比较（`stream_field_value`），这里只让坏的 base64 先失败
+            decode_arg(field_base64)?;
+            // XRANGE 是 entry 粒度的：整条搬回来再取一格，上限只保护 IPC
+            let mut command = redis::cmd("XRANGE");
+            command.arg(key).arg(id).arg(id).arg("COUNT").arg(1);
+            Ok(command)
+        }
     }
+}
+
+/// `XRANGE id id COUNT 1` 的回复 → 第 `index` 对字段的值。
+///
+/// 三种对不上都报错，**绝不回空值**：空值在抽屉里看起来就是「这个字段是空串」，
+/// 而 `hashField` 取到 nil 回空值那条路在这里不成立。
+fn stream_field_value(
+    reply: redis::Value,
+    index: usize,
+    expected_field: &[u8],
+) -> AppResult<RedisText> {
+    let rows = match reply {
+        redis::Value::Array(rows) => rows,
+        _ => Vec::new(),
+    };
+    let Some(redis::Value::Array(mut parts)) = rows.into_iter().next() else {
+        return Err(stream_fault(
+            "entry_missing",
+            "条目已不存在：它已被删除或裁剪掉了",
+        ));
+    };
+    let fields = if parts.len() >= 2 {
+        as_map_entries(parts.swap_remove(1))
+    } else {
+        Vec::new()
+    };
+    let pair = index
+        .checked_mul(2)
+        .and_then(|at| Some((fields.get(at)?, fields.get(at + 1)?)));
+    let Some((name, value)) = pair else {
+        return Err(stream_fault(
+            "field_mismatch",
+            "条目里已经没有这个位置的字段：同一个 ID 现在是另一条内容（key 可能被删掉后用显式 ID 重建过）",
+        ));
+    };
+    if optional_bytes(Some(name)).as_deref() != Some(expected_field) {
+        return Err(stream_fault(
+            "field_mismatch",
+            "该位置的字段名与所选字段不符：同一个 ID 现在是另一条内容（key 可能被删掉后用显式 ID 重建过）",
+        ));
+    }
+    let bytes = optional_bytes(Some(value)).unwrap_or_default();
+    Ok(text_from_bytes_limited(&bytes, FULL_VALUE_LIMIT))
 }
 
 /// 按定位符取回单个值，上限 `FULL_VALUE_LIMIT`。
@@ -963,6 +1296,14 @@ pub async fn get_full_value(
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
     let value = executor.query_raw(command).await?;
+    if let ValueRef::StreamField {
+        index,
+        field_base64,
+        ..
+    } = target
+    {
+        return stream_field_value(value, *index, &decode_arg(field_base64)?);
+    }
     Ok(optional_bytes(Some(&value))
         .map(|bytes| text_from_bytes_limited(&bytes, FULL_VALUE_LIMIT))
         .unwrap_or_default())
@@ -1421,6 +1762,357 @@ mod tests {
         let target: ValueRef =
             serde_json::from_str(r#"{"kind":"string","key":"k"}"#).expect("string should parse");
         assert!(matches!(target, ValueRef::String { .. }));
+
+        let target: ValueRef = serde_json::from_str(
+            r#"{"kind":"streamField","key":"k","id":"5-1","index":2,"fieldBase64":"YQ=="}"#,
+        )
+        .expect("streamField should deserialize");
+        assert!(matches!(
+            target,
+            ValueRef::StreamField { id, index: 2, field_base64, .. } if id == "5-1" && field_base64 == "YQ=="
+        ));
+    }
+
+    /// 区间端点必须是同一个完整 ID：`XRANGE k - +` 会取到别的条目。
+    #[test]
+    fn stream_field_locator_reads_exactly_one_entry() {
+        let target = ValueRef::StreamField {
+            key: "events".into(),
+            id: "1700000000000-3".into(),
+            index: 1,
+            field_base64: "H4sI".into(),
+        };
+        let command = full_value_command(&target).expect("command should build");
+        let args = arg_bytes(&command);
+        let expected: Vec<&[u8]> = vec![
+            b"XRANGE",
+            b"events",
+            b"1700000000000-3",
+            b"1700000000000-3",
+            b"COUNT",
+            b"1",
+        ];
+        assert_eq!(args, expected);
+
+        for id in ["-", "+", "1700000000000", "(5-1", "a-b"] {
+            let target = ValueRef::StreamField {
+                key: "events".into(),
+                id: id.into(),
+                index: 0,
+                field_base64: "YQ==".into(),
+            };
+            assert!(
+                full_value_command(&target).is_err(),
+                "{id} should be refused"
+            );
+        }
+        let broken = ValueRef::StreamField {
+            key: "events".into(),
+            id: "5-1".into(),
+            index: 0,
+            field_base64: "not base64!!".into(),
+        };
+        assert!(full_value_command(&broken).is_err());
+    }
+
+    fn bulk(bytes: &[u8]) -> redis::Value {
+        redis::Value::BulkString(bytes.to_vec())
+    }
+
+    fn xrange_reply(fields: &[&[u8]]) -> redis::Value {
+        redis::Value::Array(vec![redis::Value::Array(vec![
+            bulk(b"5-1"),
+            redis::Value::Array(fields.iter().map(|field| bulk(field)).collect()),
+        ])])
+    }
+
+    fn fault_code(result: AppResult<RedisText>) -> String {
+        result.expect_err("should fail").payload().code
+    }
+
+    /// 字段重名时按下标取到的是**第二个**同名字段 —— 这就是定位符用下标不用字段名的原因。
+    #[test]
+    fn stream_field_takes_the_pair_at_its_index_even_with_duplicate_names() {
+        let reply = xrange_reply(&[b"a", b"1", b"a", b"2"]);
+        let text = stream_field_value(reply, 1, b"a").expect("second pair");
+        assert_eq!(text.text.as_deref(), Some("2"));
+        assert_eq!(text.total_bytes, None);
+    }
+
+    #[test]
+    fn stream_field_never_turns_a_mismatch_into_an_empty_value() {
+        assert_eq!(
+            fault_code(stream_field_value(redis::Value::Array(Vec::new()), 0, b"a")),
+            "redis.stream_entry_missing"
+        );
+        assert_eq!(
+            fault_code(stream_field_value(xrange_reply(&[b"a", b"1"]), 0, b"b")),
+            "redis.stream_field_mismatch"
+        );
+        assert_eq!(
+            fault_code(stream_field_value(xrange_reply(&[b"a", b"1"]), 1, b"a")),
+            "redis.stream_field_mismatch"
+        );
+        assert_eq!(
+            fault_code(stream_field_value(
+                xrange_reply(&[b"a", b"1"]),
+                usize::MAX,
+                b"a"
+            )),
+            "redis.stream_field_mismatch"
+        );
+    }
+
+    /// 字段名按原始字节比较，不经过 UTF-8。
+    #[test]
+    fn stream_field_names_compare_as_raw_bytes() {
+        let reply = xrange_reply(&[&[0x1f, 0x8b, 0x08], b"v"]);
+        assert!(stream_field_value(reply.clone(), 0, &[0x1f, 0x8b, 0x08]).is_ok());
+        assert!(stream_field_value(reply, 0, "\u{fffd}".as_bytes()).is_err());
+    }
+
+    /* ── Stream 写入 ──────────────────────────────────── */
+
+    fn field(name: &[u8], value: &[u8]) -> StreamFieldInput {
+        use base64::Engine;
+        StreamFieldInput {
+            field_base64: general_purpose::STANDARD.encode(name),
+            value_base64: general_purpose::STANDARD.encode(value),
+        }
+    }
+
+    fn write_fault(result: AppResult<redis::Cmd>) -> String {
+        result.expect_err("should fail").payload().code
+    }
+
+    #[test]
+    fn stream_ids_are_two_decimal_u64s() {
+        assert_eq!(
+            parse_stream_id("1700000000000-0"),
+            Some((1_700_000_000_000, 0))
+        );
+        assert_eq!(
+            parse_stream_id("18446744073709551615-18446744073709551615"),
+            Some((u64::MAX, u64::MAX))
+        );
+        for id in [
+            "",
+            "*",
+            "-",
+            "+",
+            "5",
+            "5-",
+            "-5",
+            "5-*",
+            "+5-1",
+            "5-+1",
+            " 5-1",
+            "5-1 ",
+            "5-1-2",
+            "18446744073709551616-0",
+        ] {
+            assert_eq!(parse_stream_id(id), None, "{id:?}");
+        }
+    }
+
+    fn arg_bytes(command: &redis::Cmd) -> Vec<Vec<u8>> {
+        command
+            .args_iter()
+            .map(|arg| match arg {
+                redis::Arg::Simple(bytes) => bytes.to_vec(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn xadd_keeps_duplicate_fields_in_order() {
+        let command = build_xadd("events", "*", &[field(b"a", b"1"), field(b"a", b"2")])
+            .expect("duplicates are legal");
+        let expected: Vec<&[u8]> = vec![b"XADD", b"events", b"*", b"a", b"1", b"a", b"2"];
+        assert_eq!(arg_bytes(&command), expected);
+        assert!(build_xadd("events", "1700000000000-5", &[field(b"a", b"1")]).is_ok());
+    }
+
+    #[test]
+    fn xadd_refuses_bad_ids_and_field_counts_before_any_connection() {
+        let one = [field(b"a", b"1")];
+        for id in ["", "5", "5-*", "abc", "-", "$"] {
+            assert_eq!(
+                write_fault(build_xadd("events", id, &one)),
+                "redis.stream_invalid_id",
+                "{id:?}"
+            );
+        }
+        assert_eq!(
+            write_fault(build_xadd("events", "*", &[])),
+            "redis.stream_invalid_fields"
+        );
+        let too_many: Vec<_> = (0..=MAX_ROWS).map(|_| field(b"a", b"1")).collect();
+        assert_eq!(
+            write_fault(build_xadd("events", "*", &too_many)),
+            "redis.stream_invalid_fields"
+        );
+        let half = vec![0u8; MAX_INITIAL_BYTES / 2];
+        assert_eq!(
+            write_fault(build_xadd(
+                "events",
+                "*",
+                &[field(b"a", &half), field(b"b", &half)]
+            )),
+            "redis.stream_too_large"
+        );
+    }
+
+    fn command_failed(detail: &str) -> AppError {
+        AppError::RedisCommandFailed(detail.into())
+    }
+
+    /// 两条原文取自 Redis 7 / Redis 5 的真实回复。
+    #[test]
+    fn xadd_id_errors_are_translated_and_others_pass_through() {
+        let too_small = translate_xadd_error(command_failed(
+            "The ID specified in XADD is equal or smaller than the target stream top item- ERR",
+        ))
+        .payload();
+        assert_eq!(too_small.code, "redis.stream_id_too_small");
+        assert!(
+            too_small.message.contains("已删除的条目也算"),
+            "{}",
+            too_small.message
+        );
+        assert_eq!(too_small.detail, None, "英文原话不透出");
+
+        let zero = translate_xadd_error(command_failed(
+            "ERR The ID specified in XADD must be greater than 0-0",
+        ))
+        .payload();
+        assert_eq!(zero.code, "redis.stream_id_zero");
+        assert_eq!(zero.message, "ID 必须大于 0-0");
+
+        let wrong_type = translate_xadd_error(command_failed(
+            "WRONGTYPE Operation against a key holding the wrong kind of value",
+        ));
+        assert!(matches!(wrong_type, AppError::RedisCommandFailed(_)));
+        let denied = translate_xadd_error(AppError::PermissionDenied {
+            command: Some("XADD".into()),
+            detail: "NOPERM".into(),
+        });
+        assert!(matches!(denied, AppError::PermissionDenied { .. }));
+    }
+
+    fn ids(count: usize) -> Vec<String> {
+        (0..count).map(|index| format!("{index}-0")).collect()
+    }
+
+    #[test]
+    fn xdel_is_sent_in_chunks_of_a_thousand() {
+        assert!(build_xdel_chunks("events", &[]).unwrap().is_empty());
+        let chunks = build_xdel_chunks("events", &ids(2_500)).unwrap();
+        let sizes: Vec<usize> = chunks
+            .iter()
+            .map(|command| command.args_iter().count() - 2)
+            .collect();
+        assert_eq!(sizes, vec![1_000, 1_000, 500]);
+        // 每一块都是完整的 `XDEL key id…`，不是把 key 只放在第一块
+        for command in &chunks {
+            let mut args = command.args_iter();
+            assert!(matches!(args.next(), Some(redis::Arg::Simple(b"XDEL"))));
+            assert!(matches!(args.next(), Some(redis::Arg::Simple(b"events"))));
+        }
+        assert_eq!(build_xdel_chunks("events", &ids(10_000)).unwrap().len(), 10);
+    }
+
+    #[test]
+    fn xdel_refuses_partial_ids_and_oversized_batches() {
+        assert_eq!(
+            write_fault(build_xdel_chunks("events", &ids(10_001)).map(|_| redis::cmd("PING"))),
+            "redis.stream_too_many_ids"
+        );
+        for bad in ["5", "*", "-", "+", "5-x", ""] {
+            let mut batch = ids(3);
+            batch.push(bad.into());
+            assert_eq!(
+                write_fault(build_xdel_chunks("events", &batch).map(|_| redis::cmd("PING"))),
+                "redis.stream_invalid_id",
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failure_after_some_chunks_reports_what_was_confirmed() {
+        let payload = partial_delete_fault(1_000, command_failed("timed out")).payload();
+        assert_eq!(payload.code, "redis.stream_delete_partial");
+        assert!(
+            payload.message.contains("已确认删除 1000 条"),
+            "{}",
+            payload.message
+        );
+        assert_eq!(
+            payload.detail.as_deref(),
+            Some("Redis command failed：timed out")
+        );
+    }
+
+    #[test]
+    fn trim_strategy_deserializes_the_camel_case_wire_shape() {
+        let strategy: StreamTrimStrategy = serde_json::from_str(r#""maxLen""#).unwrap();
+        assert_eq!(strategy, StreamTrimStrategy::MaxLen);
+        let strategy: StreamTrimStrategy = serde_json::from_str(r#""minId""#).unwrap();
+        assert_eq!(strategy, StreamTrimStrategy::MinId);
+        assert!(serde_json::from_str::<StreamTrimStrategy>(r#""MAXLEN""#).is_err());
+    }
+
+    fn trim_args(strategy: StreamTrimStrategy, threshold: &str, approximate: bool) -> Vec<String> {
+        let command =
+            build_xtrim("events", strategy, threshold, approximate).expect("command should build");
+        arg_bytes(&command)
+            .into_iter()
+            .map(|bytes| String::from_utf8(bytes).unwrap())
+            .collect()
+    }
+
+    /// 精确模式不写 `=`：Redis 5 / 6.0 的 `MAXLEN = N` 是语法错误。
+    #[test]
+    fn xtrim_writes_tilde_only_when_approximate() {
+        assert_eq!(
+            trim_args(StreamTrimStrategy::MaxLen, "100", false),
+            ["XTRIM", "events", "MAXLEN", "100"]
+        );
+        assert_eq!(
+            trim_args(StreamTrimStrategy::MaxLen, "0", true),
+            ["XTRIM", "events", "MAXLEN", "~", "0"]
+        );
+        assert_eq!(
+            trim_args(StreamTrimStrategy::MinId, "1700000000000-5", false),
+            ["XTRIM", "events", "MINID", "1700000000000-5"]
+        );
+        assert_eq!(
+            trim_args(StreamTrimStrategy::MinId, "1700000000000", true),
+            ["XTRIM", "events", "MINID", "~", "1700000000000"]
+        );
+    }
+
+    #[test]
+    fn xtrim_refuses_thresholds_of_the_wrong_shape() {
+        for (strategy, threshold) in [
+            (StreamTrimStrategy::MaxLen, "-1"),
+            (StreamTrimStrategy::MaxLen, "1.5"),
+            (StreamTrimStrategy::MaxLen, ""),
+            (StreamTrimStrategy::MaxLen, "5-1"),
+            (StreamTrimStrategy::MaxLen, "18446744073709551616"),
+            (StreamTrimStrategy::MinId, ""),
+            (StreamTrimStrategy::MinId, "*"),
+            (StreamTrimStrategy::MinId, "5-"),
+            (StreamTrimStrategy::MinId, "abc"),
+        ] {
+            assert_eq!(
+                write_fault(build_xtrim("events", strategy, threshold, false)),
+                "redis.stream_invalid_threshold",
+                "{strategy:?} {threshold:?}"
+            );
+        }
     }
 
     /// Set / ZSet 没有变体，而且补不出来：成员既是值又是定位符。

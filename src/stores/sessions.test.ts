@@ -66,6 +66,7 @@ const opened = {
     expireConditions: supported('Redis 7.2.4，条件设置可用'),
     setKeepTtl: supported('Redis 7.2.4，保存时保留过期时间（KEEPTTL）可用'),
     scripting: supported('服务端提供 `EVAL`，Lua 脚本可用'),
+    xtrimMinId: supported('Redis 7.2.4，按 ID 裁剪（XTRIM MINID）可用'),
   },
 } satisfies ConnectionOpened
 

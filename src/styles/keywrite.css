@@ -29,3 +29,15 @@
 .keywrite-bytes .input-wrap .trail { top: 4px; }
 .keywrite-bytes textarea.input { min-height: var(--h-ctl); padding: 3px 66px 3px 9px; }
 .keywrite-bytes .field-err { margin-top: 3px; }
+
+/* ============================================================
+   Stream 追加消息 / 裁剪对话框（StreamAddDialog、StreamTrimDialog）
+   骨架与上面相同；裁剪多一行「方式」下的试算说明。
+   ============================================================ */
+
+/* 试算与能力说明挂在单选项下面，左缩进对齐单选框之后的文字（14px 圆点 + 8px 间距）。 */
+.streamtrim-note { margin: 0 0 8px 22px; font-size: var(--fs-11); color: var(--fg-4); }
+.streamtrim-note.is-err, .streamtrim-err { color: var(--danger); }
+.streamtrim-err { font-size: var(--fs-11); }
+/* 能力不可用的单选：与 .cbx:disabled 同一个透明度 */
+.streamtrim-radio-off { opacity: .45; }

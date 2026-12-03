@@ -21,8 +21,10 @@ import type {
   MemoryAnalysisTaskOptions,
   RedisText,
   ServerMemory,
+  StreamFieldInput,
   StreamGroup,
   StreamPage,
+  StreamTrimStrategy,
   SubscriptionTaskOptions,
   TaskStarted,
   TaskStatusSnapshot,
@@ -318,6 +320,38 @@ export function deleteZSetMembers(
   membersBase64: string[],
 ): Promise<number> {
   return call('redis_delete_zset_members', { connectionId, key, membersBase64 })
+}
+
+/**
+ * XADD。`id` 是 `*` 或完整的 `<ms>-<seq>`；返回新条目的 ID。
+ * 显式 ID 不大于 `last-generated-id` 时后端报翻译过的错误，原样展示即可。
+ */
+export function addStreamEntry(
+  connectionId: string,
+  key: string,
+  id: string,
+  fields: StreamFieldInput[],
+): Promise<string> {
+  return call('redis_stream_add', { connectionId, key, id, fields })
+}
+
+/** XDEL。一次最多 10,000 个 ID；返回实际删除数（不存在的不计）。 */
+export function deleteStreamEntries(connectionId: string, key: string, ids: string[]): Promise<number> {
+  return call('redis_stream_delete', { connectionId, key, ids })
+}
+
+/**
+ * XTRIM。`threshold`：`maxLen` 是非负整数的十进制串，`minId` 是 Stream ID。
+ * `minId` 依赖能力 `xtrimMinId`。返回删除数。
+ */
+export function trimStream(
+  connectionId: string,
+  key: string,
+  strategy: StreamTrimStrategy,
+  threshold: string,
+  approximate: boolean,
+): Promise<number> {
+  return call('redis_stream_trim', { connectionId, key, strategy, threshold, approximate })
 }
 
 /** 三种模式对应 PERSIST / EXPIRE / EXPIREAT，见 doc/frontend/ttl.md「三个模式直接对应三条命令」。 */

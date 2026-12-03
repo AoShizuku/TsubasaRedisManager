@@ -476,6 +476,51 @@ pub async fn redis_delete_zset_members(
     values::delete_zset_members(state.inner(), &connection_id, &key, &members_base64).await
 }
 
+/// XADD。`id` 是 `*` 或完整的 `<ms>-<seq>`；返回新条目的 ID。
+/// 显式 ID 不大于 `last-generated-id` 时报翻译过的错误（`redis.stream_id_too_small`）。
+#[tauri::command]
+pub async fn redis_stream_add(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    id: String,
+    fields: Vec<values::StreamFieldInput>,
+) -> AppResult<String> {
+    values::stream_add(state.inner(), &connection_id, &key, &id, &fields).await
+}
+
+/// XDEL。一次最多 10,000 个 ID，后端按 1000 个一块发；返回实际删除数。
+#[tauri::command]
+pub async fn redis_stream_delete(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    ids: Vec<String>,
+) -> AppResult<u64> {
+    values::stream_delete(state.inner(), &connection_id, &key, &ids).await
+}
+
+/// XTRIM。`minId` 依赖能力 `xtrimMinId`；返回删除数。
+#[tauri::command]
+pub async fn redis_stream_trim(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    strategy: values::StreamTrimStrategy,
+    threshold: String,
+    approximate: bool,
+) -> AppResult<u64> {
+    values::stream_trim(
+        state.inner(),
+        &connection_id,
+        &key,
+        strategy,
+        &threshold,
+        approximate,
+    )
+    .await
+}
+
 /// PFADD。返回"基数是否变化"，前端据此决定要不要刷新计数。
 #[tauri::command]
 pub async fn redis_add_hll_elements(

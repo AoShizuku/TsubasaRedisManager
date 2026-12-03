@@ -9,8 +9,8 @@ use crate::services::capabilities::{self, CapabilityId};
 use crate::services::connection::{session_runtime, writable_runtime};
 use crate::state::AppState;
 
-const MAX_INITIAL_BYTES: usize = 8 * 1024 * 1024;
-const MAX_ROWS: usize = 256;
+pub(crate) const MAX_INITIAL_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_ROWS: usize = 256;
 pub(crate) const MAX_DUMP_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]

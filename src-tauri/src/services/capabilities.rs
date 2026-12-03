@@ -128,6 +128,7 @@ pub enum CapabilityId {
     ExpireConditions,
     SetKeepTtl,
     Scripting,
+    XtrimMinId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -219,6 +220,20 @@ const REGISTRY: &[Entry] = &[
         id: CapabilityId::Scripting,
         label: "Lua 脚本",
         criterion: Criterion::Command("EVAL"),
+        when_unknown: WhenUnknown::Allow,
+    },
+    // 用户：Stream 的「裁剪…」对话框里「删除早于某 ID 的」。未知时允许：不支持 MINID 的服务端
+    // 对整条 XTRIM 报语法错误，不会把阈值当成别的东西静默删错（并且会触发运行时降级）。
+    Entry {
+        id: CapabilityId::XtrimMinId,
+        label: "按 ID 裁剪（XTRIM MINID）",
+        criterion: Criterion::Argument {
+            command: "XTRIM",
+            since: &[
+                (ServerFlavor::Redis, Since::Version(6, 2)),
+                (ServerFlavor::Valkey, Since::Always),
+            ],
+        },
         when_unknown: WhenUnknown::Allow,
     },
 ];
@@ -558,6 +573,42 @@ mod tests {
         assert_eq!(keep.state, CapabilityState::Unsupported);
     }
 
+    /// MINID 是 6.2 加的：6.0 有 XTRIM 却不认这个参数，分界不在大版本上。
+    #[test]
+    fn xtrim_min_id_starts_at_redis_6_2() {
+        let redis60 = ServerIdentity::parse("redis_version:6.0.20\r\n");
+        let trim = capability(&redis60, &all_listed(), CapabilityId::XtrimMinId);
+        assert_eq!(trim.state, CapabilityState::Unsupported);
+        assert!(!trim.usable);
+        assert_eq!(
+            trim.reason,
+            "Redis 6.0.20，按 ID 裁剪（XTRIM MINID）需要 Redis 6.2 及以上"
+        );
+
+        let redis6 = ServerIdentity::parse(REDIS_6);
+        let trim = capability(&redis6, &all_listed(), CapabilityId::XtrimMinId);
+        assert_eq!(trim.state, CapabilityState::Supported);
+
+        let valkey = ServerIdentity::parse(VALKEY_8);
+        let trim = capability(&valkey, &all_listed(), CapabilityId::XtrimMinId);
+        assert_eq!(trim.state, CapabilityState::Supported);
+
+        // KeyDB / Dragonfly 没登记：unknown，但照常尝试 —— 不支持时服务端报语法错误
+        for info in [KEYDB, DRAGONFLY] {
+            let trim = capability(
+                &ServerIdentity::parse(info),
+                &all_listed(),
+                CapabilityId::XtrimMinId,
+            );
+            assert_eq!(trim.state, CapabilityState::Unknown);
+            assert!(trim.usable, "xtrimMinId 未知时允许");
+        }
+        assert!(looks_unsupported(
+            CapabilityId::XtrimMinId,
+            "ERR syntax error"
+        ));
+    }
+
     #[test]
     fn a_flavor_missing_from_since_is_unknown_never_supported() {
         // KeyDB 6.3 实测有 KEEPTTL、没有 EXPIRE NX，但它不在 since 表里 —— 没把握就是 unknown
@@ -589,12 +640,12 @@ mod tests {
     #[test]
     fn command_info_reply_maps_to_three_states() {
         let names = probed_commands();
-        assert_eq!(names, vec!["EXPIRE", "SET", "EVAL"]);
+        assert_eq!(names, vec!["EXPIRE", "SET", "EVAL", "XTRIM"]);
 
         let info = redis::Value::Array(vec![redis::Value::Int(1)]);
-        let reply = redis::Value::Array(vec![info.clone(), info, redis::Value::Nil]);
+        let reply = redis::Value::Array(vec![info.clone(), info.clone(), redis::Value::Nil, info]);
         let probe = CommandProbe::parse(&names, Some(&reply));
-        assert_eq!(probe, CommandProbe::Listed(vec!["EXPIRE", "SET"]));
+        assert_eq!(probe, CommandProbe::Listed(vec!["EXPIRE", "SET", "XTRIM"]));
 
         let redis7 = ServerIdentity::parse(REDIS_7);
         let scripting = capability(&redis7, &probe, CapabilityId::Scripting);
@@ -606,14 +657,22 @@ mod tests {
     fn a_renamed_command_makes_its_argument_capability_unsupported() {
         let names = probed_commands();
         let info = redis::Value::Array(vec![redis::Value::Int(1)]);
-        let reply = redis::Value::Array(vec![redis::Value::Nil, info.clone(), info]);
+        let reply = redis::Value::Array(vec![
+            redis::Value::Nil,
+            info.clone(),
+            info,
+            redis::Value::Nil,
+        ]);
         let probe = CommandProbe::parse(&names, Some(&reply));
-        let cap = capability(
-            &ServerIdentity::parse(REDIS_7),
-            &probe,
-            CapabilityId::ExpireConditions,
-        );
+        let redis7 = ServerIdentity::parse(REDIS_7);
+        let cap = capability(&redis7, &probe, CapabilityId::ExpireConditions);
         assert_eq!(cap.state, CapabilityState::Unsupported);
+        let trim = capability(&redis7, &probe, CapabilityId::XtrimMinId);
+        assert_eq!(trim.state, CapabilityState::Unsupported);
+        assert_eq!(
+            trim.reason,
+            "`XTRIM` 不存在或已被改名，按 ID 裁剪（XTRIM MINID）不可用"
+        );
     }
 
     /// `ServerError` 的内部表示是 crate 私有的，借解析器从 RESP 字节造一格。

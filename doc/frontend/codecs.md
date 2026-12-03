@@ -77,6 +77,10 @@ Java 有自己的 `java` 入口。各自的理由见 [codec-formats](codec-forma
 没有定位符（Set / ZSet 成员）时用 `noTargetReason` 说清**为什么**给不出。重取本身见
 [backend/ipc-contract](../backend/ipc-contract.md)「完整值重取」。
 
+重取失败的原因写在横幅下面、留在值旁边，不只弹一条通知：Stream 字段的重取会因「条目已不存在」「字段名不符」
+失败，原因一闪而过的话，屏幕上那份截断值看起来就像一切正常。等待期间换了一行，回来的值与错误都丢弃，
+不装到新行上。
+
 ## 识别的三个维度
 
 | 维度 | 问的是 | 住在哪 |
@@ -133,6 +137,8 @@ msgpack / protobuf 因此只能手点，见 [backlog](../backlog.md)「msgpack �
 写进 Redis。它不影响压缩链的可编辑性：解出来的 JSON 是 UTF-8。
 
 `ValueDrawer` 没有保存路径，链在那里只影响展示；重取完整值之后整条链重开。
+它的 `value` 必须是**单个**值，解码菜单因此总是在。一行里有多个值的类型由调用方先选出一个：Stream 在
+`above-value` 插槽里放字段小表，见 [stream-viewer](stream-viewer.md)「字段级选中」。
 
 readonly 类的产物同样是 `struct`，所以链一行不用为它们改：struct 永远是链尾，反向 encode 只会遇到压缩类
 （`encodeStep` 只接受 `rustRoundTrip`）。`gzip → pickle` 天然走得通，而它是真实用例——Django 的

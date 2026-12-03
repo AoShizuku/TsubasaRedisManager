@@ -8,6 +8,17 @@ export const CREATE_TYPES = ['string', 'hash', 'list', 'set', 'zset', 'stream'] 
 export type CreateType = typeof CREATE_TYPES[number]
 export const newByteDraft = (): ByteDraft => ({ text: '', encoding: 'text' })
 
+/**
+ * 行数与总字节上限，`key_write.rs` 的 `MAX_ROWS` / `MAX_INITIAL_BYTES` 的副本（以后端为准）。
+ * 新建 Key 的初始内容与 Stream 追加消息共用。行数前后端都拦，总字节只由后端拦。
+ */
+export const MAX_INITIAL_ROWS = 256
+export const MAX_INITIAL_BYTES = 8 * 1024 * 1024
+
+let initialRowId = 0
+/** 行编辑的一行；`id` 只做 v-for 的 key，进程内递增即可。 */
+export const newInitialRow = (): InitialRow => ({ id: initialRowId++, field: newByteDraft(), value: newByteDraft(), score: '0' })
+
 export function encodeDraft(draft: ByteDraft): string {
   if (draft.encoding === 'text') return base64FromText(draft.text)
   const encoded = draft.text.replace(/\s/g, '')
@@ -20,7 +31,7 @@ export function encodeDraft(draft: ByteDraft): string {
 
 export function initialValue(type: CreateType, string: ByteDraft, rows: InitialRow[]): CreateKeyValue {
   if (type === 'string') return { type, valueBase64: encodeDraft(string) }
-  if (rows.length === 0 || rows.length > 256) throw new Error('初始内容需要 1 至 256 行')
+  if (rows.length === 0 || rows.length > MAX_INITIAL_ROWS) throw new Error(`初始内容需要 1 至 ${MAX_INITIAL_ROWS} 行`)
   if (type === 'hash' || type === 'stream') {
     const fields = rows.map(row => ({ fieldBase64: encodeDraft(row.field), valueBase64: encodeDraft(row.value) }))
     if (type === 'hash' && new Set(fields.map(field => field.fieldBase64)).size !== fields.length) {

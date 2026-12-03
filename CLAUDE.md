@@ -46,6 +46,24 @@ npm test             # 前端 vitest
 - 未实现的设计写 `doc/proposals/`，未排期的需求写 `doc/backlog.md`。
 - 引用文档写「路径 + 标题原文」，如 `doc/backend/tasks.md「进度口径」`；标题不编号。
 
+## 分支、提交与发布
+
+- `main` 只承载已发布状态，每次发版从 `develop` 快进；`develop` 是集成分支，须随时可发布。
+  外部 PR 以 `develop` 为目标。**不从 main 拉 hotfix**（分叉后 main 无法再快进）；
+  develop 已有未发布功能时，紧急修复随下一版发布。
+- 新功能从 `develop` 开 `feat/<主题>`，代码与文档在同一分支；多个目标逐个完成，通过验证后各自提交，
+  不攒成一个大提交。bugfix 与纯文档（含 `doc/proposals/` 的提案）可直接提交到 `develop`。
+- 关卡按去向分级：直接提交 develop 前跑 `npm run check` 与 `npm test`，改到 `services/values.rs`
+  或连接层再跑相关 e2e；**功能分支合入 develop、发版快进 main 前**，对最终代码跑 `npm run check`、
+  `npm test` 与全量 `./scripts/dev/e2e.ps1`，必须全绿。rebase 或解决冲突后重跑。
+- **合入 develop、快进 main 由用户授权**，已有明确授权无须重复确认。合并前 fetch origin；
+  目标分支是源分支祖先时快进，有分叉先 rebase 并重新验证，保持线性历史。合并并推送后删除本地与远程功能分支。
+- **是否发布由用户定**。版本号按 `Unreleased` 内容定：有新功能升 minor，只有修复升 patch；三处版本号一起改。
+  tag 只打在 main 上，等于 `v<版本>`。步骤见 [development](doc/development.md)「CI 与发布」。
+- 提交信息中文，Conventional Commits 风格（`feat:` / `fix(...)` / `docs(...)` / `test(...)` / `chore:`）；
+  用户可见的变化记入 `CHANGELOG.md` 的 `Unreleased`，写成面向用户的一句话。
+- 提交、合并、推 tag 后默认不轮询 CI/CD；用户要求或排查已知失败时再查。
+
 ## 前后端分层
 
 - **前端不发裸 Redis 命令。** 唯一例外是 CLI 标签页（`redis_execute_cli`）。功能路径走

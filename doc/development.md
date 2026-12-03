@@ -65,12 +65,21 @@ ACL 场景的用户由测试自己用 `ACL SETUSER … reset` 建、用完删。
 - **CI**（`.github/workflows/ci.yml`）：推送与 PR 在 `windows-latest` 上分步跑 `npm run check` 的四段。
   Rust 版本由仓库根的 `rust-toolchain.toml` 钉住，本地与 CI 同版：clippy 开着 `-D warnings`，
   跟随 stable 的话，新版本带来的新 lint 会让没改过的代码突然变红。升级时改这个文件并一起修新 lint。
-  不跑 e2e——e2e 要 Docker 起一组 Redis，合回 main 前在本地跑。
+  不跑 e2e——e2e 要 Docker 起一组 Redis，功能合入 develop 与发版前在本地全量跑。
 - **发布**（`.github/workflows/release.yml`）：在 main 上推 `v*` tag 触发。guard 校验 tag 落在 main 上、
   且与 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 三处版本号一致，
   然后在 Windows 上出 NSIS 安装包，发布为 GitHub Release（0.x 期间标为 pre-release）。
-- 发版步骤：三处版本号一起改、把 `CHANGELOG.md` 的 `Unreleased` 落成新版本小节，合入 main 后打 tag 推送。
-- `.gitattributes` 把工作流文件钉成 LF：`run:` 块里混进 CR，bash 会报 `$'\r': command not found`。
+- **分支模型**：`main` 只承载已发布状态，`develop` 是集成分支、须随时可发布，外部 PR 以它为目标。
+  新功能在 `feat/<主题>` 上开发，全量 e2e 全绿后 rebase 并快进合入 develop；bugfix 与纯文档直接提交 develop。
+  不从 main 拉 hotfix：main 与 develop 一分叉，下次发版就无法快进。
+- 发版步骤：
+  1. 在 develop 上做 release 提交：按 `Unreleased` 内容定版本号（有新功能升 minor，只有修复升 patch），
+     三处版本号一起改；`CHANGELOG.md` 的 `Unreleased` 条目归入 `## [X.Y.Z] - YYYY-MM-DD`，其上留一个空的
+     `## [Unreleased]`；
+  2. 对该提交跑 `npm run check`、`npm test` 与全量 `./scripts/dev/e2e.ps1`；
+  3. main 快进到该提交，在 main 上打 `v<版本>` tag，推送 develop、main 与 tag。
+- `.gitattributes` 把会被 Linux 的 sh / bash 执行的文件钉成 LF：工作流的 `run:` 块混进 CR，bash 报
+  `$'\r': command not found`；`scripts/dev/*.sh` 挂进容器跑，CRLF 时 sh 报 `set: illegal option -`。
 
 ## 许可清单
 

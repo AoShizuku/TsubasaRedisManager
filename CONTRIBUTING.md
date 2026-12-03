@@ -54,6 +54,7 @@ npm run tauri:dev
 
 ## 提交与 PR
 
+- 从 `develop` 签出开发，PR 以 `develop` 为目标；`main` 只承载已发布版本。
 - 一个 PR 做一件事；提交信息使用 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/)
   风格，如 `feat: …`、`fix(cluster): …`、`docs: …`、`test: …`、`chore: …`，中英文均可。
 - 用户可见的变化请在 [CHANGELOG.md](CHANGELOG.md) 的 `Unreleased` 小节补一行。

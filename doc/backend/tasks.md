@@ -1,6 +1,6 @@
 # 任务
 
-覆盖：`src-tauri/src/services/task.rs`（批量删除、批量 TTL、试算；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`start_import_keys_task`、`import_keys_from_file`、`classify_restore_error`、`TransferCounts`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`ImportKeysTaskOptions`、`TaskEventItem::Key`、`estimated_progress`）、`src-tauri/tests/redis_import_export.rs`、`src/components/shell/StatusBar.vue`（`TASK_TYPE_LABEL`、近似进度）
+覆盖：`src-tauri/src/services/task.rs`（批量删除、批量 TTL、试算；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`start_import_keys_task`、`import_keys_from_file`、`classify_restore_error`、`start_import_commands_task`、`import_commands_from_file`、`TransferCounts`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`ImportKeysTaskOptions`、`TaskEventItem::Key`、`estimated_progress`）、`src-tauri/tests/redis_import_export.rs`、`src/components/shell/StatusBar.vue`（`TASK_TYPE_LABEL`、近似进度）
 
 长耗时、可取消、带进度的操作是**任务**：`redis_start_*` 注册一个任务、立即返回 `task_id`，
 之后的进度与结局都走 `redis://task-progress` 事件，快照是 `TaskStatusSnapshot`。
@@ -183,7 +183,7 @@ e2e：`tests/redis_import_export.rs` 的 `pattern_and_explicit_export_dumps_byte
 ### 只读，主体与任务外壳分开
 
 只读会话上照样能导出。任务入口要 `AppHandle`，主体 `export_keys_to_file` 与它分开，进度经 `ReportProgress`
-交出去：任务里发 `redis://task-progress`，e2e 传 `()`。导入的 `import_keys_from_file` 同理。
+交出去：任务里发 `redis://task-progress`，e2e 传 `()`。导入的 `import_keys_from_file`、`import_commands_from_file` 同理。
 
 ## 导入 Key
 
@@ -206,6 +206,21 @@ e2e：`tests/redis_import_export.rs` 的 `pattern_and_explicit_export_dumps_byte
 
 e2e：`tests/redis_import_export.rs` 的 `export_then_import_restores_bytes_types_and_ttls`、
 `import_skips_existing_keys_unless_told_to_replace_them`、`import_failures_carry_the_line_number_and_the_server_reason`。
+
+## 导入命令文件
+
+`import_commands`（`start_import_commands_task`，主体 `import_commands_from_file`）逐行读纯文本，
+每个非空行走一次 `connection::execute_cli`——与 CLI 标签页同一条执行路径，只读与切库的拦截都在那一层：
+`SELECT` / `RESET` 被拒（`redis.cli_db_switch_rejected`，见 [sessions](sessions.md)「CLI 不能切库」），
+否则文件里一行 `SELECT` 会让后面的命令悄悄写进别的库。
+
+- 单行失败记一次失败、接着执行下一行；没有「已跳过」，`processed = succeeded + failed`。
+- 完成摘要（`command_import_completed_message`）带失败条数与第一条失败的行号和原因；原因只取错误的
+  `message`，不回显命令原文（`command_import_failure_summary`）——命令行里可能有口令。
+- 只读会话上拒绝启动。
+
+e2e：`tests/redis_import_export.rs` 的 `command_import_rejects_select_and_keeps_every_command_in_the_session_db`
+（另开一条 db1 的连接确认没有写过去）。
 
 ## 扫到底的扫描任务
 

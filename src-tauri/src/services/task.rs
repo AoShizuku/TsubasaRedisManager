@@ -2005,79 +2005,73 @@ async fn run_import_commands_task(
     file_path: String,
     cancel: TaskCancelToken,
 ) {
-    let file = match tokio::fs::File::open(&file_path).await {
+    let end = import_commands_from_file(
+        &state,
+        &connection_id,
+        Path::new(&file_path),
+        &cancel,
+        &mut TaskProgressReporter {
+            app: &app,
+            state: &state,
+            task_id: &task_id,
+        },
+    )
+    .await;
+    let message = match &end {
+        TransferEnd::Completed {
+            counts,
+            first_failure,
+        } => command_import_completed_message(counts.failed, first_failure.as_deref()),
+        _ => None,
+    };
+    finish_transfer_task(&app, &state, &task_id, end, message, file_path).await;
+}
+
+/// 命令文件导入的主体：逐行读，每个非空行走一次 `execute_cli`（与 CLI 标签页同一条执行路径，
+/// 所以 `SELECT` / `RESET` 在那里就被拒了，见 `doc/backend/sessions.md`「CLI 不能切库」）。
+///
+/// 单行失败记一次失败、接着执行下一行，摘要里第一条失败带行号；命令文件没有「已跳过」，
+/// `processed` 恒等于 `succeeded + failed`。失败原因只取错误的 `message`，不回显命令原文
+/// （`command_import_failure_summary`）。
+///
+/// 与任务外壳分开、`pub`，理由同 `export_keys_to_file`：e2e 没有 `AppHandle`。
+pub async fn import_commands_from_file(
+    state: &AppState,
+    connection_id: &str,
+    file_path: &Path,
+    cancel: &TaskCancelToken,
+    progress: &mut impl ReportProgress,
+) -> TransferEnd {
+    let file = match tokio::fs::File::open(file_path).await {
         Ok(file) => file,
-        Err(error) => {
-            emit_failed_for_error(
-                &app,
-                &state,
-                &task_id,
-                &AppError::NativeFailed(error.to_string()),
-            )
-            .await;
-            return;
-        }
+        Err(error) => return TransferEnd::Failed(AppError::NativeFailed(error.to_string())),
     };
     let mut lines = BufReader::new(file).lines();
-    let mut processed = 0_u64;
-    let mut succeeded = 0_u64;
-    let mut failed = 0_u64;
+    let mut tally = TransferTally::default();
     let mut line_number = 0_u64;
-    let mut first_failure_summary: Option<String> = None;
     loop {
         if cancel.load(Ordering::SeqCst) {
-            if let Ok(snapshot) = cancel_task(&state, &task_id).await {
-                emit_task_event(&app, progress_event(&snapshot, vec![], None));
-            }
-            return;
+            return TransferEnd::Cancelled(tally.counts);
         }
         let line = match lines.next_line().await {
             Ok(Some(line)) => line,
             Ok(None) => break,
-            Err(error) => {
-                emit_failed_for_error(
-                    &app,
-                    &state,
-                    &task_id,
-                    &AppError::NativeFailed(error.to_string()),
-                )
-                .await;
-                return;
-            }
+            Err(error) => return TransferEnd::Failed(AppError::NativeFailed(error.to_string())),
         };
         line_number += 1;
-        match command_import_line_action(&line) {
-            CommandImportLineAction::Skip => continue,
-            CommandImportLineAction::Execute(command_line) => {
-                processed += 1;
-                match crate::services::connection::execute_cli(
-                    &state,
-                    &connection_id,
-                    &command_line,
-                )
-                .await
-                {
-                    Ok(_) => succeeded += 1,
-                    Err(error) => {
-                        failed += 1;
-                        first_failure_summary.get_or_insert_with(|| {
-                            command_import_failure_summary(line_number, &error)
-                        });
-                    }
-                }
-                emit_progress_counts(&app, &state, &task_id, processed, succeeded, failed).await;
-            }
+        let CommandImportLineAction::Execute(command_line) = command_import_line_action(&line)
+        else {
+            continue;
+        };
+        match crate::services::connection::execute_cli(state, connection_id, &command_line).await {
+            Ok(_) => tally.succeed(),
+            Err(error) => tally.fail(|| command_import_failure_summary(line_number, &error)),
         }
+        progress.report(tally.counts).await;
     }
-    if let Ok(snapshot) = mark_task_completed(&state, &task_id).await {
-        emit_task_event(
-            &app,
-            progress_event(
-                &snapshot,
-                vec![TaskEventItem::File { path: file_path }],
-                command_import_completed_message(failed, first_failure_summary.as_deref()),
-            ),
-        );
+    TransferEnd::Completed {
+        counts: tally.counts,
+        first_failure: tally.first_failure,
     }
 }
 

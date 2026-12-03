@@ -9,20 +9,23 @@
 //! - 取消不留文件，目标路径上原有的文件不动。
 //!
 //! - 导入不覆盖时已存在的 key 记「已跳过」且原值不动，覆盖时整个换掉；失败带行号与服务端原文。
+//! - 命令文件里的 `SELECT` 被拒、记一次失败，其余命令照跑，而且全部落在会话原本的 db。
 //!
 //! 任务的启动入口要 `AppHandle`，这里没有，所以直接驱动它下面那层
-//! （`export_keys_to_file` / `import_keys_from_file`），进度出口传 `()`。
+//! （`export_keys_to_file` / `import_keys_from_file` / `import_commands_from_file`），进度出口传 `()`。
 
 use serial_test::serial;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use tsubasa_redis_manager_lib::error::AppError;
 use tsubasa_redis_manager_lib::models::{ConnectionConfig, RedisValue};
 use tsubasa_redis_manager_lib::services::connection::{
     close_connection, execute_cli, open_connection,
 };
 use tsubasa_redis_manager_lib::services::task::{
-    export_keys_to_file, import_keys_from_file, part_path, ExportScope, TransferCounts, TransferEnd,
+    export_keys_to_file, import_commands_from_file, import_keys_from_file, part_path, ExportScope,
+    TransferCounts, TransferEnd,
 };
 use tsubasa_redis_manager_lib::state::AppState;
 
@@ -92,8 +95,13 @@ fn cluster_config() -> ConnectionConfig {
 /// 旁路的直连：造二进制值、读回原始字节、查 TTL。功能路径的 key 名只收 UTF-8，
 /// 造非 UTF-8 的 key 与值只能绕过它。
 async fn direct() -> redis::aio::MultiplexedConnection {
+    direct_to(DB).await
+}
+
+/// 连到指定 db 的旁路直连：确认命令没有写进别的库。
+async fn direct_to(db: i64) -> redis::aio::MultiplexedConnection {
     let client = redis::Client::open(format!(
-        "redis://{}:{}/{DB}",
+        "redis://{}:{}/{db}",
         redis_host(),
         standalone_port()
     ))
@@ -726,6 +734,124 @@ async fn import_failures_carry_the_line_number_and_the_server_reason() {
         first_failure.as_deref(),
         Some("line 3: ERR DUMP payload version or checksum are wrong")
     );
+}
+
+/// 命令文件里夹一行 `SELECT 1`。
+///
+/// 它要是执行了，后面的命令就会悄悄写进 db1，而会话、侧栏、已打开的标签页都还以为在 db10。
+/// 所以这一行必须被拒、记一次失败、摘要带上拒绝的原因，其余命令照跑；
+/// 「照跑」还得落在会话原本的 db —— 另开一条 db1 的连接确认那边什么都没有。
+#[tokio::test]
+#[serial]
+#[ignore = "requires VDS phase2 compose"]
+async fn command_import_rejects_select_and_keeps_every_command_in_the_session_db() {
+    const OTHER_DB: i64 = 1;
+    let state = AppState::default();
+    let opened = open_connection(&state, config())
+        .await
+        .expect("connection should open");
+    let mut raw = direct().await;
+    let mut other = direct_to(OTHER_DB).await;
+    let token = uuid::Uuid::new_v4();
+    let before = format!("transfer:{token}:before").into_bytes();
+    let after = format!("transfer:{token}:after").into_bytes();
+    let list = format!("transfer:{token}:list").into_bytes();
+    let all = vec![before.clone(), after.clone(), list.clone()];
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = dir.path().join("commands.txt");
+    let contents = format!(
+        "SET {} 1
+
+SELECT {OTHER_DB}
+SET {} 2
+RPUSH {} a b
+",
+        String::from_utf8_lossy(&before),
+        String::from_utf8_lossy(&after),
+        String::from_utf8_lossy(&list),
+    );
+    std::fs::write(&file, contents).expect("write commands");
+
+    let end = import_commands_from_file(
+        &state,
+        &opened.connection_id,
+        &file,
+        &not_cancelled(),
+        &mut (),
+    )
+    .await;
+
+    let mut in_session_db = Vec::new();
+    let mut in_other_db = Vec::new();
+    for key in &all {
+        in_session_db.push(get_or_len(&mut raw, key).await);
+        in_other_db.push(get_or_len(&mut other, key).await);
+    }
+    // 会话本身也还在原来的 db：再执行一条读命令，读到的是 db10 里的值
+    let still_here = execute_cli(
+        &state,
+        &opened.connection_id,
+        &format!("GET {}", String::from_utf8_lossy(&after)),
+    )
+    .await
+    .map(|result| result.value);
+    del_all(&mut raw, &all).await;
+    del_all(&mut other, &all).await;
+    close_connection(&state, &opened.connection_id)
+        .await
+        .expect("connection should close");
+
+    let (counts, first_failure) = completed_with_reason(end);
+    // 空行不算；SELECT 那一行记一次失败，没有「已跳过」
+    assert_eq!(
+        counts,
+        TransferCounts {
+            processed: 4,
+            succeeded: 3,
+            failed: 1
+        }
+    );
+    let rejection = AppError::CliDbSwitchRejected("SELECT".into()).payload();
+    assert_eq!(rejection.code, "redis.cli_db_switch_rejected");
+    assert_eq!(
+        first_failure.as_deref(),
+        Some(format!("line 3: {}", rejection.message).as_str()),
+        "the summary should carry the line number and the rejection reason"
+    );
+    assert_eq!(
+        in_session_db,
+        vec![Some(1), Some(1), Some(2)],
+        "every other command should run in the session's own db"
+    );
+    assert_eq!(
+        in_other_db,
+        vec![None, None, None],
+        "nothing may land in db{OTHER_DB}"
+    );
+    assert!(
+        matches!(&still_here, Ok(RedisValue::String(value)) if value == "2"),
+        "the session should still read db{DB}: {still_here:?}"
+    );
+}
+
+/// 字符串返回长度 1（只看在不在），list 返回长度；不存在是 `None`。
+async fn get_or_len(connection: &mut redis::aio::MultiplexedConnection, key: &[u8]) -> Option<i64> {
+    let kind: String = redis::cmd("TYPE")
+        .arg(key)
+        .query_async(connection)
+        .await
+        .expect("TYPE");
+    match kind.as_str() {
+        "none" => None,
+        "list" => Some(
+            redis::cmd("LLEN")
+                .arg(key)
+                .query_async(connection)
+                .await
+                .expect("LLEN"),
+        ),
+        _ => Some(1),
+    }
 }
 
 /// 集群下导出与导入的路由。

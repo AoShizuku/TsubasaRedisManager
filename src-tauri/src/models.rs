@@ -549,6 +549,17 @@ pub struct ExportKeysTaskOptions {
     pub count: Option<usize>,
 }
 
+/// 导入 Key（逐行 `RESTORE`）。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportKeysTaskOptions {
+    pub file_path: String,
+    /// 目标已存在时是否覆盖（`RESTORE … REPLACE`）。缺省 `false`：默认值必须是不会丢数据的那一边。
+    /// 不覆盖时已存在的 key 记为「已跳过」而不是失败，见 `doc/backend/tasks.md`「导入 Key」。
+    #[serde(default)]
+    pub replace: bool,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowState {

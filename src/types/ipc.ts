@@ -494,8 +494,8 @@ export interface TaskStatusSnapshot {
   status: TaskStatus
   /**
    * 三个计数，每个任务把自己的语义映射上来（doc/backend/tasks.md「进度口径」）。
-   * batch_ttl、export_keys 有第三态，不单独成字段，
-   * 由 processed - succeeded - failed 算出：批量 TTL 是「未变更」，导出是「已跳过」。
+   * batch_ttl、export_keys、import_keys 有第三态，不单独成字段，
+   * 由 processed - succeeded - failed 算出：批量 TTL 是「未变更」，导出 / 导入是「已跳过」。
    */
   processed: number
   succeeded: number
@@ -621,6 +621,16 @@ export interface ExportKeysTaskOptions {
   outputPath: string
   /** SCAN 的 COUNT，缺省同批量任务。 */
   count?: number | null
+}
+
+/** 导入 Key（逐行 RESTORE）。见 doc/backend/tasks.md「导入 Key」。 */
+export interface ImportKeysTaskOptions {
+  filePath: string
+  /**
+   * 目标已存在时是否覆盖（RESTORE … REPLACE）。缺省 false：已存在的 key 不动，
+   * 记为「已跳过」而不是失败。
+   */
+  replace?: boolean
 }
 
 /* ── 连接状态事件 ─────────────────────────────────────── */

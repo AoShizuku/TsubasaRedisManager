@@ -8,8 +8,10 @@
 //!   redis-rs 会跟着 MOVED 转发（见 `redis_phase5b.rs` 的 `rejected_del_calls`）。
 //! - 取消不留文件，目标路径上原有的文件不动。
 //!
+//! - 导入不覆盖时已存在的 key 记「已跳过」且原值不动，覆盖时整个换掉；失败带行号与服务端原文。
+//!
 //! 任务的启动入口要 `AppHandle`，这里没有，所以直接驱动它下面那层
-//! （`export_keys_to_file`），进度出口传 `()`。
+//! （`export_keys_to_file` / `import_keys_from_file`），进度出口传 `()`。
 
 use serial_test::serial;
 use std::path::Path;
@@ -20,7 +22,7 @@ use tsubasa_redis_manager_lib::services::connection::{
     close_connection, execute_cli, open_connection,
 };
 use tsubasa_redis_manager_lib::services::task::{
-    export_keys_to_file, part_path, ExportScope, TransferCounts, TransferEnd,
+    export_keys_to_file, import_keys_from_file, part_path, ExportScope, TransferCounts, TransferEnd,
 };
 use tsubasa_redis_manager_lib::state::AppState;
 
@@ -384,15 +386,357 @@ async fn a_cancelled_export_leaves_no_file_and_keeps_the_old_target() {
     );
 }
 
-/// 集群下导出的路由。
+async fn dump_of(connection: &mut redis::aio::MultiplexedConnection, key: &[u8]) -> redis::Value {
+    redis::cmd("DUMP")
+        .arg(key)
+        .query_async(connection)
+        .await
+        .expect("DUMP")
+}
+
+async fn pttl_of(connection: &mut redis::aio::MultiplexedConnection, key: &[u8]) -> i64 {
+    redis::cmd("PTTL")
+        .arg(key)
+        .query_async(connection)
+        .await
+        .expect("PTTL")
+}
+
+async fn get_of(connection: &mut redis::aio::MultiplexedConnection, key: &[u8]) -> Option<Vec<u8>> {
+    redis::cmd("GET")
+        .arg(key)
+        .query_async(connection)
+        .await
+        .expect("GET")
+}
+
+async fn run(
+    connection: &mut redis::aio::MultiplexedConnection,
+    command: &mut redis::Cmd,
+) -> Result<(), String> {
+    command
+        .query_async::<redis::Value>(connection)
+        .await
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
+
+fn completed_with_reason(end: TransferEnd) -> (TransferCounts, Option<String>) {
+    match end {
+        TransferEnd::Completed {
+            counts,
+            first_failure,
+        } => (counts, first_failure),
+        other => panic!("expected the transfer to complete, got {other:?}"),
+    }
+}
+
+/// 导出 → 清空 → 导入：字节、类型、TTL 全部回来。
+#[tokio::test]
+#[serial]
+#[ignore = "requires VDS phase2 compose"]
+async fn export_then_import_restores_bytes_types_and_ttls() {
+    let state = AppState::default();
+    let opened = open_connection(&state, config())
+        .await
+        .expect("connection should open");
+    let mut raw = direct().await;
+    let token = uuid::Uuid::new_v4();
+    let text = format!("transfer:{token}:text").into_bytes();
+    let expiring = format!("transfer:{token}:expiring").into_bytes();
+    let list = format!("transfer:{token}:list").into_bytes();
+    let mut binary_key = b"transfer-bin-\xfe:".to_vec();
+    binary_key.extend_from_slice(token.to_string().as_bytes());
+    let all = vec![
+        text.clone(),
+        expiring.clone(),
+        list.clone(),
+        binary_key.clone(),
+    ];
+    let bytes: &[u8] = &[0, 255, 1, 254, b'\r', b'\n'];
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = dir.path().join("round-trip.csv");
+
+    let result = async {
+        run(&mut raw, redis::cmd("SET").arg(&text).arg("值")).await?;
+        run(
+            &mut raw,
+            redis::cmd("SET")
+                .arg(&expiring)
+                .arg(bytes)
+                .arg("PX")
+                .arg(600_000),
+        )
+        .await?;
+        run(&mut raw, redis::cmd("RPUSH").arg(&list).arg("a").arg(bytes)).await?;
+        run(&mut raw, redis::cmd("SET").arg(&binary_key).arg(bytes)).await?;
+        let mut before = Vec::new();
+        for key in &all {
+            before.push(dump_of(&mut raw, key).await);
+        }
+
+        let exported = completed(
+            export_keys_to_file(
+                &state,
+                &opened.connection_id,
+                scope(
+                    vec![binary_key.clone()],
+                    vec![format!("transfer:{token}:*")],
+                ),
+                &file,
+                &not_cancelled(),
+                &mut (),
+            )
+            .await,
+        );
+        del_all(&mut raw, &all).await;
+
+        let imported = completed(
+            import_keys_from_file(
+                &state,
+                &opened.connection_id,
+                &file,
+                false,
+                &not_cancelled(),
+                &mut (),
+            )
+            .await,
+        );
+        let mut after = Vec::new();
+        for key in &all {
+            after.push(dump_of(&mut raw, key).await);
+        }
+        let ttl = pttl_of(&mut raw, &expiring).await;
+        let persistent = pttl_of(&mut raw, &text).await;
+        Ok::<_, String>((exported, imported, before, after, ttl, persistent))
+    }
+    .await;
+
+    del_all(&mut raw, &all).await;
+    close_connection(&state, &opened.connection_id)
+        .await
+        .expect("connection should close");
+
+    let (exported, imported, before, after, ttl, persistent) =
+        result.expect("the round trip should run");
+    assert_eq!(exported.succeeded, 4);
+    assert_eq!(
+        imported,
+        TransferCounts {
+            processed: 4,
+            succeeded: 4,
+            failed: 0
+        }
+    );
+    for ((key, before), after) in all.iter().zip(before).zip(after) {
+        assert_eq!(
+            before,
+            after,
+            "{} changed in the round trip",
+            String::from_utf8_lossy(key)
+        );
+    }
+    // RESTORE 收的是导出时的相对毫秒，导入之后从现在起重新计时
+    assert!(ttl > 590_000 && ttl <= 600_000, "ttl {ttl}");
+    assert_eq!(persistent, -1, "a persistent key must stay persistent");
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires VDS phase2 compose"]
+async fn import_skips_existing_keys_unless_told_to_replace_them() {
+    let state = AppState::default();
+    let opened = open_connection(&state, config())
+        .await
+        .expect("connection should open");
+    let mut raw = direct().await;
+    let token = uuid::Uuid::new_v4();
+    let kept = format!("transfer:{token}:kept").into_bytes();
+    let missing = format!("transfer:{token}:missing").into_bytes();
+    let all = vec![kept.clone(), missing.clone()];
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = dir.path().join("replace.csv");
+
+    let result = async {
+        for key in &all {
+            run(&mut raw, redis::cmd("SET").arg(key).arg("from-file")).await?;
+        }
+        completed(
+            export_keys_to_file(
+                &state,
+                &opened.connection_id,
+                scope(Vec::new(), vec![format!("transfer:{token}:*")]),
+                &file,
+                &not_cancelled(),
+                &mut (),
+            )
+            .await,
+        );
+        // 导出之后：一个被改了，一个没了
+        run(&mut raw, redis::cmd("SET").arg(&kept).arg("changed")).await?;
+        run(&mut raw, redis::cmd("DEL").arg(&missing)).await?;
+
+        let gentle = import_keys_from_file(
+            &state,
+            &opened.connection_id,
+            &file,
+            false,
+            &not_cancelled(),
+            &mut (),
+        )
+        .await;
+        let after_gentle = (
+            get_of(&mut raw, &kept).await,
+            get_of(&mut raw, &missing).await,
+        );
+        let forceful = import_keys_from_file(
+            &state,
+            &opened.connection_id,
+            &file,
+            true,
+            &not_cancelled(),
+            &mut (),
+        )
+        .await;
+        let after_forceful = get_of(&mut raw, &kept).await;
+        Ok::<_, String>((gentle, after_gentle, forceful, after_forceful))
+    }
+    .await;
+
+    del_all(&mut raw, &all).await;
+    close_connection(&state, &opened.connection_id)
+        .await
+        .expect("connection should close");
+
+    let (gentle, after_gentle, forceful, after_forceful) = result.expect("the imports should run");
+    let (gentle, first_failure) = completed_with_reason(gentle);
+    assert_eq!(
+        gentle,
+        TransferCounts {
+            processed: 2,
+            succeeded: 1,
+            failed: 0
+        }
+    );
+    assert_eq!(
+        gentle.skipped(),
+        1,
+        "an existing key is skipped, not failed"
+    );
+    assert_eq!(first_failure, None);
+    assert_eq!(
+        after_gentle.0.as_deref(),
+        Some(&b"changed"[..]),
+        "without replace the existing value must stay"
+    );
+    assert_eq!(after_gentle.1.as_deref(), Some(&b"from-file"[..]));
+
+    assert_eq!(
+        completed(forceful),
+        TransferCounts {
+            processed: 2,
+            succeeded: 2,
+            failed: 0
+        }
+    );
+    assert_eq!(
+        after_forceful.as_deref(),
+        Some(&b"from-file"[..]),
+        "replace must overwrite"
+    );
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires VDS phase2 compose"]
+async fn import_failures_carry_the_line_number_and_the_server_reason() {
+    let state = AppState::default();
+    let opened = open_connection(&state, config())
+        .await
+        .expect("connection should open");
+    let mut raw = direct().await;
+    let token = uuid::Uuid::new_v4();
+    let source = format!("transfer:{token}:source").into_bytes();
+    let good = format!("transfer:{token}:good").into_bytes();
+    let corrupt = format!("transfer:{token}:corrupt").into_bytes();
+    let all = vec![source.clone(), good.clone(), corrupt.clone()];
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = dir.path().join("broken.csv");
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+
+    let result = async {
+        run(&mut raw, redis::cmd("SET").arg(&source).arg("v")).await?;
+        let payload: Vec<u8> = redis::cmd("DUMP")
+            .arg(&source)
+            .query_async(&mut raw)
+            .await
+            .map_err(|err| err.to_string())?;
+        let mut broken = payload.clone();
+        let last = broken.len() - 1;
+        // 改坏校验和：跨版本导入时服务端回的是同一句话
+        broken[last] ^= 0xff;
+        let contents = format!(
+            "{},{},0\n\n{},{},0\nzz,00,0\n",
+            hex(&good),
+            hex(&payload),
+            hex(&corrupt),
+            hex(&broken),
+        );
+        std::fs::write(&file, contents).map_err(|err| err.to_string())?;
+        Ok::<_, String>(
+            import_keys_from_file(
+                &state,
+                &opened.connection_id,
+                &file,
+                true,
+                &not_cancelled(),
+                &mut (),
+            )
+            .await,
+        )
+    }
+    .await;
+
+    let restored_good = get_of(&mut raw, &good).await;
+    let restored_corrupt = get_of(&mut raw, &corrupt).await;
+    del_all(&mut raw, &all).await;
+    close_connection(&state, &opened.connection_id)
+        .await
+        .expect("connection should close");
+
+    let (counts, first_failure) = completed_with_reason(result.expect("the import should run"));
+    // 空行不算
+    assert_eq!(
+        counts,
+        TransferCounts {
+            processed: 3,
+            succeeded: 1,
+            failed: 2
+        }
+    );
+    assert_eq!(restored_good.as_deref(), Some(&b"v"[..]));
+    assert_eq!(restored_corrupt, None);
+    // 行号 + 服务端原文（错误码按线上的拼法，不是 redis-rs 的 `ResponseError:`）
+    assert_eq!(
+        first_failure.as_deref(),
+        Some("line 3: ERR DUMP payload version or checksum are wrong")
+    );
+}
+
+/// 集群下导出与导入的路由。
 ///
 /// 模式路径每批 key 来自同一个主节点，`DUMP` + `PTTL` 整批打给它；显式列表没有落点，
-/// 逐 key 按槽位路由。「文件里 key 都在」证明不了路由对——打错节点 redis-rs 会跟着
+/// 逐 key 按槽位路由；导入逐行 `RESTORE`，按 key 的槽位路由。「文件里 key 都在」证明不了路由对——打错节点 redis-rs 会跟着
 /// MOVED 转发，结果照样正确——所以断言服务端的 `rejected_calls` 不变。
 #[tokio::test]
 #[serial]
 #[ignore = "requires VDS phase2 compose"]
-async fn cluster_export_routes_every_dump_to_the_node_that_owns_the_key() {
+async fn cluster_export_and_import_route_every_command_to_the_node_that_owns_the_key() {
     let state = AppState::default();
     let opened = open_connection(&state, cluster_config())
         .await
@@ -419,7 +763,7 @@ async fn cluster_export_routes_every_dump_to_the_node_that_owns_the_key() {
             .await
             .map_err(|err| format!("SET {key} failed: {err}"))?;
         }
-        let before = rejected_dump_calls(&state, &opened.connection_id).await?;
+        let before = rejected_transfer_calls(&state, &opened.connection_id).await?;
         let pattern_counts = completed(
             export_keys_to_file(
                 &state,
@@ -453,8 +797,25 @@ async fn cluster_export_routes_every_dump_to_the_node_that_owns_the_key() {
             )
             .await,
         );
-        let rejected = rejected_dump_calls(&state, &opened.connection_id).await? - before;
-        Ok::<_, String>((pattern_counts, list_counts, rejected))
+        // 导回去：逐行 RESTORE，按 key 的槽位路由，同样不该有一条被 MOVED
+        for key in &keys {
+            execute_cli(&state, &opened.connection_id, &format!("DEL {key}"))
+                .await
+                .map_err(|err| format!("DEL {key} failed: {err}"))?;
+        }
+        let imported = completed(
+            import_keys_from_file(
+                &state,
+                &opened.connection_id,
+                &by_pattern,
+                false,
+                &not_cancelled(),
+                &mut (),
+            )
+            .await,
+        );
+        let rejected = rejected_transfer_calls(&state, &opened.connection_id).await? - before;
+        Ok::<_, String>((pattern_counts, list_counts, imported, rejected))
     }
     .await;
 
@@ -465,7 +826,16 @@ async fn cluster_export_routes_every_dump_to_the_node_that_owns_the_key() {
         .await
         .expect("cluster connection should close");
 
-    let (pattern_counts, list_counts, rejected) = result.expect("the cluster export should run");
+    let (pattern_counts, list_counts, imported, rejected) =
+        result.expect("the cluster export should run");
+    assert_eq!(
+        imported,
+        TransferCounts {
+            processed: 30,
+            succeeded: 30,
+            failed: 0
+        }
+    );
     assert_eq!(pattern_counts.succeeded, 30);
     assert_eq!(pattern_counts.failed, 0);
     assert_eq!(list_counts.succeeded, 10);
@@ -477,13 +847,13 @@ async fn cluster_export_routes_every_dump_to_the_node_that_owns_the_key() {
     // 这一条才是路由的断言，上面几条在路由全错时也会通过
     assert_eq!(
         rejected, 0,
-        "{rejected} DUMP/PTTL call(s) were sent to a node that does not own the slot and got MOVED"
+        "{rejected} DUMP/PTTL/RESTORE call(s) were sent to a node that does not own the slot and got MOVED"
     );
 }
 
-/// 集群各主节点上 `DUMP` 与 `PTTL` 被 MOVED 拒掉的累计次数（`INFO commandstats` 的
+/// 集群各主节点上 `DUMP`、`PTTL` 与 `RESTORE` 被 MOVED 拒掉的累计次数（`INFO commandstats` 的
 /// `rejected_calls`，Redis 7.0+）。理由见 `redis_phase5b.rs` 的 `rejected_del_calls`。
-async fn rejected_dump_calls(state: &AppState, connection_id: &str) -> Result<u64, String> {
+async fn rejected_transfer_calls(state: &AppState, connection_id: &str) -> Result<u64, String> {
     let result = execute_cli(state, connection_id, "CLUSTER NODES")
         .await
         .map_err(|err| format!("CLUSTER NODES failed: {err}"))?;
@@ -517,7 +887,7 @@ async fn rejected_dump_calls(state: &AppState, connection_id: &str) -> Result<u6
             .query_async(&mut connection)
             .await
             .map_err(|err| format!("INFO commandstats on {address} failed: {err}"))?;
-        for stat in ["cmdstat_dump", "cmdstat_pttl"] {
+        for stat in ["cmdstat_dump", "cmdstat_pttl", "cmdstat_restore"] {
             total += rejected_calls(&info, stat).map_err(|err| format!("{address}: {err}"))?;
         }
     }

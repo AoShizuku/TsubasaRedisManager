@@ -13,6 +13,7 @@ import type {
   ExportKeysTaskOptions,
   HashPage,
   HllInspect,
+  ImportKeysTaskOptions,
   KeyListResult,
   KeyMeta,
   KeyScanTaskOptions,
@@ -468,8 +469,16 @@ export function startSubscription(
   return call('redis_start_subscription', { connectionId, options })
 }
 
-export function startImportKeys(connectionId: string, filePath: string): Promise<TaskStarted> {
-  return call('redis_start_import_keys', { connectionId, filePath })
+/**
+ * 从导出的 CSV 逐行 RESTORE。`replace: false`（默认）时目标已存在的 key 记「已跳过」，
+ * 即 processed - succeeded - failed；失败摘要带行号与服务端原因。
+ * 只读会话下后端拒绝启动。见 doc/backend/tasks.md「导入 Key」。
+ */
+export function startImportKeys(
+  connectionId: string,
+  options: ImportKeysTaskOptions,
+): Promise<TaskStarted> {
+  return call('redis_start_import_keys', { connectionId, options })
 }
 
 export function startImportCommands(connectionId: string, filePath: string): Promise<TaskStarted> {

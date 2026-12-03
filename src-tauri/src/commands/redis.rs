@@ -1,9 +1,9 @@
 use crate::error::AppResult;
 use crate::models::{
     BatchDeleteTaskOptions, BatchTtlTaskOptions, CommandLogEvent, CommandResult, ConnectionConfig,
-    ConnectionOpened, ConnectionStatusEvent, ExportKeysTaskOptions, KeyListResult, KeyMeta,
-    KeyScanTaskOptions, MemoryAnalysisTaskOptions, RedisCommandArg, RedisText,
-    SubscriptionTaskOptions, TaskStarted, TaskStatusSnapshot, TtlMode,
+    ConnectionOpened, ConnectionStatusEvent, ExportKeysTaskOptions, ImportKeysTaskOptions,
+    KeyListResult, KeyMeta, KeyScanTaskOptions, MemoryAnalysisTaskOptions, RedisCommandArg,
+    RedisText, SubscriptionTaskOptions, TaskStarted, TaskStatusSnapshot, TtlMode,
 };
 use crate::services::credential_store::{connection_store_error, KeyringCredentialStore};
 use crate::services::values;
@@ -686,10 +686,9 @@ pub async fn redis_start_import_keys(
     app: AppHandle,
     state: State<'_, AppState>,
     connection_id: String,
-    file_path: String,
+    options: ImportKeysTaskOptions,
 ) -> AppResult<TaskStarted> {
-    crate::services::task::start_import_keys_task(app, state.inner(), connection_id, file_path)
-        .await
+    crate::services::task::start_import_keys_task(app, state.inner(), connection_id, options).await
 }
 
 #[tauri::command]

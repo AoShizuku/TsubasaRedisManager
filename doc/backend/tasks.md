@@ -1,6 +1,6 @@
 # 任务
 
-覆盖：`src-tauri/src/services/task.rs`（批量删除、批量 TTL、试算；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`TransferCounts`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`TaskEventItem::Key`、`estimated_progress`）、`src-tauri/tests/redis_import_export.rs`、`src/components/shell/StatusBar.vue`（`TASK_TYPE_LABEL`、近似进度）
+覆盖：`src-tauri/src/services/task.rs`（批量删除、批量 TTL、试算；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`start_import_keys_task`、`import_keys_from_file`、`classify_restore_error`、`TransferCounts`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`ImportKeysTaskOptions`、`TaskEventItem::Key`、`estimated_progress`）、`src-tauri/tests/redis_import_export.rs`、`src/components/shell/StatusBar.vue`（`TASK_TYPE_LABEL`、近似进度）
 
 长耗时、可取消、带进度的操作是**任务**：`redis_start_*` 注册一个任务、立即返回 `task_id`，
 之后的进度与结局都走 `redis://task-progress` 事件，快照是 `TaskStatusSnapshot`。
@@ -42,18 +42,18 @@
 
 ### 导出与导入：已跳过是第三态
 
-导出（`TransferCounts`）沿用批量 TTL 的建模，第三态叫「已跳过」：
+导出与导入（`TransferCounts`）沿用批量 TTL 的建模，第三态叫「已跳过」：
 
-| 字段 | 导出 |
-|---|---|
-| `processed` | 尝试过的 key 数 |
-| `succeeded` | 写进了文件 |
-| `failed` | 那一格报错或读不出来（ACL、`rename-command`） |
-| `processed - succeeded - failed` | **已跳过**：`DUMP` 回 nil 或 `PTTL` 回 -2，key 已经不在了 |
+| 字段 | 导出 | 导入 |
+|---|---|---|
+| `processed` | 尝试过的 key 数 | 处理过的数据行（空行不算） |
+| `succeeded` | 写进了文件 | `RESTORE` 成功 |
+| `failed` | 那一格报错或读不出来（ACL、`rename-command`） | 行格式错，或服务端拒了这一行 |
+| `processed - succeeded - failed` | **已跳过**：`DUMP` 回 nil 或 `PTTL` 回 -2，key 已经不在了 | **已跳过**：不覆盖时目标已存在（`BUSYKEY`） |
 
 按模式导出时 key 在 SCAN 与 `DUMP` 之间过期是常态，记失败会让用户去查一个不存在的问题；
-用户要的是「导出现在还在的 key」，这件事已经做到了。与批量删除不报差值不同，这里**必须说出来**：
-导出的数字是文件里的行数，100 个只写了 87 行，不说就是「漏了 13 个」。
+用户要的是「导出现在还在的 key」，这件事已经做到了。导入同理：没开覆盖，已存在的 key 原样留着正是用户选的。
+与批量删除不报差值不同，这里**必须说出来**：导出的数字是文件里的行数，100 个只写了 87 行，不说就是「漏了 13 个」。
 完成摘要（`transfer_completed_message`）写出已跳过与失败的个数，有失败时附第一条原因；全部成功时为空。
 前端照批量 TTL 的做法自己算 `processed - succeeded - failed`，状态栏只显示 `processed`，不受影响。
 
@@ -177,12 +177,34 @@ pipeline 开着 `ignore_errors`：某个 key 的 `DUMP` 被 ACL 拒掉只记这�
 
 e2e：`tests/redis_import_export.rs` 的 `pattern_and_explicit_export_dumps_bytes_and_ttls_verbatim`、
 `a_cancelled_export_leaves_no_file_and_keeps_the_old_target`，集群路由见
-`cluster_export_routes_every_dump_to_the_node_that_owns_the_key`（看 `rejected_calls`）。
+`cluster_export_and_import_route_every_command_to_the_node_that_owns_the_key`（看 `rejected_calls`）。
 
 ### 只读，主体与任务外壳分开
 
 只读会话上照样能导出。任务入口要 `AppHandle`，主体 `export_keys_to_file` 与它分开，进度经 `ReportProgress`
-交出去：任务里发 `redis://task-progress`，e2e 传 `()`。
+交出去：任务里发 `redis://task-progress`，e2e 传 `()`。导入的 `import_keys_from_file` 同理。
+
+## 导入 Key
+
+`import_keys`（`start_import_keys_task`，参数 `ImportKeysTaskOptions`）读导出的 CSV，一行一条 `RESTORE`。
+只读会话上拒绝启动；每一行取连接都过 `connection::writable_runtime`。
+
+- **覆盖是显式开关，缺省不覆盖。** `replace: false` 时不带 `REPLACE`，目标已存在服务端回 `BUSYKEY`，
+  按错误码认出来记「已跳过」，库里的值不动；`replace: true` 才带 `REPLACE`。缺省值必须是不会丢数据的那一边：
+  导入一份旧备份，默认覆盖就是把线上新写的值静默换回旧的。
+- **逐行读**（`BufReader`），不把整个文件读进内存。空行跳过、不计数。
+- **单行失败不中止**：行格式错、服务端拒绝（payload 版本或校验和不对、ACL）记这一行失败，接着导下一行。
+  完成摘要带第一条失败的行号与**服务端原文**（`import_failure_summary`、`redis_error_reason`），
+  例如 `line 3: ERR DUMP payload version or checksum are wrong`——跨版本导入（高版本导出、低版本导入）
+  最常见的就是这一句，换成「RESTORE failed」用户就无从下手。原文取服务端的错误码加正文，
+  不用 redis-rs 的 `Display`（它把 `ERR` 写成 `ResponseError:`）。
+- **没有错误码的失败中止任务**（`classify_restore_error`）：断线、超时之后每一行都会一样失败，
+  而且每行都要等满响应超时。
+- 集群下 `RESTORE` 是单 key 命令，按 key 的槽位路由。
+- 取消时已经恢复的 key 留在库里：`RESTORE` 没有撤销。
+
+e2e：`tests/redis_import_export.rs` 的 `export_then_import_restores_bytes_types_and_ttls`、
+`import_skips_existing_keys_unless_told_to_replace_them`、`import_failures_carry_the_line_number_and_the_server_reason`。
 
 ## 扫到底的扫描任务
 

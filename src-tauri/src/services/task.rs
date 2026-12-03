@@ -363,8 +363,14 @@ pub async fn start_import_keys_task(
     app: AppHandle,
     state: &AppState,
     connection_id: String,
-    file_path: String,
+    options: crate::models::ImportKeysTaskOptions,
 ) -> AppResult<crate::models::TaskStarted> {
+    let crate::models::ImportKeysTaskOptions { file_path, replace } = options;
+    if file_path.trim().is_empty() {
+        return Err(AppError::TaskInvalidRequest(
+            "Import requires a file path".into(),
+        ));
+    }
     ensure_session_writable(state, &connection_id, "RESTORE").await?;
     let connection_name = require_connection_name(state, &connection_id).await?;
     let snapshot = register_task(
@@ -395,6 +401,7 @@ pub async fn start_import_keys_task(
             task_id_for_task,
             connection_id,
             file_path,
+            replace,
             cancel,
         )
         .await;
@@ -1846,67 +1853,148 @@ async fn run_import_keys_task(
     task_id: String,
     connection_id: String,
     file_path: String,
+    replace: bool,
     cancel: TaskCancelToken,
 ) {
-    let content = match tokio::fs::read_to_string(&file_path).await {
-        Ok(content) => content,
-        Err(error) => {
-            emit_failed_for_error(
-                &app,
-                &state,
-                &task_id,
-                &AppError::NativeFailed(error.to_string()),
-            )
-            .await;
-            return;
-        }
+    let end = import_keys_from_file(
+        &state,
+        &connection_id,
+        Path::new(&file_path),
+        replace,
+        &cancel,
+        &mut TaskProgressReporter {
+            app: &app,
+            state: &state,
+            task_id: &task_id,
+        },
+    )
+    .await;
+    let message = match &end {
+        TransferEnd::Completed {
+            counts,
+            first_failure,
+        } => import_completed_message(*counts, first_failure.as_deref()),
+        _ => None,
     };
-    let mut processed = 0_u64;
-    let mut succeeded = 0_u64;
-    let mut failed = 0_u64;
-    let mut first_failure_summary: Option<String> = None;
-    for line in content.lines() {
+    finish_transfer_task(&app, &state, &task_id, end, message, file_path).await;
+}
+
+/// 一行 `RESTORE` 的结局。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoreOutcome {
+    Restored,
+    /// 不覆盖时目标已存在：第三态「已跳过」。
+    AlreadyExists,
+}
+
+/// `RESTORE` 报错之后怎么办。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoreErrorClass {
+    /// `BUSYKEY` 且没开覆盖：跳过，不是失败。
+    AlreadyExists,
+    /// 服务端拒了这一行（payload 版本不对、ACL、类型不认）：记这一行失败，接着导下一行。
+    Row,
+    /// 没有服务端错误码 —— 断线、超时：后面每一行都会一样失败，而且每行都要等满超时，
+    /// 任务直接判失败。
+    Fatal,
+}
+
+fn classify_restore_error(code: Option<&str>, replace: bool) -> RestoreErrorClass {
+    match code {
+        Some("BUSYKEY") if !replace => RestoreErrorClass::AlreadyExists,
+        Some(_) => RestoreErrorClass::Row,
+        None => RestoreErrorClass::Fatal,
+    }
+}
+
+/// 恢复一行。外层 `Err` 是要中止任务的错误，内层 `Err` 是这一行的失败原因。
+///
+/// 不带 `REPLACE` 时目标已存在，服务端回 `BUSYKEY`，按错误码认（`classify_restore_error`）。
+/// TTL 是导出时的相对毫秒，原样交给 `RESTORE`，`0` 是永不过期。
+async fn restore_row(
+    state: &AppState,
+    connection_id: &str,
+    row: &KeyDumpCsvRow,
+    replace: bool,
+) -> AppResult<Result<RestoreOutcome, String>> {
+    let runtime = connection::writable_runtime(state, connection_id, "RESTORE").await?;
+    let mut executor = runtime.executor.lock().await;
+    let mut command = redis::cmd("RESTORE");
+    command.arg(&row.key).arg(row.ttl).arg(&row.payload);
+    if replace {
+        command.arg("REPLACE");
+    }
+    match executor.query_raw_detailed(command).await {
+        Ok(_) => Ok(Ok(RestoreOutcome::Restored)),
+        Err(error) => match classify_restore_error(error.code(), replace) {
+            RestoreErrorClass::AlreadyExists => Ok(Ok(RestoreOutcome::AlreadyExists)),
+            RestoreErrorClass::Row => Ok(Err(redis_error_reason("RESTORE", &error))),
+            RestoreErrorClass::Fatal => Err(AppError::from_redis("RESTORE", &error)),
+        },
+    }
+}
+
+/// 导入一行失败的摘要：行号 + 原因，与 `command_import_failure_summary` 同一个形状。
+fn import_failure_summary(line_number: u64, reason: &str) -> String {
+    format!("line {line_number}: {reason}")
+}
+
+/// 导入的主体：逐行读（`BufReader`，不把整个文件读进内存），一行一条 `RESTORE`。
+///
+/// 空行跳过、不计数。行格式错与服务端拒绝都记这一行失败、接着导；摘要里第一条失败带行号
+/// 与原因 —— 跨版本导入最常见的 `DUMP payload version or checksum are wrong` 只有原文说得清。
+/// 取消时已经恢复的 key 留在库里：`RESTORE` 没有撤销。
+///
+/// 与任务外壳分开、`pub`，理由同 `export_keys_to_file`。
+pub async fn import_keys_from_file(
+    state: &AppState,
+    connection_id: &str,
+    file_path: &Path,
+    replace: bool,
+    cancel: &TaskCancelToken,
+    progress: &mut impl ReportProgress,
+) -> TransferEnd {
+    let file = match tokio::fs::File::open(file_path).await {
+        Ok(file) => file,
+        Err(error) => return TransferEnd::Failed(AppError::NativeFailed(error.to_string())),
+    };
+    let mut lines = BufReader::new(file).lines();
+    let mut tally = TransferTally::default();
+    let mut line_number = 0_u64;
+    loop {
         if cancel.load(Ordering::SeqCst) {
-            if let Ok(snapshot) = cancel_task(&state, &task_id).await {
-                emit_task_event(&app, progress_event(&snapshot, vec![], None));
-            }
-            return;
+            return TransferEnd::Cancelled(tally.counts);
         }
-        processed += 1;
-        match parse_key_dump_csv_line(line) {
-            Ok(row) => {
-                let mut command = redis::cmd("RESTORE");
-                command
-                    .arg(row.key)
-                    .arg(row.ttl)
-                    .arg(row.payload)
-                    .arg("REPLACE");
-                match query_raw_for_connection(&state, &connection_id, command).await {
-                    Ok(_) => succeeded += 1,
-                    Err(_) => {
-                        failed += 1;
-                        first_failure_summary.get_or_insert_with(|| "RESTORE failed".to_string());
-                    }
-                }
-            }
-            Err(error) => {
-                failed += 1;
-                first_failure_summary.get_or_insert_with(|| sanitized_task_error_detail(&error));
-            }
+        let line = match lines.next_line().await {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(error) => return TransferEnd::Failed(AppError::NativeFailed(error.to_string())),
+        };
+        line_number += 1;
+        if line.trim().is_empty() {
+            continue;
         }
-        emit_progress_counts(&app, &state, &task_id, processed, succeeded, failed).await;
+        match parse_key_dump_csv_line(&line) {
+            Err(error) => tally
+                .fail(|| import_failure_summary(line_number, &sanitized_task_error_detail(&error))),
+            Ok(row) => match restore_row(state, connection_id, &row, replace).await {
+                Err(error) => return TransferEnd::Failed(error),
+                Ok(Ok(RestoreOutcome::Restored)) => tally.succeed(),
+                Ok(Ok(RestoreOutcome::AlreadyExists)) => tally.skip(),
+                Ok(Err(reason)) => tally.fail(|| import_failure_summary(line_number, &reason)),
+            },
+        }
+        progress.report(tally.counts).await;
     }
-    if let Ok(snapshot) = mark_task_completed(&state, &task_id).await {
-        let message = import_completed_message(failed, first_failure_summary.as_deref());
-        emit_task_event(
-            &app,
-            progress_event(
-                &snapshot,
-                vec![TaskEventItem::File { path: file_path }],
-                message,
-            ),
-        );
+    TransferEnd::Completed {
+        counts: tally.counts,
+        first_failure: tally.first_failure,
     }
+}
+
+/// 导入完成的摘要。全部成功时不带。
+fn import_completed_message(counts: TransferCounts, first_failure: Option<&str>) -> Option<String> {
+    transfer_completed_message("Imported", "already exist", counts, first_failure)
 }
 
 async fn run_import_commands_task(
@@ -2182,12 +2270,8 @@ pub enum KeyDump {
 /// 所以逐格判，一个 key 的失败不连累同批的别的 key。
 fn key_dump_from_replies(dump: Option<&redis::Value>, pttl: Option<&redis::Value>) -> KeyDump {
     match (dump, pttl) {
-        (Some(redis::Value::ServerError(error)), _) => {
-            KeyDump::Failed(server_error_summary("DUMP", error))
-        }
-        (_, Some(redis::Value::ServerError(error))) => {
-            KeyDump::Failed(server_error_summary("PTTL", error))
-        }
+        (Some(redis::Value::ServerError(error)), _) => KeyDump::Failed(server_error_summary(error)),
+        (_, Some(redis::Value::ServerError(error))) => KeyDump::Failed(server_error_summary(error)),
         // `DUMP` 回 nil 或 `PTTL` 回 -2：key 在扫描与导出之间没了。两条命令之间
         // 也可能有别的客户端插进来，任一格说不在就是不在。
         (Some(redis::Value::Nil), _) | (_, Some(redis::Value::Int(-2))) => KeyDump::Missing,
@@ -3142,36 +3226,46 @@ fn sanitized_task_error_detail(error: &AppError) -> String {
 /// 这里只防一条异常长的回复把整条摘要撑爆。
 const TASK_FAILURE_REASON_LIMIT: usize = 200;
 
-/// 失败原因：服务端错误原文（经 `sanitized_task_error_detail`），只取第一行、截断。
+/// 进摘要的失败原因：只取第一行、截断。
 ///
 /// 导出 / 导入的错误不回显参数：`DUMP` / `PTTL` / `RESTORE` 被拒时服务端只说原因
-/// （`BUSYKEY …`、`DUMP payload version or checksum are wrong`、`NOPERM …`），
+/// （`BUSYKEY …`、`ERR DUMP payload version or checksum are wrong`、`NOPERM …`），
 /// 不像 CLI 导入那样可能把整行命令带回来（`command_import_failure_summary`），
 /// 所以这里可以给原文 —— 跨版本导入失败，原文是用户唯一能看懂的线索。
-fn task_failure_reason(error: &AppError) -> String {
-    let detail = sanitized_task_error_detail(error);
-    let line = detail.lines().next().unwrap_or_default().trim();
+fn failure_reason_text(text: &str) -> String {
+    let line = text.lines().next().unwrap_or_default().trim();
     match line.char_indices().nth(TASK_FAILURE_REASON_LIMIT) {
         Some((cut, _)) => format!("{}…", &line[..cut]),
         None => line.to_string(),
     }
 }
 
-/// pipeline 里坏掉的那一格的原因。
-fn server_error_summary(command: &str, error: &redis::ServerError) -> String {
-    task_failure_reason(&AppError::from_server_error(command, error))
+/// 应用自己的错误（行格式错、TTL 不对）的原因，经 `sanitized_task_error_detail`。
+fn task_failure_reason(error: &AppError) -> String {
+    failure_reason_text(&sanitized_task_error_detail(error))
 }
 
-fn import_completed_message(failed: u64, first_failure_summary: Option<&str>) -> Option<String> {
-    if failed == 0 {
-        return None;
+/// 服务端回复的原文：`<错误码> <正文>`，与 redis-cli 里看到的一样。
+/// 不用 redis-rs 的 `Display`：它把认得的错误码换成自己的拼法（`ERR` → `ResponseError:`），
+/// 拿去搜文档对不上号。
+fn server_reply_reason(code: &str, detail: Option<&str>) -> String {
+    match detail.map(str::trim).filter(|detail| !detail.is_empty()) {
+        Some(detail) => failure_reason_text(&format!("{code} {detail}")),
+        None => failure_reason_text(code),
     }
-    let mut message = format!("Imported with {failed} failed rows");
-    if let Some(summary) = first_failure_summary.filter(|summary| !summary.is_empty()) {
-        message.push_str(": ");
-        message.push_str(summary);
+}
+
+/// pipeline 里坏掉的那一格的原因。
+fn server_error_summary(error: &redis::ServerError) -> String {
+    server_reply_reason(error.code(), error.details())
+}
+
+/// 一条命令失败的原因：有服务端错误码时给原文，否则（断线、超时）给应用的说法。
+fn redis_error_reason(command: &str, error: &redis::RedisError) -> String {
+    match error.code() {
+        Some(code) => server_reply_reason(code, error.detail()),
+        None => task_failure_reason(&AppError::from_redis(command, error)),
     }
-    Some(message)
 }
 
 /// 分块。批量删除与批量 TTL 共用，但**块大小不同** —— 见 `BATCH_TTL_CHUNK`。
@@ -3640,16 +3734,6 @@ async fn memory_usage_for_connection(
     memory_usage_for_key(&mut executor, key).await
 }
 
-async fn query_raw_for_connection(
-    state: &AppState,
-    connection_id: &str,
-    command: redis::Cmd,
-) -> AppResult<redis::Value> {
-    let runtime = require_session_runtime(state, connection_id).await?;
-    let mut executor = runtime.executor.lock().await;
-    executor.query_raw(command).await
-}
-
 async fn memory_usage_for_key(executor: &mut RedisExecutor, key: &str) -> AppResult<u64> {
     let mut command = redis::cmd("MEMORY");
     command.arg("USAGE").arg(key);
@@ -3935,13 +4019,13 @@ mod tests {
     use super::{
         batch_delete_chunk_size, batch_delete_completed_message, batch_patterns,
         batch_scan_pattern, batch_task_type, batch_ttl_completed_message, build_scan_command,
-        cancel_task, chunk_keys, command_import_completed_message, command_import_failure_summary,
-        command_import_line_action, export_commit_decision, export_completed_message,
-        failed_event_for_error, format_key_dump_csv_line, get_task_status,
-        import_completed_message, key_dump_from_replies, mark_batch_delete_completed,
-        mark_batch_ttl_completed, mark_memory_analysis_completed, mark_task_completed,
-        mark_task_counts, mark_task_failed, mark_task_failed_event, mark_task_progress,
-        memory_result_item_for_error, memory_result_item_for_success,
+        cancel_task, chunk_keys, classify_restore_error, command_import_completed_message,
+        command_import_failure_summary, command_import_line_action, export_commit_decision,
+        export_completed_message, failed_event_for_error, format_key_dump_csv_line,
+        get_task_status, import_completed_message, import_failure_summary, key_dump_from_replies,
+        mark_batch_delete_completed, mark_batch_ttl_completed, mark_memory_analysis_completed,
+        mark_task_completed, mark_task_counts, mark_task_failed, mark_task_failed_event,
+        mark_task_progress, memory_result_item_for_error, memory_result_item_for_success,
         monitor_progress_event_for_snapshot, monitor_setup_decision, normalize_scan_count,
         normalize_scan_pattern, normalize_subscription_options, parse_key_dump_csv_line,
         parse_monitor_line, part_path, progress_event, progress_event_for_key_record,
@@ -3953,14 +4037,14 @@ mod tests {
         subscription_stream_end_status, task_cancel_token, task_failure_reason, task_pause_flag,
         ttl_reply_outcome, validate_ttl_spec, BatchDeleteProgress, BatchTtlProgress,
         CommandImportLineAction, ExportCommitDecision, KeyDump, KeyProgressUpdate,
-        MonitorSetupDecision, PartFile, ScanProgressEstimator, TransferCounts, TransferTally,
-        TtlReplyOutcome, TtlSpec, SCAN_TASK_PACING_CAP,
+        MonitorSetupDecision, PartFile, RestoreErrorClass, ScanProgressEstimator, TransferCounts,
+        TransferTally, TtlReplyOutcome, TtlSpec, SCAN_TASK_PACING_CAP,
     };
     use crate::error::AppError;
     use crate::models::{
-        ExportKeysTaskOptions, KeyEntry, KeyScanTaskOptions, RedisCommandArg, SubscriptionKind,
-        SubscriptionTaskOptions, TaskEventItem, TaskStatus, TaskStatusSnapshot, TtlCondition,
-        TtlMode,
+        ExportKeysTaskOptions, ImportKeysTaskOptions, KeyEntry, KeyScanTaskOptions,
+        RedisCommandArg, SubscriptionKind, SubscriptionTaskOptions, TaskEventItem, TaskStatus,
+        TaskStatusSnapshot, TtlCondition, TtlMode,
     };
     use crate::state::AppState;
     use std::sync::{
@@ -4089,10 +4173,15 @@ mod tests {
                 )),
                 Some(&redis::Value::Int(-1)),
             ),
-            // redis-rs 把认得的错误码写成自己的拼法（`NoPerm`），正文原样
-            KeyDump::Failed(
-                "NoPerm: this user has no permissions to run the 'dump' command".into()
-            )
+            // 服务端原文：错误码按线上的拼法（不是 redis-rs 的 `NoPerm:`）
+            KeyDump::Failed("NOPERM this user has no permissions to run the 'dump' command".into())
+        );
+        assert_eq!(
+            key_dump_from_replies(
+                Some(&server_error("ERR DUMP is disabled")),
+                Some(&redis::Value::Int(-1)),
+            ),
+            KeyDump::Failed("ERR DUMP is disabled".into())
         );
         assert_eq!(
             key_dump_from_replies(Some(&bulk(&[1])), Some(&redis::Value::Int(-42))),
@@ -4271,15 +4360,82 @@ mod tests {
     }
 
     #[test]
-    fn import_completed_message_reports_failed_rows_with_sanitized_first_error() {
+    fn import_completed_message_reports_skipped_and_failed_rows_with_the_first_reason() {
         let first_error = AppError::TaskInvalidRequest("Invalid TTL in CSV line".into());
-        let summary = sanitized_task_error_detail(&first_error);
+        let summary = import_failure_summary(7, &sanitized_task_error_detail(&first_error));
+        assert_eq!(summary, "line 7: Invalid TTL in CSV line");
 
+        let failed = TransferCounts {
+            processed: 5,
+            succeeded: 3,
+            failed: 2,
+        };
         assert_eq!(
-            import_completed_message(2, Some(&summary)).as_deref(),
-            Some("Imported with 2 failed rows: Invalid TTL in CSV line")
+            import_completed_message(failed, Some(&summary)).as_deref(),
+            Some("Imported 3 keys, 2 failed: line 7: Invalid TTL in CSV line")
         );
-        assert_eq!(import_completed_message(0, Some(&summary)), None);
+
+        let skipped = TransferCounts {
+            processed: 4,
+            succeeded: 1,
+            failed: 0,
+        };
+        assert_eq!(
+            import_completed_message(skipped, None).as_deref(),
+            Some("Imported 1 keys, 3 skipped (already exist)")
+        );
+
+        let clean = TransferCounts {
+            processed: 2,
+            succeeded: 2,
+            failed: 0,
+        };
+        assert_eq!(import_completed_message(clean, Some(&summary)), None);
+    }
+
+    #[test]
+    fn restore_errors_split_into_skip_row_failure_and_fatal() {
+        // 不覆盖时 BUSYKEY 是「已跳过」；开了覆盖还回 BUSYKEY 就是真失败
+        assert_eq!(
+            classify_restore_error(Some("BUSYKEY"), false),
+            RestoreErrorClass::AlreadyExists
+        );
+        assert_eq!(
+            classify_restore_error(Some("BUSYKEY"), true),
+            RestoreErrorClass::Row
+        );
+        // 服务端拒了这一行：payload 版本不对、ACL
+        assert_eq!(
+            classify_restore_error(Some("ERR"), false),
+            RestoreErrorClass::Row
+        );
+        assert_eq!(
+            classify_restore_error(Some("NOPERM"), true),
+            RestoreErrorClass::Row
+        );
+        // 没有错误码：断线、超时，后面每一行都会一样，任务判失败
+        assert_eq!(
+            classify_restore_error(None, false),
+            RestoreErrorClass::Fatal
+        );
+    }
+
+    #[test]
+    fn deserializes_import_keys_task_options_with_camel_case_payloads() {
+        let options: ImportKeysTaskOptions = serde_json::from_value(serde_json::json!({
+            "filePath": "D:\\dump.csv",
+            "replace": true
+        }))
+        .unwrap();
+        assert_eq!(options.file_path, "D:\\dump.csv");
+        assert!(options.replace);
+
+        // 漏传 replace 时不覆盖：默认值必须是不会丢数据的那一边
+        let defaulted: ImportKeysTaskOptions = serde_json::from_value(serde_json::json!({
+            "filePath": "D:\\dump.csv"
+        }))
+        .unwrap();
+        assert!(!defaulted.replace);
     }
 
     #[test]

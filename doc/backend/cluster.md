@@ -97,9 +97,8 @@ CROSSSLOT 是真的报错，MOVED 不是——这正是两件事的区别。
   且 key 全部删掉——钉住的是 redis-rs 跟随重定向这个行为。哪天它不再跟随，这条会红，路由错就成了正确性问题。
 
 批量 TTL 的集群用例：`tests/redis_phase5a.rs` 的 `cluster_batch_ttl_routes_each_page_to_the_node_it_came_from`
-与 `cluster_batch_ttl_falls_back_to_one_key_at_a_time_without_a_node`。导出：`tests/redis_import_export.rs` 的
-`cluster_export_routes_every_dump_to_the_node_that_owns_the_key`，模式与显式列表两条路都断言 `DUMP` / `PTTL` 的
-`rejected_calls` 不变。
+与 `cluster_batch_ttl_falls_back_to_one_key_at_a_time_without_a_node`。导出与导入：`tests/redis_import_export.rs` 的
+`cluster_export_and_import_route_every_command_to_the_node_that_owns_the_key`，导出的模式与显式列表两条路、导入的逐行 `RESTORE` 都断言 `rejected_calls` 不变。
 
 ## 不做
 

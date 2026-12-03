@@ -54,6 +54,10 @@ pub enum AppError {
     ConnectionNotFound(String),
     #[error("Readonly connection rejected write command")]
     ReadonlyWriteRejected(String),
+    /// CLI（及逐行走 CLI 的命令导入）里会让整个会话换库的命令，载荷是大写命令名。
+    /// 与只读无关，可写会话同样拒绝，见 `cli::db_switch_command`。
+    #[error("{0} would switch the session's database")]
+    CliDbSwitchRejected(String),
     #[error("Invalid command")]
     InvalidCommand(String),
     #[error("Native operation failed")]
@@ -172,6 +176,16 @@ impl AppError {
                 code: "redis.readonly_write_rejected".into(),
                 message: "You are in readonly mode. Unable to execute write command.".into(),
                 detail: Some(command.clone()),
+                recoverable: true,
+            },
+            // 文案不提「CLI」：命令导入的失败摘要也用这句（`task::command_import_failure_summary`）
+            AppError::CliDbSwitchRejected(command) => AppErrorPayload {
+                code: "redis.cli_db_switch_rejected".into(),
+                message: format!(
+                    "`{command}` 会让整个会话换库，已打开的标签页会跟着读写别的库，已拦下。\
+                     切库请在侧栏展开对应 DB"
+                ),
+                detail: None,
                 recoverable: true,
             },
             AppError::InvalidCommand(detail) => AppErrorPayload {
@@ -380,6 +394,17 @@ mod tests {
             &server_error("NOPERM No permissions to access a key"),
         );
         assert_eq!(key_denied.payload().message, "当前用户无权执行 `GET`");
+    }
+
+    #[test]
+    fn db_switch_rejection_explains_itself_in_one_line() {
+        let payload = AppError::CliDbSwitchRejected("SELECT".into()).payload();
+        assert_eq!(payload.code, "redis.cli_db_switch_rejected");
+        assert!(payload.message.contains("`SELECT`"));
+        assert!(payload.message.contains("切库请在侧栏展开对应 DB"));
+        // CLI 显示 `message：detail`，没有 detail 才不会在句尾多挂一个命令名
+        assert_eq!(payload.detail, None);
+        assert!(payload.recoverable);
     }
 
     #[test]

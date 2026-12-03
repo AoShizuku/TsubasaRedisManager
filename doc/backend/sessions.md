@@ -1,6 +1,6 @@
 # 会话
 
-覆盖：`src-tauri/src/services/connection.rs`、`src-tauri/src/services/readonly.rs`、`src-tauri/src/state.rs`、`src-tauri/src/services/cluster.rs`（超时）、`src/stores/sessions.ts`、`src/components/dialogs/ConnectionDialog.vue`
+覆盖：`src-tauri/src/services/connection.rs`、`src-tauri/src/services/readonly.rs`、`src-tauri/src/services/cli.rs`（`db_switch_command`）、`src-tauri/src/state.rs`、`src-tauri/src/services/cluster.rs`（超时）、`src/stores/sessions.ts`、`src/components/dialogs/ConnectionDialog.vue`
 
 会话是后端在 `redis_open_connection` / `redis_open_stored_connection` 时建立的运行态
 （`state::RedisSession`）。**db、只读、凭据、SSH 隧道都在打开那一刻定死**，会话上存的是
@@ -14,6 +14,22 @@
 - 集群只有 db0。
 - 这决定了前端 store 的形状：key 列表、扫描游标、树、展开路径都按 sessionId 存。
   切 DB 不是在会话上切，是换一个会话。
+
+### CLI 不能切库
+
+CLI 与功能路径共用会话的 executor。在 CLI 里切了库，侧栏与标签页仍按原来的 db 记账，
+之后打开的 key、保存的值、跑的任务却全落在新库，直到连接重建才回来——没有任何报错。
+所以 `connection::execute_cli` 在碰会话之前就拒绝会改变「连接当前 DB」的命令
+（`cli::db_switch_command`，大小写不敏感），回 `AppError::CliDbSwitchRejected`，
+文案提示「切库请在侧栏展开对应 DB」：
+
+- **与只读无关**，可写会话同样拒；判定先于只读检查，只读会话拿到的也是这句，而不是「这是写命令」。
+- **拦在后端而不是前端**：命令导入（`task::run_import_commands_task`）逐行走 `execute_cli`，
+  命令文件里的一行 `SELECT` 会让后续命令写进别的库。被拒的行计为失败，其余照常执行。
+- **名单**：`SELECT`，以及 `RESET`（重置连接时把 db 切回 0）。`SWAPDB` / `MOVE` 动的是数据，
+  连接的 db 不变；脚本里的 `SELECT` 只影响脚本自身，不改调用方的 db。理由写在名单常量旁。
+
+覆盖它的 e2e：`tests/redis_basic.rs` 的 `writable_cli_rejects_select_and_feature_path_stays_on_session_db`。
 
 ## 只读属于会话
 
@@ -72,9 +88,8 @@
 
 ## 不做
 
-- **在现有会话上 `SELECT` 切库。** 功能路径里没有 `SELECT`。一个会话被多个标签页与任务共享，
-  在它上面切库会让它们全部悄悄换到别的库；只读会话的 CLI 也会拦下 `SELECT`（不在允许列表里）。
-  可写会话的 CLI 目前**不拦** `SELECT`，见 [backlog](../backlog.md)「CLI 里的 SELECT 会让整个会话换库」。
+- **在现有会话上 `SELECT` 切库。** 功能路径里没有 `SELECT`，CLI 里的也会被拒。一个会话被多个标签页
+  与任务共享，在它上面切库会让它们全部悄悄换到别的库，见「CLI 不能切库」。
 - **给 `readonly.rs` 的允许列表加 `MEMORY` / `CONFIG`。** 功能路径本来就不经过它，没有需要；
   而这两个命令的子命令读写混合，开了洞，CLI 里手输的 `MEMORY PURGE`、`CONFIG SET` 跟着放行，
   除非再补一层子命令判断——为绕行方案再加一个绕行方案。

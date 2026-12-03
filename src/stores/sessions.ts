@@ -24,8 +24,9 @@ import { useTasksStore } from './tasks'
 
 /**
  * 运行态会话。一个会话 = 一次 redis_open_connection，且它是 **DB 级** 的：
- * 后端在开连接时就把 db 定死了，SELECT 又在只读守卫的写命令之列，
+ * 后端在开连接时就把 db 定死了，CLI 里的 SELECT / RESET 也一律被拒，
  * 所以切 DB 的正确做法是再开一个会话，而不是在现有会话上切。
+ * 见 doc/backend/sessions.md「CLI 不能切库」。
  */
 export interface Session {
   id: string

@@ -131,6 +131,8 @@ CLI 是**请求 / 响应，不是 PTY**：`redis_execute_cli` 收一整行文本
 - 回包里的值是 CLI 专用的 `RedisValue` 形状，功能路径的 `RedisText` 不在这里出现。
 - 只读会话的拦截走 `services/readonly.rs` 的命令名匹配，见
   [backend/sessions](../backend/sessions.md)「只读属于会话」。
+- 不能切库：`SELECT` / `RESET` 不论会话是否只读都被后端拒绝，错误行就是后端的中文文案，
+  前端不另做分支。CLI 开在哪个 DB 就一直是那个 DB，见 [backend/sessions](../backend/sessions.md)「CLI 不能切库」。
 - 回显区是普通列表：不虚拟化，也没有条数上限，清屏才释放。
 
 ## 不做

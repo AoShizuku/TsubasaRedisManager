@@ -427,6 +427,11 @@ pub async fn execute_cli(
         .first()
         .expect("parse_cli returns at least one argument")
         .to_string();
+    // 先于只读判定：可写会话同样要拒，只读会话也该拿到「为什么」而不是「这是写命令」。
+    // 拦在这一层而不是前端，因为命令导入（`task::run_import_commands_task`）也逐行走这里。
+    if let Some(name) = cli::db_switch_command(&command) {
+        return Err(AppError::CliDbSwitchRejected(name.into()));
+    }
     let session = command_session(state, connection_id).await?;
 
     if session.readonly && readonly::is_write_command(&command) {
@@ -1104,13 +1109,16 @@ pub(crate) fn parse_scan_response(value: redis::Value) -> AppResult<(String, Vec
 mod tests {
     use super::{
         build_cluster_seed_url, build_cluster_ssh_seed_urls, build_connection_info,
-        decode_cluster_scan_cursor, encode_cluster_scan_cursor, is_supported_connection_mode,
-        open_dedicated_client, parse_scan_response, reject_dedicated_tls_servername_override,
-        sentinel_connection_strategy, tls_servername_resolver,
-        uses_resolved_sentinel_master_ssh_tunnel, ConnectionMode, SentinelConnectionStrategy,
+        decode_cluster_scan_cursor, encode_cluster_scan_cursor, execute_cli,
+        is_supported_connection_mode, open_dedicated_client, parse_scan_response,
+        reject_dedicated_tls_servername_override, sentinel_connection_strategy,
+        tls_servername_resolver, uses_resolved_sentinel_master_ssh_tunnel, ConnectionMode,
+        SentinelConnectionStrategy,
     };
+    use crate::error::AppError;
     use crate::models::{ConnectionConfig, SentinelOptions, SshOptions, SslOptions};
     use crate::services::cluster::{self, ClusterNode};
+    use crate::state::AppState;
     use redis::io::AsyncDNSResolver;
     use redis::ConnectionAddr;
     use std::collections::HashMap;
@@ -1255,6 +1263,26 @@ mod tests {
             payload.detail.as_deref(),
             Some("Dedicated streaming tasks do not support TLS servername overrides")
         );
+    }
+
+    #[tokio::test]
+    async fn cli_rejects_db_switches_before_touching_the_session() {
+        // 判定不依赖会话：不存在的会话也先拿到切库拒绝，而不是 connection_not_found
+        let state = AppState::default();
+        for line in ["SELECT 3", "select 0", "\"Select\" 1", "reset"] {
+            match execute_cli(&state, "missing", line).await {
+                Err(AppError::CliDbSwitchRejected(name)) => {
+                    assert!(name == "SELECT" || name == "RESET", "{line}: {name}");
+                }
+                Err(other) => panic!("{line}: rejected for the wrong reason: {other:?}"),
+                Ok(_) => panic!("{line}: should be rejected"),
+            }
+        }
+        // 其他命令照常往下走（这里没有会话，所以是 connection_not_found）
+        assert!(matches!(
+            execute_cli(&state, "missing", "swapdb 0 1").await,
+            Err(AppError::ConnectionNotFound(_))
+        ));
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 # 集群
 
-覆盖：`src-tauri/src/services/executor.rs`（`PipelineTarget`）、`src-tauri/src/services/task.rs`（`KeyBatch`、`ScanPage`、`scan_one_page_with_nodes`、`scan_cluster_one_page`、`delete_key_chunk`、`apply_ttl_batch`、分块常量）、`src-tauri/src/services/connection.rs`（`annotate_keys`、`encode_cluster_scan_cursor`、`decode_cluster_scan_cursor`、`scan_cluster_keys`）
+覆盖：`src-tauri/src/services/executor.rs`（`PipelineTarget`）、`src-tauri/src/services/task.rs`（`KeyBatch`、`ScanPage`、`scan_one_page_with_nodes`、`scan_cluster_one_page`、`delete_key_chunk`、`apply_ttl_batch`、`dump_key_chunk`、分块常量）、`src-tauri/src/services/connection.rs`（`annotate_keys`、`encode_cluster_scan_cursor`、`decode_cluster_scan_cursor`、`scan_cluster_keys`）
 
 ## Pipeline 必须说明落点
 
@@ -32,7 +32,7 @@
 
 ## 批量写：按节点整批或逐 key
 
-一条通用约束，不只对批量删除与批量 TTL：
+一条通用约束，不只对批量删除、批量 TTL 与导出：
 
 > **不能拿一个跨槽位的 chunk 去 pipeline。** 要么按节点分组，要么逐 key。
 
@@ -48,11 +48,11 @@
 
 于是每批命令的形状由「集群与否 × 有无落点」决定：
 
-| | 批量删除（`delete_key_chunk`） | 批量 TTL（`apply_ttl_batch`） |
-|---|---|---|
-| 单机 | 一条多 key `DEL` | pipeline 一批单 key 命令 |
-| 集群，有落点 | pipeline 一批单 key `DEL`，打给该节点 | pipeline 一批单 key 命令，打给该节点 |
-| 集群，无落点 | 逐 key | 逐 key |
+| | 批量删除（`delete_key_chunk`） | 批量 TTL（`apply_ttl_batch`） | 导出（`dump_key_chunk`） |
+|---|---|---|---|
+| 单机 | 一条多 key `DEL` | pipeline 一批单 key 命令 | pipeline 一批 `DUMP` + `PTTL` |
+| 集群，有落点 | pipeline 一批单 key `DEL`，打给该节点 | pipeline 一批单 key 命令，打给该节点 | pipeline 一批 `DUMP` + `PTTL`，打给该节点 |
+| 集群，无落点 | 逐 key | 逐 key | 逐 key，每个 key 一条两格的 pipeline（`PipelineTarget::Key`） |
 
 **没有 `MEXPIRE`。** 批量删除在单机上能 `DEL k1 k2 k3` 一条搞定，TTL 只能一 key 一条命令，
 所以单机也必须走 pipeline。
@@ -67,7 +67,10 @@
   同样多的 key，独立命令的请求体积与服务端解析开销比「一条命令带这么多参数」高一个量级，
   回包却只是同样多个 integer，所以这两个比前者小。
 
-具体值以这三个常量为准。选哪一个由 `batch_delete_chunk_size` 按有无落点决定。
+- `EXPORT_CHUNK`：导出一批 pipeline 的 key 数。回包每格是一个 key 的整个序列化值，大小事先不知道，
+  所以比上面两个再小一个量级，见 [tasks](tasks.md)「按批 pipeline，落点一路留住」。
+
+具体值以这几个常量为准。选哪一个由 `batch_delete_chunk_size` 按有无落点决定。
 
 ## 多 key 命令要求同槽位
 
@@ -94,7 +97,9 @@ CROSSSLOT 是真的报错，MOVED 不是——这正是两件事的区别。
   且 key 全部删掉——钉住的是 redis-rs 跟随重定向这个行为。哪天它不再跟随，这条会红，路由错就成了正确性问题。
 
 批量 TTL 的集群用例：`tests/redis_phase5a.rs` 的 `cluster_batch_ttl_routes_each_page_to_the_node_it_came_from`
-与 `cluster_batch_ttl_falls_back_to_one_key_at_a_time_without_a_node`。
+与 `cluster_batch_ttl_falls_back_to_one_key_at_a_time_without_a_node`。导出：`tests/redis_import_export.rs` 的
+`cluster_export_routes_every_dump_to_the_node_that_owns_the_key`，模式与显式列表两条路都断言 `DUMP` / `PTTL` 的
+`rejected_calls` 不变。
 
 ## 不做
 

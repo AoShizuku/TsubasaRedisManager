@@ -1,6 +1,6 @@
 # 任务
 
-覆盖：`src-tauri/src/services/task.rs`（批量删除、批量 TTL、试算；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`TaskEventItem::Key`、`estimated_progress`）、`src/components/shell/StatusBar.vue`（`TASK_TYPE_LABEL`、近似进度）
+覆盖：`src-tauri/src/services/task.rs`（批量删除、批量 TTL、试算；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`TransferCounts`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`TaskEventItem::Key`、`estimated_progress`）、`src-tauri/tests/redis_import_export.rs`、`src/components/shell/StatusBar.vue`（`TASK_TYPE_LABEL`、近似进度）
 
 长耗时、可取消、带进度的操作是**任务**：`redis_start_*` 注册一个任务、立即返回 `task_id`，
 之后的进度与结局都走 `redis://task-progress` 事件，快照是 `TaskStatusSnapshot`。
@@ -98,7 +98,7 @@ e2e：`tests/redis_phase5b.rs` 的 `dry_run_counts_without_deleting_anything`（
 
 ## 模式原样
 
-批量任务的模式**原样使用**（`batch_scan_pattern`）：只 trim，不补 `*`，两个批量任务共用这一份。
+批量任务的模式**原样使用**（`batch_scan_pattern`）：只 trim，不补 `*`，两个批量任务与导出共用这一份（`batch_patterns`）。
 
 > **界面上写的模式必须就是真正执行的模式。**
 
@@ -122,6 +122,50 @@ e2e：`tests/redis_phase5b.rs` 的 `a_pattern_without_a_wildcard_deletes_exactly
 
 前端已经拦了前两种，**后端必须再拦一次**：前端拦不住的路径（以后的脚本入口、被改坏的前端）
 会变成一次静默的百万级删除。
+
+## 导出
+
+`export_keys`（`start_export_keys_task`）把一组 key 的 `DUMP` 与 `PTTL` 写成 CSV，一行一个 key：
+`<key 的十六进制>,<DUMP 的十六进制>,<PTTL 毫秒>`，永不过期写 `0`。TTL 是导出那一刻的**相对**毫秒，
+导入时原样交给 `RESTORE`（不用 `ABSTTL`）：文件放了一天再导入，TTL 从导入时重新算起。
+
+### 作用范围与批量任务同形
+
+`ExportKeysTaskOptions` 与 `BatchDeleteTaskOptions` 同构：`keys` 是勾选来的显式列表，`patterns` 是匹配模式，
+走同一条模式路径（`batch_patterns`，见「模式原样」）——原样使用、空模式丢弃，两者都空时拒绝启动。
+显式列表在前、模式在后；同一个 key 既被勾选又被模式命中时会写两行，导入时第二行按覆盖开关处理。
+
+显式列表收 `binary`：非 UTF-8 的 key 名只能从这里进来。模式扫回来的只能是 UTF-8，
+见 [ipc-contract](ipc-contract.md)「写入参数是字节」。
+
+### 按批 pipeline，落点一路留住
+
+每批 key 一条 pipeline，每个 key 一条 `DUMP` 一条 `PTTL`（`dump_key_chunk`），扫描用批量任务那一份
+`scan_page_with_nodes_for_connection`。集群下模式路径的每批来自同一个主节点，整批打给它；显式列表没有落点，
+逐 key 一条两格的 pipeline 按它的槽位路由。形状与批量 TTL 相同，见 [cluster](cluster.md)「批量写：按节点整批或逐 key」。
+
+分块（`EXPORT_CHUNK`）比批量 TTL 小一个量级：那边回包是一串 integer，这里每格是一个 key 的整个序列化值，
+大小在发出去之前不知道，而一批回包要整块进内存、还要在响应超时之内传完。
+
+pipeline 开着 `ignore_errors`：某个 key 的 `DUMP` 被 ACL 拒掉只记这一个 key 失败（`key_dump_from_replies`），
+原因进完成摘要；整批出错说明连接坏了，任务判失败。
+
+### 边扫边写，完成才落地
+
+行不攒在内存里：边扫边写到 `<outputPath>.part`（`PartFile`），扫完改名成目标文件。
+
+- **取消或失败删掉 `.part`。** 取消的导出不留文件；目标路径上原有的文件在改名之前一直原样不动。
+- 改名之前最后查一次取消（`export_commit_decision`）。取消晚于这一刻到达时以完成为准：文件已经落地，
+  状态要对得上磁盘（`mark_task_completed_with_message`，与批量删除同一规则）。
+
+e2e：`tests/redis_import_export.rs` 的 `pattern_and_explicit_export_dumps_bytes_and_ttls_verbatim`、
+`a_cancelled_export_leaves_no_file_and_keeps_the_old_target`，集群路由见
+`cluster_export_routes_every_dump_to_the_node_that_owns_the_key`（看 `rejected_calls`）。
+
+### 只读，主体与任务外壳分开
+
+只读会话上照样能导出。任务入口要 `AppHandle`，主体 `export_keys_to_file` 与它分开，进度经 `ReportProgress`
+交出去：任务里发 `redis://task-progress`，e2e 传 `()`。
 
 ## 扫到底的扫描任务
 

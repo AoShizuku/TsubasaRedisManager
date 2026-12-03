@@ -11,13 +11,14 @@ use base64::Engine;
 use futures_util::StreamExt;
 use redis::FromRedisValue;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 pub type TaskCancelToken = Arc<AtomicBool>;
 
@@ -52,9 +53,9 @@ enum MonitorSetupDecision {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExportWriteDecision {
+enum ExportCommitDecision {
     Cancelled,
-    Write,
+    Commit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,11 +77,13 @@ fn monitor_setup_decision<T, E>(
     }
 }
 
-fn should_cancel_export_before_write(cancel: &TaskCancelToken) -> ExportWriteDecision {
+/// 扫完之后、把 `.part` 改名成目标文件之前最后查一次取消：取消的导出不留文件，
+/// 目标路径上原有的文件也原样不动。见 `doc/backend/tasks.md`「导出」。
+fn export_commit_decision(cancel: &TaskCancelToken) -> ExportCommitDecision {
     if cancel.load(Ordering::SeqCst) {
-        ExportWriteDecision::Cancelled
+        ExportCommitDecision::Cancelled
     } else {
-        ExportWriteDecision::Write
+        ExportCommitDecision::Commit
     }
 }
 
@@ -236,11 +239,7 @@ pub async fn start_batch_delete_task(
         .iter()
         .map(redis_arg_to_string)
         .collect::<AppResult<Vec<_>>>()?;
-    let patterns = options
-        .patterns
-        .iter()
-        .filter_map(|pattern| batch_scan_pattern(pattern))
-        .collect::<Vec<_>>();
+    let patterns = batch_patterns(&options.patterns);
 
     if explicit_keys.is_empty() && patterns.is_empty() {
         return Err(AppError::TaskInvalidRequest(
@@ -319,11 +318,7 @@ pub async fn start_batch_ttl_task(
         .iter()
         .map(redis_arg_to_string)
         .collect::<AppResult<Vec<_>>>()?;
-    let patterns = options
-        .patterns
-        .iter()
-        .filter_map(|pattern| batch_scan_pattern(pattern))
-        .collect::<Vec<_>>();
+    let patterns = batch_patterns(&options.patterns);
 
     if explicit_keys.is_empty() && patterns.is_empty() {
         return Err(AppError::TaskInvalidRequest(
@@ -461,9 +456,15 @@ pub async fn start_export_keys_task(
         .iter()
         .map(redis_arg_to_bytes)
         .collect::<AppResult<Vec<_>>>()?;
-    if explicit_keys.is_empty() {
+    let patterns = batch_patterns(&options.patterns);
+    if explicit_keys.is_empty() && patterns.is_empty() {
         return Err(AppError::TaskInvalidRequest(
-            "Export requires at least one key".into(),
+            "Export requires keys or patterns".into(),
+        ));
+    }
+    if options.output_path.trim().is_empty() {
+        return Err(AppError::TaskInvalidRequest(
+            "Export requires an output path".into(),
         ));
     }
     let connection_name = require_connection_name(state, &connection_id).await?;
@@ -488,13 +489,18 @@ pub async fn start_export_keys_task(
     );
     let state = state.clone_for_task();
     let task_id_for_task = task_id.clone();
+    let scope = ExportScope {
+        keys: explicit_keys,
+        patterns,
+        scan_count: normalize_scan_count(options.count),
+    };
     tauri::async_runtime::spawn(async move {
         run_export_keys_task(
             app,
             state,
             task_id_for_task,
             connection_id,
-            explicit_keys,
+            scope,
             options.output_path,
             cancel,
         )
@@ -1814,7 +1820,7 @@ pub async fn apply_ttl_batch(
             port,
         },
         // 单机下落点被忽略，借第一个 key 只是为了满足类型
-        None => PipelineTarget::Key(keys[0].as_str()),
+        None => PipelineTarget::Key(keys[0].as_bytes()),
     };
     let replies = executor.query_pipeline_raw(pipeline, target).await?;
 
@@ -1992,64 +1998,494 @@ async fn run_export_keys_task(
     state: AppState,
     task_id: String,
     connection_id: String,
-    keys: Vec<Vec<u8>>,
+    scope: ExportScope,
     output_path: String,
     cancel: TaskCancelToken,
 ) {
-    let mut lines = Vec::new();
-    let mut processed = 0_u64;
-    let mut succeeded = 0_u64;
-    let mut failed = 0_u64;
-    for key in keys {
-        if cancel.load(Ordering::SeqCst) {
-            if let Ok(snapshot) = cancel_task(&state, &task_id).await {
-                emit_task_event(&app, progress_event(&snapshot, vec![], None));
-            }
-            return;
-        }
-        processed += 1;
-        let dump = query_bulk_bytes(&state, &connection_id, "DUMP", &key).await;
-        let ttl = query_integer(&state, &connection_id, "PTTL", &key).await;
-        match (dump, ttl) {
-            (Ok(Some(payload)), Ok(ttl)) => {
-                match prepare_export_key_dump_csv_line(&key, &payload, ttl) {
-                    Ok(line) => {
-                        lines.push(line);
-                        succeeded += 1;
-                    }
-                    Err(_) => failed += 1,
-                }
-            }
-            _ => failed += 1,
-        }
-        emit_progress_counts(&app, &state, &task_id, processed, succeeded, failed).await;
-    }
-    if should_cancel_export_before_write(&cancel) == ExportWriteDecision::Cancelled {
-        if let Ok(snapshot) = cancel_task(&state, &task_id).await {
-            emit_task_event(&app, progress_event(&snapshot, vec![], None));
-        }
-        return;
-    }
-    if let Err(error) = tokio::fs::write(&output_path, lines.join("\n")).await {
-        emit_failed_for_error(
-            &app,
-            &state,
-            &task_id,
-            &AppError::NativeFailed(error.to_string()),
+    let end = export_keys_to_file(
+        &state,
+        &connection_id,
+        scope,
+        Path::new(&output_path),
+        &cancel,
+        &mut TaskProgressReporter {
+            app: &app,
+            state: &state,
+            task_id: &task_id,
+        },
+    )
+    .await;
+    let message = match &end {
+        TransferEnd::Completed {
+            counts,
+            first_failure,
+        } => export_completed_message(*counts, first_failure.as_deref()),
+        _ => None,
+    };
+    finish_transfer_task(&app, &state, &task_id, end, message, output_path).await;
+}
+
+/// 导出 / 导入的进度出口。任务里是 `TaskProgressReporter`（发 `redis://task-progress`）；
+/// e2e 没有 `AppHandle`，传 `()` 不报。
+///
+/// 不用 `AsyncFnMut` 闭包：那样的 future 过不了 `spawn` 的 `Send` 检查
+/// （高阶生命周期上的 Send 推不出来），trait 方法上能把 `+ Send` 写明。
+pub trait ReportProgress {
+    fn report(&mut self, counts: TransferCounts) -> impl std::future::Future<Output = ()> + Send;
+}
+
+impl ReportProgress for () {
+    async fn report(&mut self, _counts: TransferCounts) {}
+}
+
+struct TaskProgressReporter<'a> {
+    app: &'a AppHandle,
+    state: &'a AppState,
+    task_id: &'a str,
+}
+
+impl ReportProgress for TaskProgressReporter<'_> {
+    async fn report(&mut self, counts: TransferCounts) {
+        emit_progress_counts(
+            self.app,
+            self.state,
+            self.task_id,
+            counts.processed,
+            counts.succeeded,
+            counts.failed,
         )
         .await;
-        return;
     }
-    if let Ok(snapshot) = mark_task_completed(&state, &task_id).await {
-        emit_task_event(
-            &app,
-            progress_event(
-                &snapshot,
-                vec![TaskEventItem::File { path: output_path }],
-                None,
-            ),
-        );
+}
+
+/// 导出 / 导入的计数，直接落进 `TaskStatusSnapshot` 的三个数。
+///
+/// 「已跳过」不单独记，是 `processed - succeeded - failed` —— 与批量 TTL 的「未变更」
+/// 同一个建模（`doc/backend/tasks.md`「批量 TTL：未变更是第三态」），不为一个任务加字段。
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransferCounts {
+    pub processed: u64,
+    pub succeeded: u64,
+    pub failed: u64,
+}
+
+impl TransferCounts {
+    pub fn skipped(&self) -> u64 {
+        self.processed
+            .saturating_sub(self.succeeded)
+            .saturating_sub(self.failed)
     }
+}
+
+/// 计数加上第一条失败的原因（进完成摘要）。
+#[derive(Default, Debug)]
+struct TransferTally {
+    counts: TransferCounts,
+    first_failure: Option<String>,
+}
+
+impl TransferTally {
+    fn succeed(&mut self) {
+        self.counts.processed += 1;
+        self.counts.succeeded += 1;
+    }
+
+    fn fail(&mut self, summary: impl FnOnce() -> String) {
+        self.counts.processed += 1;
+        self.counts.failed += 1;
+        if self.first_failure.is_none() {
+            self.first_failure = Some(summary());
+        }
+    }
+}
+
+/// 导出 / 导入跑完的结局。任务外壳（`finish_transfer_task`）据此发事件；
+/// e2e 没有 `AppHandle`，直接看它。
+#[derive(Debug)]
+pub enum TransferEnd {
+    Completed {
+        counts: TransferCounts,
+        first_failure: Option<String>,
+    },
+    Cancelled(TransferCounts),
+    Failed(AppError),
+}
+
+async fn finish_transfer_task(
+    app: &AppHandle,
+    state: &AppState,
+    task_id: &str,
+    end: TransferEnd,
+    message: Option<String>,
+    path: String,
+) {
+    match end {
+        TransferEnd::Cancelled(_) => {
+            if let Ok(snapshot) = cancel_task(state, task_id).await {
+                emit_task_event(app, progress_event(&snapshot, vec![], None));
+            }
+        }
+        TransferEnd::Failed(error) => {
+            if is_connection_not_found(&error) {
+                emit_connection_closed(app, state, task_id).await;
+            } else {
+                emit_failed_for_error(app, state, task_id, &error).await;
+            }
+        }
+        TransferEnd::Completed { .. } => {
+            if let Ok(snapshot) = mark_task_completed_with_message(state, task_id, message).await {
+                let message = snapshot.message.clone();
+                emit_task_event(
+                    app,
+                    progress_event(&snapshot, vec![TaskEventItem::File { path }], message),
+                );
+            }
+        }
+    }
+}
+
+/// 导出一次 pipeline 多少个 key（每个 key 一条 `DUMP` 一条 `PTTL`）。
+///
+/// 比 `BATCH_TTL_CHUNK` 小一个量级：那边回包是一串 integer，这里每格是整个 key 的
+/// 序列化值，大小在发出去之前谁也不知道。一批的回包要整块进内存、还要在
+/// `REDIS_RESPONSE_TIMEOUT` 之内传完，所以宁可多几次往返。
+const EXPORT_CHUNK: usize = 100;
+
+/// 导出的作用范围，`ExportKeysTaskOptions` 解析之后的样子。
+pub struct ExportScope {
+    /// 勾选来的显式列表，允许非 UTF-8。
+    pub keys: Vec<Vec<u8>>,
+    /// 已经过 `batch_patterns`：原样、非空。
+    pub patterns: Vec<String>,
+    pub scan_count: usize,
+}
+
+/// 一个 key 导出的结局。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyDump {
+    /// `ttl` 已经是 CSV 口径：毫秒，`0` 表示永不过期。
+    Dumped { payload: Vec<u8>, ttl: i64 },
+    /// 扫到时还在、`DUMP` 时已经不在了（过期或被删）。
+    Missing,
+    /// 那一格是服务端错误（ACL、`rename-command`）或读不出来，带原因。
+    Failed(String),
+}
+
+/// 把一个 key 的 `DUMP` / `PTTL` 两格读成结局。
+///
+/// pipeline 开着 `ignore_errors`，被拒的是 `Value::ServerError` 那一格，不是整批失败；
+/// 所以逐格判，一个 key 的失败不连累同批的别的 key。
+fn key_dump_from_replies(dump: Option<&redis::Value>, pttl: Option<&redis::Value>) -> KeyDump {
+    match (dump, pttl) {
+        (Some(redis::Value::ServerError(error)), _) => {
+            KeyDump::Failed(server_error_summary("DUMP", error))
+        }
+        (_, Some(redis::Value::ServerError(error))) => {
+            KeyDump::Failed(server_error_summary("PTTL", error))
+        }
+        // `DUMP` 回 nil 或 `PTTL` 回 -2：key 在扫描与导出之间没了。两条命令之间
+        // 也可能有别的客户端插进来，任一格说不在就是不在。
+        (Some(redis::Value::Nil), _) | (_, Some(redis::Value::Int(-2))) => KeyDump::Missing,
+        (Some(_), Some(_)) => {
+            let Some(payload) = redis_values::optional_bytes(dump) else {
+                return KeyDump::Failed("Unexpected DUMP reply".into());
+            };
+            let Some(ttl) = redis_values::optional_value::<i64>(pttl) else {
+                return KeyDump::Failed("Unexpected PTTL reply".into());
+            };
+            match normalize_export_ttl_for_csv(ttl) {
+                Ok(ttl) => KeyDump::Dumped { payload, ttl },
+                Err(error) => KeyDump::Failed(sanitized_task_error_detail(&error)),
+            }
+        }
+        _ => KeyDump::Failed("Missing reply".into()),
+    }
+}
+
+fn dump_pipeline<K: AsRef<[u8]>>(keys: &[K]) -> redis::Pipeline {
+    let mut pipeline = redis::pipe();
+    for key in keys {
+        pipeline.cmd("DUMP").arg(key.as_ref());
+        pipeline.cmd("PTTL").arg(key.as_ref());
+    }
+    pipeline
+}
+
+/// `DUMP` + `PTTL` 一批 key。形状与 `apply_ttl_batch` 相同，取决于集群与落点：
+///
+/// - **单机**：整批一条 pipeline，落点被忽略。
+/// - **集群 + 有落点**（分节点扫回来的一批）：整批一条 pipeline 打给该节点。
+/// - **集群 + 没落点**（勾选来的显式列表跨槽位）：逐 key，每个 key 一条两格的
+///   pipeline 按它的槽位路由。见 `doc/backend/cluster.md`「批量写：按节点整批或逐 key」。
+///
+/// 两格之间只是 pipeline，不是事务：`PTTL` 读到的是 `DUMP` 之后一瞬的剩余时间。
+/// 连接层失败往上抛，由调用方把任务判失败；单格失败记在那个 key 上。
+///
+/// `pub` 是给 e2e 的，理由同 `delete_key_chunk`。
+pub async fn dump_key_chunk<K: AsRef<[u8]>>(
+    executor: &mut RedisExecutor,
+    keys: &[K],
+    node: Option<(&str, u16)>,
+) -> AppResult<Vec<KeyDump>> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    if executor.is_cluster() && node.is_none() {
+        let mut dumps = Vec::with_capacity(keys.len());
+        for key in keys {
+            let replies = executor
+                .query_pipeline_raw(
+                    dump_pipeline(std::slice::from_ref(key)),
+                    PipelineTarget::Key(key.as_ref()),
+                )
+                .await?;
+            dumps.push(key_dump_from_replies(replies.first(), replies.get(1)));
+        }
+        return Ok(dumps);
+    }
+
+    let target = match node {
+        Some((host, port)) => PipelineTarget::Node {
+            host: host.to_string(),
+            port,
+        },
+        // 单机下落点被忽略，借第一个 key 只是为了满足类型
+        None => PipelineTarget::Key(keys[0].as_ref()),
+    };
+    let replies = executor
+        .query_pipeline_raw(dump_pipeline(keys), target)
+        .await?;
+    Ok((0..keys.len())
+        .map(|index| key_dump_from_replies(replies.get(2 * index), replies.get(2 * index + 1)))
+        .collect())
+}
+
+pub async fn dump_keys_for_connection<K: AsRef<[u8]>>(
+    state: &AppState,
+    connection_id: &str,
+    keys: &[K],
+    node: Option<(&str, u16)>,
+) -> AppResult<Vec<KeyDump>> {
+    let runtime = require_session_runtime(state, connection_id).await?;
+    let mut executor = runtime.executor.lock().await;
+    dump_key_chunk(&mut executor, keys, node).await
+}
+
+/// 导出写的临时文件：边扫边写到 `<目标>.part`，完成才改名成目标。
+///
+/// 取消或失败时删掉 `.part`：取消的导出不留文件，目标路径上原有的文件在改名之前
+/// 一直原样不动。不把行攒在内存里最后一次写出：那样内存随 key 数线性涨。
+pub struct PartFile {
+    part: PathBuf,
+    target: PathBuf,
+    writer: tokio::io::BufWriter<tokio::fs::File>,
+}
+
+pub fn part_path(target: &Path) -> PathBuf {
+    let mut name = target.as_os_str().to_owned();
+    name.push(".part");
+    PathBuf::from(name)
+}
+
+impl PartFile {
+    pub async fn create(target: &Path) -> std::io::Result<Self> {
+        let part = part_path(target);
+        let file = tokio::fs::File::create(&part).await?;
+        Ok(Self {
+            part,
+            target: target.to_path_buf(),
+            writer: tokio::io::BufWriter::new(file),
+        })
+    }
+
+    /// 写一行，行尾补 `\n`。导入逐行读，最后一行有没有换行都一样。
+    pub async fn write_line(&mut self, line: &str) -> std::io::Result<()> {
+        self.writer.write_all(line.as_bytes()).await?;
+        self.writer.write_all(b"\n").await
+    }
+
+    /// 落盘并改名成目标文件。失败时同样删掉 `.part`。
+    pub async fn commit(self) -> std::io::Result<()> {
+        let Self {
+            part,
+            target,
+            mut writer,
+        } = self;
+        let flushed = writer.flush().await;
+        // 先关掉句柄再改名：Windows 上改名一个还开着的文件可能被拒
+        drop(writer);
+        let result = match flushed {
+            Ok(()) => tokio::fs::rename(&part, &target).await,
+            Err(error) => Err(error),
+        };
+        if result.is_err() {
+            let _ = tokio::fs::remove_file(&part).await;
+        }
+        result
+    }
+
+    pub async fn discard(self) {
+        let Self { part, writer, .. } = self;
+        drop(writer);
+        let _ = tokio::fs::remove_file(&part).await;
+    }
+}
+
+enum ExportStop {
+    Finished,
+    Cancelled,
+}
+
+/// 导出的主体：显式列表在前、模式在后，逐批 `DUMP` + `PTTL`、逐行写进 `.part`。
+///
+/// 模式路径与批量删除 / 批量 TTL 是同一条：`scan_page_with_nodes_for_connection`
+/// 分节点扫、**落点一路留住**，每批按落点整批 pipeline。
+///
+/// 与任务外壳分开、`pub`，是因为任务入口要 `AppHandle` 而 e2e 里没有：
+/// 进度经 `progress` 交给调用方，任务里它发 `redis://task-progress`。
+pub async fn export_keys_to_file(
+    state: &AppState,
+    connection_id: &str,
+    scope: ExportScope,
+    output_path: &Path,
+    cancel: &TaskCancelToken,
+    progress: &mut impl ReportProgress,
+) -> TransferEnd {
+    let mut file = match PartFile::create(output_path).await {
+        Ok(file) => file,
+        Err(error) => return TransferEnd::Failed(AppError::NativeFailed(error.to_string())),
+    };
+    let mut tally = TransferTally::default();
+    let stop = export_scope_into(
+        state,
+        connection_id,
+        scope,
+        &mut file,
+        cancel,
+        &mut tally,
+        progress,
+    )
+    .await;
+    match stop {
+        Err(error) => {
+            file.discard().await;
+            TransferEnd::Failed(error)
+        }
+        Ok(ExportStop::Cancelled) => {
+            file.discard().await;
+            TransferEnd::Cancelled(tally.counts)
+        }
+        Ok(ExportStop::Finished) => {
+            if export_commit_decision(cancel) == ExportCommitDecision::Cancelled {
+                file.discard().await;
+                return TransferEnd::Cancelled(tally.counts);
+            }
+            match file.commit().await {
+                Ok(()) => TransferEnd::Completed {
+                    counts: tally.counts,
+                    first_failure: tally.first_failure,
+                },
+                Err(error) => TransferEnd::Failed(AppError::NativeFailed(error.to_string())),
+            }
+        }
+    }
+}
+
+async fn export_scope_into(
+    state: &AppState,
+    connection_id: &str,
+    scope: ExportScope,
+    file: &mut PartFile,
+    cancel: &TaskCancelToken,
+    tally: &mut TransferTally,
+    progress: &mut impl ReportProgress,
+) -> AppResult<ExportStop> {
+    // 勾选来的显式列表。集群下它跨槽位，没有统一落点 —— 传 `None`，
+    // `dump_key_chunk` 据此退化成逐 key。
+    for chunk in scope.keys.chunks(EXPORT_CHUNK) {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(ExportStop::Cancelled);
+        }
+        export_chunk(state, connection_id, file, chunk, None, tally).await?;
+        progress.report(tally.counts).await;
+    }
+
+    for pattern in &scope.patterns {
+        let mut cursor = "0".to_string();
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(ExportStop::Cancelled);
+            }
+            let page = scan_page_with_nodes_for_connection(
+                state,
+                connection_id,
+                &cursor,
+                Some(pattern),
+                scope.scan_count,
+            )
+            .await?;
+            for batch in &page.batches {
+                // 集群下这一批全部来自同一个节点，整批 pipeline 打给它是安全的。
+                let node = batch
+                    .node
+                    .as_ref()
+                    .map(|(host, port)| (host.as_str(), *port));
+                for chunk in batch.keys.chunks(EXPORT_CHUNK) {
+                    if cancel.load(Ordering::SeqCst) {
+                        return Ok(ExportStop::Cancelled);
+                    }
+                    export_chunk(state, connection_id, file, chunk, node, tally).await?;
+                    progress.report(tally.counts).await;
+                }
+            }
+            cursor = page.cursor;
+            if cursor == "0" {
+                break;
+            }
+        }
+    }
+    Ok(ExportStop::Finished)
+}
+
+async fn export_chunk<K: AsRef<[u8]>>(
+    state: &AppState,
+    connection_id: &str,
+    file: &mut PartFile,
+    keys: &[K],
+    node: Option<(&str, u16)>,
+    tally: &mut TransferTally,
+) -> AppResult<()> {
+    let dumps = dump_keys_for_connection(state, connection_id, keys, node).await?;
+    for (key, dump) in keys.iter().zip(dumps) {
+        match dump {
+            KeyDump::Dumped { payload, ttl } => {
+                file.write_line(&format_key_dump_csv_line(key.as_ref(), &payload, ttl))
+                    .await
+                    .map_err(|error| AppError::NativeFailed(error.to_string()))?;
+                tally.succeed();
+            }
+            KeyDump::Missing => tally.fail(|| "Key no longer exists".into()),
+            KeyDump::Failed(reason) => tally.fail(|| reason),
+        }
+    }
+    Ok(())
+}
+
+/// 导出完成的摘要。全部成功时不带。
+fn export_completed_message(counts: TransferCounts, first_failure: Option<&str>) -> Option<String> {
+    if counts.failed == 0 {
+        return None;
+    }
+    let mut message = format!(
+        "Exported {} keys, {} failed",
+        counts.succeeded, counts.failed
+    );
+    if let Some(reason) = first_failure.filter(|reason| !reason.is_empty()) {
+        message.push_str(": ");
+        message.push_str(reason);
+    }
+    Some(message)
 }
 
 async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
@@ -2340,6 +2776,25 @@ async fn mark_memory_analysis_completed(
     Ok(snapshot(record))
 }
 
+/// 导出 / 导入完成，带摘要。与 `mark_batch_delete_completed` 同一规则：
+/// 失败不被覆盖；取消晚于最后一批到达时以完成为准 —— 活已经干完了，
+/// 文件已经改名落地，状态得对得上磁盘。
+async fn mark_task_completed_with_message(
+    state: &AppState,
+    task_id: &str,
+    message: Option<String>,
+) -> AppResult<TaskStatusSnapshot> {
+    let mut tasks = state.tasks.lock().await;
+    let record = tasks
+        .get_mut(task_id)
+        .ok_or_else(|| AppError::TaskNotFound(task_id.into()))?;
+    if record.status != TaskStatus::Failed {
+        record.status = TaskStatus::Completed;
+        record.message = message;
+    }
+    Ok(snapshot(record))
+}
+
 /// 批量 TTL 完成。和上面两个的差别是它要带一句摘要 ——
 /// 「未变更」这个第三态只能靠 message 说清楚。
 async fn mark_batch_ttl_completed(
@@ -2598,14 +3053,6 @@ fn format_key_dump_csv_line(key: &[u8], payload: &[u8], ttl: i64) -> String {
     format!("{},{},{}", encode_hex(key), encode_hex(payload), ttl)
 }
 
-fn prepare_export_key_dump_csv_line(key: &[u8], payload: &[u8], ttl: i64) -> AppResult<String> {
-    Ok(format_key_dump_csv_line(
-        key,
-        payload,
-        normalize_export_ttl_for_csv(ttl)?,
-    ))
-}
-
 fn normalize_export_ttl_for_csv(ttl: i64) -> AppResult<i64> {
     match ttl {
         ttl if ttl >= 0 => Ok(ttl),
@@ -2666,6 +3113,30 @@ fn sanitized_task_error_detail(error: &AppError) -> String {
         .unwrap_or_else(|| error.payload().message)
 }
 
+/// 进完成摘要的失败原因最多这么多个字符。服务端的错误原文通常一行，
+/// 这里只防一条异常长的回复把整条摘要撑爆。
+const TASK_FAILURE_REASON_LIMIT: usize = 200;
+
+/// 失败原因：服务端错误原文（经 `sanitized_task_error_detail`），只取第一行、截断。
+///
+/// 导出 / 导入的错误不回显参数：`DUMP` / `PTTL` / `RESTORE` 被拒时服务端只说原因
+/// （`BUSYKEY …`、`DUMP payload version or checksum are wrong`、`NOPERM …`），
+/// 不像 CLI 导入那样可能把整行命令带回来（`command_import_failure_summary`），
+/// 所以这里可以给原文 —— 跨版本导入失败，原文是用户唯一能看懂的线索。
+fn task_failure_reason(error: &AppError) -> String {
+    let detail = sanitized_task_error_detail(error);
+    let line = detail.lines().next().unwrap_or_default().trim();
+    match line.char_indices().nth(TASK_FAILURE_REASON_LIMIT) {
+        Some((cut, _)) => format!("{}…", &line[..cut]),
+        None => line.to_string(),
+    }
+}
+
+/// pipeline 里坏掉的那一格的原因。
+fn server_error_summary(command: &str, error: &redis::ServerError) -> String {
+    task_failure_reason(&AppError::from_server_error(command, error))
+}
+
 fn import_completed_message(failed: u64, first_failure_summary: Option<&str>) -> Option<String> {
     if failed == 0 {
         return None;
@@ -2686,7 +3157,15 @@ pub fn chunk_keys(keys: Vec<String>, chunk_size: usize) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// 批量任务的模式**原样使用**，只做 trim。批量删除与批量 TTL 共用。
+/// 批量任务（批量删除、批量 TTL、导出）的模式列表：逐个过 `batch_scan_pattern`，空的丢掉。
+fn batch_patterns(patterns: &[String]) -> Vec<String> {
+    patterns
+        .iter()
+        .filter_map(|pattern| batch_scan_pattern(pattern))
+        .collect()
+}
+
+/// 批量任务的模式**原样使用**，只做 trim。批量删除、批量 TTL 与导出共用。
 ///
 /// 模式来自 `matchPatternFor`（已经是 `cache:page:*` 的形状）或用户手输。
 /// v0.3 之前批量删除有自己的一份，会往尾巴上补一个 `*`：对前者会补成 `**`，
@@ -2996,7 +3475,7 @@ pub struct ScanPage {
 }
 
 impl ScanPage {
-    /// 拍平成一串 key。不关心落点的调用方（批量删除、内存分析、导出）用这个。
+    /// 拍平成一串 key。不关心落点的调用方（内存分析）用这个。
     fn flatten(self) -> (String, Vec<String>) {
         (
             self.cursor,
@@ -3144,35 +3623,6 @@ async fn query_raw_for_connection(
     let runtime = require_session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
     executor.query_raw(command).await
-}
-
-async fn query_bulk_bytes(
-    state: &AppState,
-    connection_id: &str,
-    command_name: &str,
-    key: &[u8],
-) -> AppResult<Option<Vec<u8>>> {
-    let mut command = redis::cmd(command_name);
-    command.arg(key);
-    let value = query_raw_for_connection(state, connection_id, command).await?;
-    if matches!(value, redis::Value::Nil) {
-        return Ok(None);
-    }
-    let bytes = Vec::<u8>::from_redis_value(value)
-        .map_err(|err| AppError::RedisCommandFailed(err.to_string()))?;
-    Ok(Some(bytes))
-}
-
-async fn query_integer(
-    state: &AppState,
-    connection_id: &str,
-    command_name: &str,
-    key: &[u8],
-) -> AppResult<i64> {
-    let mut command = redis::cmd(command_name);
-    command.arg(key);
-    let value = query_raw_for_connection(state, connection_id, command).await?;
-    i64::from_redis_value(value).map_err(|err| AppError::RedisCommandFailed(err.to_string()))
 }
 
 async fn memory_usage_for_key(executor: &mut RedisExecutor, key: &str) -> AppResult<u64> {
@@ -3458,28 +3908,28 @@ fn is_connection_not_found(error: &AppError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        batch_delete_chunk_size, batch_delete_completed_message, batch_scan_pattern,
-        batch_task_type, batch_ttl_completed_message, build_scan_command, cancel_task, chunk_keys,
-        command_import_completed_message, command_import_failure_summary,
-        command_import_line_action, failed_event_for_error, format_key_dump_csv_line,
-        get_task_status, import_completed_message, mark_batch_delete_completed,
+        batch_delete_chunk_size, batch_delete_completed_message, batch_patterns,
+        batch_scan_pattern, batch_task_type, batch_ttl_completed_message, build_scan_command,
+        cancel_task, chunk_keys, command_import_completed_message, command_import_failure_summary,
+        command_import_line_action, export_commit_decision, export_completed_message,
+        failed_event_for_error, format_key_dump_csv_line, get_task_status,
+        import_completed_message, key_dump_from_replies, mark_batch_delete_completed,
         mark_batch_ttl_completed, mark_memory_analysis_completed, mark_task_completed,
         mark_task_counts, mark_task_failed, mark_task_failed_event, mark_task_progress,
         memory_result_item_for_error, memory_result_item_for_success,
         monitor_progress_event_for_snapshot, monitor_setup_decision, normalize_scan_count,
         normalize_scan_pattern, normalize_subscription_options, parse_key_dump_csv_line,
-        parse_monitor_line, prepare_export_key_dump_csv_line, progress_event,
-        progress_event_for_key_record, progress_event_for_keys, pubsub_event_item,
-        pubsub_progress_event_for_snapshot, record_batch_delete_success, redis_arg_to_string,
-        register_task, require_connection_name, reversed_cursor_fraction,
-        sanitized_task_error_detail, scan_pacing_delay, set_task_paused,
-        should_cancel_export_before_write, should_honor_cancel_after_delete,
-        should_honor_cancel_after_memory_key, should_include_memory_result,
-        should_keep_waiting_while_paused, subscription_stream_end_status, task_cancel_token,
-        task_pause_flag, ttl_reply_outcome, validate_ttl_spec, BatchDeleteProgress,
-        BatchTtlProgress, CommandImportLineAction, ExportWriteDecision, KeyProgressUpdate,
-        MonitorSetupDecision, ScanProgressEstimator, TtlReplyOutcome, TtlSpec,
-        SCAN_TASK_PACING_CAP,
+        parse_monitor_line, part_path, progress_event, progress_event_for_key_record,
+        progress_event_for_keys, pubsub_event_item, pubsub_progress_event_for_snapshot,
+        record_batch_delete_success, redis_arg_to_string, register_task, require_connection_name,
+        reversed_cursor_fraction, sanitized_task_error_detail, scan_pacing_delay, set_task_paused,
+        should_honor_cancel_after_delete, should_honor_cancel_after_memory_key,
+        should_include_memory_result, should_keep_waiting_while_paused,
+        subscription_stream_end_status, task_cancel_token, task_failure_reason, task_pause_flag,
+        ttl_reply_outcome, validate_ttl_spec, BatchDeleteProgress, BatchTtlProgress,
+        CommandImportLineAction, ExportCommitDecision, KeyDump, KeyProgressUpdate,
+        MonitorSetupDecision, PartFile, ScanProgressEstimator, TransferCounts, TtlReplyOutcome,
+        TtlSpec, SCAN_TASK_PACING_CAP,
     };
     use crate::error::AppError;
     use crate::models::{
@@ -3557,25 +4007,167 @@ mod tests {
         );
     }
 
+    fn bulk(bytes: &[u8]) -> redis::Value {
+        redis::Value::BulkString(bytes.to_vec())
+    }
+
+    /// `ServerError` 的内部表示是 crate 私有的，借解析器从 RESP 字节造一格。
+    fn server_error(line: &str) -> redis::Value {
+        redis::parse_redis_value(format!("-{line}\r\n").as_bytes()).unwrap()
+    }
+
     #[test]
-    fn export_csv_maps_persistent_ttl_and_rejects_missing_or_invalid_negative_ttl() {
+    fn key_dump_maps_persistent_ttl_to_zero_and_keeps_millisecond_ttls() {
         assert_eq!(
-            prepare_export_key_dump_csv_line(b"user:1", &[0, 1, 2, 255], -1).unwrap(),
+            key_dump_from_replies(Some(&bulk(&[0, 1, 2, 255])), Some(&redis::Value::Int(-1))),
+            KeyDump::Dumped {
+                payload: vec![0, 1, 2, 255],
+                ttl: 0
+            }
+        );
+        assert_eq!(
+            key_dump_from_replies(Some(&bulk(&[7])), Some(&redis::Value::Int(1500))),
+            KeyDump::Dumped {
+                payload: vec![7],
+                ttl: 1500
+            }
+        );
+        assert_eq!(
+            format_key_dump_csv_line(b"user:1", &[0, 1, 2, 255], 0),
             "757365723a31,000102ff,0"
         );
+    }
 
-        let missing = prepare_export_key_dump_csv_line(b"user:1", &[0], -2).unwrap_err();
-        assert_eq!(missing.payload().code, "redis.task_invalid_request");
+    #[test]
+    fn key_dump_reads_a_vanished_key_as_missing_from_either_cell() {
+        // DUMP 回 nil、PTTL 回 -2，或者两格之间别的客户端删掉了它：任一格说不在就是不在
         assert_eq!(
-            missing.payload().detail.as_deref(),
-            Some("Key is not exportable because it no longer exists")
+            key_dump_from_replies(Some(&redis::Value::Nil), Some(&redis::Value::Int(-2))),
+            KeyDump::Missing
+        );
+        assert_eq!(
+            key_dump_from_replies(Some(&bulk(&[1])), Some(&redis::Value::Int(-2))),
+            KeyDump::Missing
+        );
+        assert_eq!(
+            key_dump_from_replies(Some(&redis::Value::Nil), Some(&redis::Value::Int(500))),
+            KeyDump::Missing
+        );
+    }
+
+    #[test]
+    fn key_dump_fails_one_key_with_the_server_reason_and_rejects_odd_ttls() {
+        assert_eq!(
+            key_dump_from_replies(
+                Some(&server_error(
+                    "NOPERM this user has no permissions to run the 'dump' command"
+                )),
+                Some(&redis::Value::Int(-1)),
+            ),
+            // redis-rs 把认得的错误码写成自己的拼法（`NoPerm`），正文原样
+            KeyDump::Failed(
+                "NoPerm: this user has no permissions to run the 'dump' command".into()
+            )
+        );
+        assert_eq!(
+            key_dump_from_replies(Some(&bulk(&[1])), Some(&redis::Value::Int(-42))),
+            KeyDump::Failed("Invalid key TTL for export".into())
+        );
+        // 少了一格（回包形状不对）不能当成成功
+        assert_eq!(
+            key_dump_from_replies(Some(&bulk(&[1])), None),
+            KeyDump::Failed("Missing reply".into())
+        );
+    }
+
+    #[test]
+    fn failure_reason_keeps_the_first_line_and_truncates_long_replies() {
+        let error = AppError::RedisCommandFailed(
+            "ERR DUMP payload version or checksum are wrong\nsecond line".into(),
+        );
+        assert_eq!(
+            task_failure_reason(&error),
+            "ERR DUMP payload version or checksum are wrong"
         );
 
-        let invalid = prepare_export_key_dump_csv_line(b"user:1", &[0], -42).unwrap_err();
-        assert_eq!(invalid.payload().code, "redis.task_invalid_request");
+        let long = AppError::RedisCommandFailed("错".repeat(500));
+        let reason = task_failure_reason(&long);
+        assert_eq!(reason.chars().count(), 201);
+        assert!(reason.ends_with('…'));
+    }
+
+    #[test]
+    fn part_path_appends_a_suffix_to_the_full_file_name() {
         assert_eq!(
-            invalid.payload().detail.as_deref(),
-            Some("Invalid key TTL for export")
+            part_path(std::path::Path::new("D:/backup/dump.csv")),
+            std::path::PathBuf::from("D:/backup/dump.csv.part")
+        );
+    }
+
+    #[tokio::test]
+    async fn part_file_commit_renames_and_replaces_an_existing_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("dump.csv");
+        std::fs::write(&target, "old").unwrap();
+
+        let mut file = PartFile::create(&target).await.unwrap();
+        file.write_line("a,b,0").await.unwrap();
+        file.write_line("c,d,5").await.unwrap();
+        // 改名之前目标文件原样不动
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
+        assert!(part_path(&target).exists());
+
+        file.commit().await.unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "a,b,0\nc,d,5\n");
+        assert!(!part_path(&target).exists());
+    }
+
+    #[tokio::test]
+    async fn part_file_discard_leaves_no_file_and_keeps_the_old_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = dir.path().join("fresh.csv");
+        let mut file = PartFile::create(&fresh).await.unwrap();
+        file.write_line("a,b,0").await.unwrap();
+        file.discard().await;
+        assert!(!fresh.exists());
+        assert!(!part_path(&fresh).exists());
+
+        let existing = dir.path().join("existing.csv");
+        std::fs::write(&existing, "old").unwrap();
+        let file = PartFile::create(&existing).await.unwrap();
+        file.discard().await;
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(), "old");
+        assert!(!part_path(&existing).exists());
+    }
+
+    #[test]
+    fn transfer_counts_derive_skipped_as_the_third_state() {
+        let counts = TransferCounts {
+            processed: 10,
+            succeeded: 6,
+            failed: 1,
+        };
+        assert_eq!(counts.skipped(), 3);
+        assert_eq!(TransferCounts::default().skipped(), 0);
+    }
+
+    #[test]
+    fn export_completed_message_names_failures_with_the_first_reason() {
+        let clean = TransferCounts {
+            processed: 3,
+            succeeded: 3,
+            failed: 0,
+        };
+        assert_eq!(export_completed_message(clean, None), None);
+
+        let with_failures = TransferCounts {
+            processed: 5,
+            succeeded: 3,
+            failed: 2,
+        };
+        assert_eq!(
+            export_completed_message(with_failures, Some("NOPERM: no dump")).as_deref(),
+            Some("Exported 3 keys, 2 failed: NOPERM: no dump")
         );
     }
 
@@ -3606,19 +4198,19 @@ mod tests {
     }
 
     #[test]
-    fn export_write_before_cancel_helper_skips_write_when_cancelled() {
+    fn export_commit_decision_skips_the_rename_when_cancelled() {
         let cancel = Arc::new(AtomicBool::new(true));
 
         assert_eq!(
-            should_cancel_export_before_write(&cancel),
-            ExportWriteDecision::Cancelled
+            export_commit_decision(&cancel),
+            ExportCommitDecision::Cancelled
         );
 
         cancel.store(false, Ordering::SeqCst);
 
         assert_eq!(
-            should_cancel_export_before_write(&cancel),
-            ExportWriteDecision::Write
+            export_commit_decision(&cancel),
+            ExportCommitDecision::Commit
         );
     }
 
@@ -4071,7 +4663,9 @@ mod tests {
     fn deserializes_export_keys_task_options_with_camel_case_payloads() {
         let options: ExportKeysTaskOptions = serde_json::from_value(serde_json::json!({
             "keys": [{ "type": "string", "value": "user:1" }],
-            "outputPath": "D:\\dump.csv"
+            "patterns": ["cache:*", "  "],
+            "outputPath": "D:\\dump.csv",
+            "count": 500
         }))
         .unwrap();
 
@@ -4081,6 +4675,28 @@ mod tests {
             vec![RedisCommandArg::String {
                 value: "user:1".into()
             }]
+        );
+        assert_eq!(options.count, Some(500));
+        // 与批量任务同一条模式路径：原样、空的丢掉
+        assert_eq!(
+            batch_patterns(&options.patterns),
+            vec!["cache:*".to_string()]
+        );
+
+        // count 可省略；patterns 与 keys 一样必须给出（可以是空数组）
+        let minimal: ExportKeysTaskOptions = serde_json::from_value(serde_json::json!({
+            "keys": [],
+            "patterns": ["user:*"],
+            "outputPath": "dump.csv"
+        }))
+        .unwrap();
+        assert_eq!(minimal.count, None);
+        assert!(
+            serde_json::from_value::<ExportKeysTaskOptions>(serde_json::json!({
+                "keys": [],
+                "outputPath": "dump.csv"
+            }))
+            .is_err()
         );
     }
 

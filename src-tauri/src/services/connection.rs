@@ -495,7 +495,7 @@ pub(crate) async fn annotate_keys(
             port: *port,
         },
         // 单机下 target 被忽略，借第一个 key 只是为了满足类型
-        None => PipelineTarget::Key(keys[0].as_str()),
+        None => PipelineTarget::Key(keys[0].as_bytes()),
     };
     let replies = executor.query_pipeline_raw(pipeline, target).await?;
 
@@ -661,7 +661,7 @@ pub async fn get_key_meta(state: &AppState, connection_id: &str, key: &str) -> A
     probe.cmd("TYPE").arg(key);
     probe.cmd("TTL").arg(key);
     let probe = executor
-        .query_pipeline_raw(probe, PipelineTarget::Key(key))
+        .query_pipeline_raw(probe, PipelineTarget::Key(key.as_bytes()))
         .await?;
 
     let ttl = redis_values::optional_value::<i64>(probe.get(1)).unwrap_or(-2);
@@ -705,7 +705,7 @@ pub async fn get_key_meta(state: &AppState, connection_id: &str, key: &str) -> A
         detail.cmd("GETRANGE").arg(key).arg(0).arg(15);
     }
     let detail = executor
-        .query_pipeline_raw(detail, PipelineTarget::Key(key))
+        .query_pipeline_raw(detail, PipelineTarget::Key(key.as_bytes()))
         .await?;
 
     let mut cell = if has_size { 1 } else { 0 };

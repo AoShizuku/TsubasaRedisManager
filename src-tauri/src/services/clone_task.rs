@@ -161,7 +161,7 @@ impl Run {
                     .executor
                     .lock()
                     .await
-                    .query_pipeline_raw(probe, PipelineTarget::Key(&self.target_key))
+                    .query_pipeline_raw(probe, PipelineTarget::Key(self.target_key.as_bytes()))
                     .await
             })
             .await?;

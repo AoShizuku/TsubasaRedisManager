@@ -270,7 +270,10 @@ async fn windowed_string_value(
     limit: usize,
 ) -> AppResult<RedisText> {
     let reply = executor
-        .query_pipeline_raw(string_window_probe(key, limit), PipelineTarget::Key(key))
+        .query_pipeline_raw(
+            string_window_probe(key, limit),
+            PipelineTarget::Key(key.as_bytes()),
+        )
         .await?;
     // GETRANGE 那一格是值本身，它的错误（WRONGTYPE、ACL）要如实抛出，
     // 不能借着 `ignore_errors` 吞成空值 —— 对应旧写法里 GET 直接报错。
@@ -410,7 +413,7 @@ pub async fn inspect_hll(
     let reply = executor
         .query_pipeline_raw(
             string_window_probe(key, HLL_INSPECT_FETCH_LIMIT),
-            PipelineTarget::Key(key),
+            PipelineTarget::Key(key.as_bytes()),
         )
         .await?;
     let actual_bytes =

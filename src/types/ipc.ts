@@ -604,9 +604,18 @@ export interface SubscriptionTaskOptions {
   patterns: string[]
 }
 
+/**
+ * 导出 Key（DUMP + PTTL 写成 CSV）。`keys` 与 `patterns` 是两种作用范围
+ * （勾选的显式列表 / 匹配模式），与 BatchDeleteTaskOptions 同构：模式原样使用、
+ * 空模式丢弃，两者都为空时后端拒绝启动。见 doc/backend/tasks.md「导出」。
+ */
 export interface ExportKeysTaskOptions {
+  /** 显式列表允许 binary（非 UTF-8 的 key 名）；模式扫回来的只能是 UTF-8。 */
   keys: RedisCommandArg[]
+  patterns: string[]
   outputPath: string
+  /** SCAN 的 COUNT，缺省同批量任务。 */
+  count?: number | null
 }
 
 /* ── 连接状态事件 ─────────────────────────────────────── */

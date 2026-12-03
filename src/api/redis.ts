@@ -476,6 +476,11 @@ export function startImportCommands(connectionId: string, filePath: string): Pro
   return call('redis_start_import_commands', { connectionId, filePath })
 }
 
+/**
+ * 导出 Key 到 CSV。作用范围与批量对话框同形（显式列表 / 模式）；边扫边写到
+ * `<outputPath>.part`，完成才改名，取消或失败不留文件。
+ * 进度口径见 doc/backend/tasks.md「导出」。
+ */
 export function startExportKeys(
   connectionId: string,
   options: ExportKeysTaskOptions,

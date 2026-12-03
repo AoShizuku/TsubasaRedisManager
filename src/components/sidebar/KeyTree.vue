@@ -36,7 +36,18 @@ function createInPrefix(sessionId: string, prefix: string) {
 
 const rows = useSidebarRows()
 const scroller = ref<HTMLElement | null>(null)
-const cursor = ref(-1)
+/* 键盘光标按行 id 记，不按下标：扫描与搜索结果流入时新行插进任意位置，
+   按下标记的光标会静默落到另一行上，Enter 打开的就不是高亮过的那个 key。
+   行消失（折叠、重扫）时 cursor 为 -1，方向键从最后一次所在的下标接着走。 */
+const cursorId = ref<string | null>(null)
+const cursor = computed(() => {
+  const id = cursorId.value
+  return id === null ? -1 : rows.value.findIndex((row) => row.id === id)
+})
+let lastCursor = -1
+watch(cursor, (index) => {
+  if (index >= 0) lastCursor = index
+})
 
 /* 行高来自 tokens.css 的 --h-tree（紧凑 26 / 标准 30 / 宽松 34）。
    虚拟化必须在 JS 里知道它，改 tokens 时这里要一起改。 */
@@ -363,8 +374,11 @@ function isSelected(row: Extract<SidebarRow, { kind: 'node' }>) {
 /* ── 键盘导航 ─────────────────────────────────────────── */
 
 function moveCursor(delta: number) {
-  const next = Math.min(rows.value.length - 1, Math.max(0, cursor.value + delta))
-  cursor.value = next
+  const from = cursor.value >= 0 ? cursor.value : lastCursor
+  const next = Math.min(rows.value.length - 1, Math.max(0, from + delta))
+  const row = rows.value[next]
+  if (!row) return
+  cursorId.value = row.id
   virtualizer.value.scrollToIndex(next, { align: 'auto' })
 }
 
@@ -538,7 +552,7 @@ watch(
                 },
               ]"
               :style="rowStyle(item, row.depth)"
-              @click="cursor = item.index; activate(row)"
+              @click="cursorId = row.id; activate(row)"
               @dblclick="onRowDblClick(row)"
               @contextmenu.capture="captureSegment($event, row)"
             >
@@ -700,7 +714,7 @@ watch(
           class="trow lv-key trow-exact"
           :class="{ 'is-cursor': cursor === item.index }"
           :style="rowStyle(item, row.depth)"
-          @click="cursor = item.index; openKey(row.sessionId, row.key, row.keyType)"
+          @click="cursorId = row.id; openKey(row.sessionId, row.key, row.keyType)"
           @dblclick="openKey(row.sessionId, row.key, row.keyType, false)"
         >
           <span class="tw" />

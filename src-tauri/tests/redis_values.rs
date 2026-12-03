@@ -140,6 +140,9 @@ async fn string_save_preserves_expiration_and_bytes() {
 /// 端点组装从前端搬到后端时顺带反了向——`XREVRANGE` 的区间是 end 在前、
 /// start 在后。推理上是对的，但翻页这种东西推理对不等于跑对，
 /// 而且要翻过第一页才会暴露：第一页两个方向都是 `- +`，看不出差别。
+///
+/// 也要在 Redis 5 / 6.0 上跑：续页的 `(id` 开区间是 6.2 的语法，
+/// 后端换成相邻 ID 再发（`close_exclusive_bound`），旧版本第二页起才不报错。
 #[tokio::test]
 #[serial]
 #[ignore = "requires a local Redis instance"]

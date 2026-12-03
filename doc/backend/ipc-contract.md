@@ -39,7 +39,7 @@
 |---|---|---|
 | Hash / Set | 游标 + MATCH + COUNT | 无序、可能重复；`COUNT` 是提示不是配额，一页回 0 条不代表结束 |
 | List / ZSet | 下标区间（ZSet 另有 `rev`） | 有序、精确；后端带回 `total`，边界是算出来的 |
-| Stream | ID 区间 + COUNT + `rev` | 开闭语义特殊，`XREVRANGE` 的端点反序由后端处理 |
+| Stream | ID 区间 + COUNT + `rev` | 开闭语义特殊，`XREVRANGE` 的端点反序由后端处理；`(id` 开区间是 6.2 语法，后端换成相邻 ID 再发 |
 
 顺序是 List 与 ZSet 的语义——插入顺序、分数序——SCAN 家族给不了，所以它们的主视图
 只能按下标分页，也因此没有成员搜索。

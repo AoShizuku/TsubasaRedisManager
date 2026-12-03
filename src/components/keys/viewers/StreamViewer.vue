@@ -51,7 +51,8 @@ async function loadMore() {
   loading.value = true
   try {
     // 默认按时间倒序：Stream 最有价值的是最近的条目。
-    // 续页从上一批的边界 ID 开排他，`(` 前缀就是 Redis 的开区间语法。
+    // 续页从上一批的边界 ID 开排他，`(` 前缀是 Redis 的开区间语法。
+    // 它要 6.2+，后端换成相邻的闭区间 ID 再发，见 values::close_exclusive_bound。
     const last = entries.value[entries.value.length - 1]?.id
     const start = last && !reversed.value ? `(${last}` : '-'
     const end = last && reversed.value ? `(${last}` : '+'
@@ -196,7 +197,7 @@ const drawerValue = computed<RedisText | null>(() => {
           {{ row.pending }}
         </span>
       </template>
-      <template #lastDelivered="{ row }"><span class="v">{{ row.lastDeliveredId }}</span></template>
+      <template #lastDeliveredId="{ row }"><span class="v">{{ row.lastDeliveredId }}</span></template>
     </VirtualTable>
   </template>
 </template>

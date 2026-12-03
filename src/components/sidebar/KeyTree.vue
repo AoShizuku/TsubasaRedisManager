@@ -13,6 +13,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useTabsStore } from '@/stores/tabs'
 import { useUiStore } from '@/stores/ui'
 import { useSidebarRows, type SidebarRow } from './sidebarRows'
+import { autoScanTargets, moreRowsInView, type MoreRow } from './autoScan'
 
 const connections = useConnectionsStore()
 const sessions = useSessionsStore()
@@ -422,6 +423,49 @@ watch(
   () => rows.value.length,
   () => nextTick(() => virtualizer.value.measure()),
 )
+
+/* ── 浏览续扫：「加载更多」被滚进视口时自动续扫一批 ─────────
+   只省点击，不承诺完整性（doc/frontend/key-tree.md「浏览续扫：进入视口才触发」）。
+   触发判据是「这次滚动把它带进了视口」，判定规则在 autoScanTargets。 */
+
+const moreIndices = computed(() => {
+  const indices: number[] = []
+  rows.value.forEach((row, index) => {
+    if (row.kind === 'more') indices.push(index)
+  })
+  return indices
+})
+
+/** 上一次看到时就在视口里的「加载更多」行 id */
+let moreInView = new Set<string>()
+
+function currentMoreInView(): MoreRow[] {
+  const el = scroller.value
+  if (!el || moreIndices.value.length === 0) return []
+  const top = el.scrollTop
+  const first = virtualizer.value.getVirtualItemForOffset(top)?.index ?? 0
+  const last =
+    virtualizer.value.getVirtualItemForOffset(top + el.clientHeight - 1)?.index ??
+    rows.value.length - 1
+  return moreRowsInView(rows.value, moreIndices.value, first, last)
+}
+
+function onScroll() {
+  const inView = currentMoreInView()
+  const failed = (sessionId: string) => !!sessions.sessions.get(sessionId)?.error
+  for (const sessionId of autoScanTargets(moreInView, inView, failed)) {
+    void sessions.scanMore(sessionId)
+  }
+  moreInView = new Set(inView.map((row) => row.id))
+}
+
+/* 行变了只记账、不触发：一批扫完「加载更多」若还停在视口里，它不算「新进入」；
+   被新行推出视口的，下次滚回来才算。打开 DB 时首批不满一屏也就不会自己连扫。 */
+watch(rows, () =>
+  nextTick(() => {
+    moreInView = new Set(currentMoreInView().map((row) => row.id))
+  }),
+)
 </script>
 
 <template>
@@ -435,6 +479,7 @@ watch(
     tabindex="0"
     role="tree"
     @keydown="onKeydown"
+    @scroll.passive="onScroll"
   >
     <div class="tree-inner" :style="{ height: `${totalSize}px` }">
       <template v-for="{ item, row } in visible" :key="String(item.key)">

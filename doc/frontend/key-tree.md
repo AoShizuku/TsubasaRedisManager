@@ -1,6 +1,6 @@
 # Key 树
 
-覆盖：`src/lib/keyTree.ts`、`src/styles/tree.css`、`src/stores/sessions.ts`（展开态 `expandedPaths`；搜索：`startSearch`、`cancelSearch`、`probeExactKey`、`setSearchTasksPaused`；前缀扫描与权威：`scanPrefix`、`canScanPrefix`、`isCountExact`、`authoritativePrefixes`；失效标记：`markStale`、`isStale`）、`src/components/sidebar/sidebarRows.ts`、`src/components/sidebar/KeyTree.vue`（行网格、分段命中、计数徽标、TTL 标记、失效行、搜索态行、「在此搜索」「扫描此前缀」入口）、`src/components/sidebar/Sidebar.vue`（模式切换与紧凑开关、漏斗弹层、搜索框、前缀作用域 chip、窗口隐藏暂停）、`src/stores/settings.ts`（`compactPaths`、`indentGuides`、`treeTtl`、`defaultTreeMode`）、`src/lib/format.ts`（`formatPartialCount`、`formatApproxPercent`）
+覆盖：`src/lib/keyTree.ts`、`src/styles/tree.css`、`src/stores/sessions.ts`（展开态 `expandedPaths`；搜索：`startSearch`、`cancelSearch`、`probeExactKey`、`setSearchTasksPaused`；前缀扫描与权威：`scanPrefix`、`canScanPrefix`、`isCountExact`、`authoritativePrefixes`；失效标记：`markStale`、`isStale`）、`src/components/sidebar/sidebarRows.ts`、`src/components/sidebar/autoScan.ts`、`src/components/sidebar/KeyTree.vue`（行网格、分段命中、计数徽标、TTL 标记、失效行、搜索态行、「在此搜索」「扫描此前缀」入口）、`src/components/sidebar/Sidebar.vue`（模式切换与紧凑开关、漏斗弹层、搜索框、前缀作用域 chip、窗口隐藏暂停）、`src/stores/settings.ts`（`compactPaths`、`indentGuides`、`treeTtl`、`defaultTreeMode`）、`src/lib/format.ts`（`formatPartialCount`、`formatApproxPercent`）
 
 侧栏是整个应用唯一的导航区：`连接 → DB → namespace → key` 在同一棵树里，不做二级抽屉。
 它也是性能压力最大的地方，虚拟化与数据层的约束见 [architecture](../architecture.md)「性能敏感区」。
@@ -176,6 +176,21 @@ SCAN 是对整个 keyspace 的无序采样：每个文件夹的内容随全库�
 | 浏览 | 在某个文件夹里逛，要这个局部是权威的，至少明确告诉他不权威 | 「文件夹内搜索与前缀权威」 |
 | 诚实 | 底线 | 「诚实信号」 |
 
+## 浏览续扫：进入视口才触发
+
+浏览态底部的「加载更多」被**滚动带进视口**时自动续扫一批（`KeyTree.vue` 的 `onScroll`，判定在
+`autoScan.ts`），点击仍然有效。它只省点击，不承诺完整性，见「不做」里的「无限滚动」。
+
+- **判据是「新进入」，不是「在视口里」。** 新 key 大多落进折叠着的文件夹，一批扫完「加载更多」常常原地不动；
+  按「在视口里」触发会一批接一批扫到上限，打开 DB 时首批不满一屏也会自己连扫——都是「打开 DB 就自动扫到
+  `treeNodeLimit`」的变体。所以行列表变化只记账（当时谁在视口里），只有滚动事件才触发；停在原地的要么点，
+  要么滚开再滚回来。键盘把光标移到这一行引起的滚动同样算。
+- **视口按真实可见区域算**（`getVirtualItemForOffset` 取上下沿所在行），不按虚拟列表渲染了哪些行：
+  渲染范围带 overscan，按它判会在用户看见之前触发。
+- **三种情况不自动触发**：触到 `treeNodeLimit`（`truncated`，底部行写「已达树节点上限，继续加载」，
+  要用户显式继续）；扫描在途（`loading`）；上次续扫失败（`Session.error`，免得连接断了一滚就是一串失败请求，
+  手点重试成功后恢复）。搜索态没有这一行，自然不触发。
+
 ## 搜索
 
 搜索框有输入（防抖后）就启动 `search_keys` 任务（`startSearch`）：后端扫到游标归零，key 经
@@ -337,7 +352,7 @@ SCAN 是对整个 keyspace 的无序采样：每个文件夹的内容随全库�
 - **把浏览续扫当成「无限滚动」。** 机械上像，语义上不成立：SCAN 无序采样，新 key 不追加在底部，而是插进已排序树的
   任意位置，增量到达还会改变紧凑合并的结果——「上面看过的部分不会变」这个隐含契约在这里是假的。
   浏览续扫只能省点击，不承诺完整性；完整性的答案是「搜索」与「文件夹内搜索与前缀权威」。
-  视口触发续扫见 [backlog](../backlog.md)「浏览态续扫只能手点」。
+  视口触发的续扫是同一件事的省点击版本，见「浏览续扫：进入视口才触发」。
 - **结果流入时做滚动锚定。** 想解决的是「搜索结果还在流入，正要点的那一行被挤走」。代价与收益不相称：
   - 只治一半：钉住一行，插在它下方、视口之内的新行照样把下面的内容推走；
   - 要在「行已重算、DOM 未刷新」与「DOM 刷新后、绘制前」之间改 `scrollTop`，与虚拟列表自身的测量和用户的

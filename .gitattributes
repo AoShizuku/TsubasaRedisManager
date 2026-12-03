@@ -1,4 +1,10 @@
+# 只给「会被 Linux 的 sh / bash 执行」的文件钉 LF，钉死比靠 core.autocrlf 可靠。
+# 范围逐条圈定，不动其他文件，避免整树重新归一。
+
 # 工作流的 `run:` 块是丢给 bash 跑的脚本，混进 CR 会静默变成
-# `$'\r': command not found`——日志里看不出是行尾问题。钉死比靠 core.autocrlf 可靠。
-# 范围只圈 .github/workflows/，不动其他文件，避免整树重新归一。
+# `$'\r': command not found`——日志里看不出是行尾问题。
 .github/workflows/*.yml text eol=lf
+
+# 挂进 Linux 容器跑的脚本（e2e.ps1 把 redis-cluster.sh 挂成 /init.sh）：
+# 检出成 CRLF 时容器里的 sh 报 `set: illegal option -`，集群起不来。
+scripts/dev/*.sh text eol=lf

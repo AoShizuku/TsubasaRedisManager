@@ -236,5 +236,5 @@ IPC 上 key 名是 `String`，`connection::parse_scan_response` 遇到非 UTF-8 
 - **CLI 补全与语法提示**：基于运行时 `COMMAND DOCS`，覆盖 8.x 长尾命令，同时避免把第三方命令文档复制进仓库。
 - **Pub/Sub 发布**：现在只有订阅。
 - **Key 对比 / 分割视图**：比较 JSON、Hash 和不同环境。
-- **e2e 版本矩阵**：现在跑 `redis:7-alpine`（另有 `redis:6-alpine` 供克隆兼容性用例）。
-  保留 Redis 7 基线，增加 Redis 8.x 单机 / 集群；做 JSON、Time Series 时再加 Redis Stack 7.x。
+- **e2e 版本矩阵**：缺 Redis 8.x 单机 / 集群（现有实例以 `scripts/dev/e2e.ps1` 为准）；
+  做 JSON、Time Series 时再加 Redis Stack 7.x。

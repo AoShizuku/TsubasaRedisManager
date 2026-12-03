@@ -16,7 +16,7 @@ into the binary and carries no distribution duty.
 Dependencies for every platform Cargo resolves are listed, not only the host
 one, so a macOS or Linux build is covered by the same inventory.
 
-Covered: 56 npm packages, 598 Rust crates.
+Covered: 57 npm packages, 598 Rust crates.
 
 ## npm packages
 
@@ -38,6 +38,7 @@ Covered: 56 npm packages, 598 Rust crates.
 | @tanstack/virtual-core | 3.17.6 | MIT |
 | @tanstack/vue-virtual | 3.13.34 | MIT |
 | @tauri-apps/api | 2.11.1 | Apache-2.0 OR MIT |
+| @tauri-apps/plugin-dialog | 2.7.3 | MIT OR Apache-2.0 |
 | @types/trusted-types | 2.0.7 | MIT |
 | @types/web-bluetooth | 0.0.21 | MIT |
 | @vue/compiler-core | 3.5.40 | MIT |

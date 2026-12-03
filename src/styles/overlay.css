@@ -64,6 +64,16 @@
 .bulk-cmd { display: block; margin-top: 3px; font-size: var(--fs-10); color: var(--fg-4);
             user-select: text; -webkit-user-select: text; word-break: break-all; }
 
+/* 导入 / 导出对话框（doc/frontend/import-export.md）。文件路径归等宽（visual-language「等宽字体的边界」），
+   未选择时的占位是界面文案，用界面字体。 */
+.transfer-file { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.transfer-path { flex: 1 1 auto; min-width: 0; font-family: var(--ff-mono-user); font-size: var(--fs-11); color: var(--fg-2);
+                 word-break: break-all;
+                 user-select: text; -webkit-user-select: text; }
+.transfer-path.is-unset { font-family: var(--ff-ui-user); color: var(--fg-4); }
+.transfer-opt-hint { margin: -2px 0 6px 22px; font-size: var(--fs-11); line-height: 1.5; color: var(--fg-4); }
+.transfer-replace { display: flex; align-items: center; gap: 8px; font-size: var(--fs-12); }
+
 .dlg-tabs { flex: none; display: flex; gap: 2px; padding: 0 12px; background: var(--bg-subtle); border-bottom: 1px solid var(--bd); }
 .dlg-tab { height: 34px; padding: 0 11px; display: inline-flex; align-items: center; gap: 6px;
            font-size: var(--fs-12); color: var(--fg-2); border-bottom: 2px solid transparent; margin-bottom: -1px; }

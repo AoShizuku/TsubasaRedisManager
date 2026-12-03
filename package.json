@@ -29,6 +29,7 @@
   "dependencies": {
     "@tanstack/vue-virtual": "^3.13.34",
     "@tauri-apps/api": "^2.11.1",
+    "@tauri-apps/plugin-dialog": "~2.7.2",
     "lucide-vue-next": "^0.577.0",
     "monaco-editor": "^0.56.0",
     "pinia": "^4.0.2",

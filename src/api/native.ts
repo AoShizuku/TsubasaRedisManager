@@ -1,3 +1,4 @@
+import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { call } from './invoke'
 import type {
   CodecDecodeOptions,
@@ -50,6 +51,33 @@ export function openExternal(url: string): Promise<void> {
  */
 export function openLicenses(): Promise<void> {
   return call('native_open_licenses')
+}
+
+/* ── 文件选择 ─────────────────────────────────────────── */
+/* 系统文件对话框走官方 dialog 插件（capabilities/default.json 放行了 open / save）。
+   组件只经这里，不直接 import 插件 —— src/api/ 是 Tauri 调用的唯一入口。 */
+
+export interface FileFilter {
+  name: string
+  /** 不带点，如 `csv` */
+  extensions: string[]
+}
+
+/** 系统「另存为」。`defaultPath` 可以只是文件名。用户取消时为 null。 */
+export function pickSavePath(options: {
+  title?: string
+  defaultPath?: string
+  filters?: FileFilter[]
+}): Promise<string | null> {
+  return saveDialog(options)
+}
+
+/** 系统「打开」，单选一个文件。用户取消时为 null。 */
+export function pickOpenPath(options: {
+  title?: string
+  filters?: FileFilter[]
+}): Promise<string | null> {
+  return openDialog({ ...options, multiple: false, directory: false })
 }
 
 export function getTempPath(): Promise<string> {

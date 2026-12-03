@@ -62,6 +62,25 @@ export interface BatchDeleteTarget {
   prefix: string | null
 }
 
+/**
+ * 导出对话框的目标。作用范围与批量对话框同形（`KeyScopePicker`）：树的 namespace / DB 入口给模式，
+ * key 行与表格勾选条给显式列表。见 doc/frontend/import-export.md「入口」。
+ */
+export interface ExportTarget {
+  sessionId: string
+  /** 显式列表；从 namespace / DB 进来时为空 */
+  keys: string[]
+  /** 预填的匹配模式 */
+  pattern: string
+  /** 打开时先选中哪一种作用范围 */
+  scope: KeyScope
+}
+
+/** 导入对话框的目标。导入改动的范围在读文件之前未知，所以只有会话。 */
+export interface ImportTarget {
+  sessionId: string
+}
+
 let toastId = 0
 
 export type KeyWriteTarget =
@@ -200,6 +219,28 @@ export const useUiStore = defineStore('ui', () => {
     batchDeleteDialog.value = null
   }
 
+  /* 导入 / 导出。都是任务：对话框只负责选范围与文件，一启动就关，进度归状态栏。
+     见 doc/frontend/import-export.md。 */
+  const exportDialog = ref<ExportTarget | null>(null)
+
+  function openExport(target: ExportTarget) {
+    exportDialog.value = target
+  }
+
+  function closeExport() {
+    exportDialog.value = null
+  }
+
+  const importDialog = ref<ImportTarget | null>(null)
+
+  function openImport(target: ImportTarget) {
+    importDialog.value = target
+  }
+
+  function closeImport() {
+    importDialog.value = null
+  }
+
   function openConnectionDialog(key: string | null = null) {
     connectionDialog.value = { open: true, key }
   }
@@ -229,6 +270,12 @@ export const useUiStore = defineStore('ui', () => {
     batchDeleteDialog,
     openBatchDelete,
     closeBatchDelete,
+    exportDialog,
+    openExport,
+    closeExport,
+    importDialog,
+    openImport,
+    closeImport,
     confirmState,
     confirm,
     resolveConfirm,

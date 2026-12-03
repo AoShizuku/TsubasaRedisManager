@@ -9,6 +9,8 @@ import Sidebar from '@/components/sidebar/Sidebar.vue'
 import MainArea from '@/components/main/MainArea.vue'
 import BatchDeleteDialog from '@/components/dialogs/BatchDeleteDialog.vue'
 import BatchTtlDialog from '@/components/dialogs/BatchTtlDialog.vue'
+import ExportDialog from '@/components/dialogs/ExportDialog.vue'
+import ImportDialog from '@/components/dialogs/ImportDialog.vue'
 import KeyWriteDialog from '@/components/dialogs/KeyWriteDialog.vue'
 import ConnectionDialog from '@/components/dialogs/ConnectionDialog.vue'
 import SettingsDialog from '@/components/dialogs/SettingsDialog.vue'
@@ -102,6 +104,8 @@ onBeforeUnmount(() => {
     <BatchTtlDialog />
     <KeyWriteDialog />
     <BatchDeleteDialog />
+    <ExportDialog />
+    <ImportDialog />
     <ConfirmDialog />
     <PromptDialog />
     <Toasts />

@@ -9,7 +9,7 @@ Redis 连接、协议细节与长耗时任务都在后端。
 
 | 路径 | 职责 |
 |---|---|
-| `src/api/` | Tauri 调用的唯一入口，别处不直接 import `invoke`。没有通用的「发一条命令」函数 |
+| `src/api/` | Tauri 调用的唯一入口，别处不直接 import `invoke`，也不直接 import Tauri 插件（系统文件对话框经 `native.ts` 的 `pickSavePath` / `pickOpenPath`）。没有通用的「发一条命令」函数 |
 | `src/types/ipc.ts` | Rust `models.rs` 与 `services/values.rs` 的 TS 镜像，手工同步，没有生成器 |
 | `src/lib/` | key 路径与紧凑合并、格式化、TTL、编解码器、CLI 行编辑、Monaco 装配 |
 | `src/stores/` | settings / connections / sessions / tabs / tasks / clones / ui |

@@ -124,20 +124,6 @@ Search 不属于单 Key 查看器，应独立做成「索引与查询 Workbench�
 Redis 8.4 起可以用 `DIGEST` + `SET IFDEQ` 做条件写
 （[条件写](https://redis.io/docs/latest/develop/using-commands/transactions/)），按能力开放。
 
-## Key 树
-
-### 浏览态续扫只能手点
-
-*一个两百万 key 的库，想多看一些，就得滚到整棵树最底部点「加载更多」，每点一次来一批，然后再滚到底再点。*
-
-「加载更多」只有一行，挂在整个 DB 子树的最底部（`sidebarRows.ts` 的 `more` 行），展开几个文件夹之后它就在视口外几千行。
-要做的是 `more` 行进入虚拟化视口时自动触发一次 `scanMore`，把点击换成可见性，点击保留。
-它只省点击，不承诺完整性——完整性靠搜索与「扫描此前缀」，否决过的两个更激进的方案见
-[frontend/key-tree](frontend/key-tree.md)「不做」。
-
-没有技术卡点，纯前端、改动小。要守住两条：触到 `treeNodeLimit`（`Session.truncated`）之后不再自动触发——
-那里要求用户显式继续；`scanning` 在途时不重复触发（`scanMore` 自己的守卫已经挡住）。
-
 ## TTL
 
 ### Key 失效时未保存的编辑直接丢

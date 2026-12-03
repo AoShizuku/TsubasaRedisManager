@@ -3,8 +3,10 @@ import { computed, ref, watch } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Dlg from '@/components/ui/Dlg.vue'
 import Icon from '@/components/ui/Icon.vue'
+import KeyScopePicker from './KeyScopePicker.vue'
 import { startBatchDelete } from '@/api/redis'
 import { formatCount } from '@/lib/format'
+import { scopeAffected, scopeReady, scopeTaskArgs, type KeyScope } from '@/lib/keyScope'
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
 import { useTasksStore } from '@/stores/tasks'
@@ -39,7 +41,7 @@ const open = computed({
   },
 })
 
-const scope = ref<'keys' | 'pattern'>('pattern')
+const scope = ref<KeyScope>('pattern')
 const pattern = ref('')
 const busy = ref(false)
 const estimating = ref(false)
@@ -71,9 +73,7 @@ const scopeLabel = computed(() =>
 const selectedCount = computed(() => target.value?.keys.length ?? 0)
 
 /** 显式列表的数量是确定的；模式的数量只有试算过才知道。不要编。 */
-const affected = computed<number | null>(() =>
-  scope.value === 'keys' ? selectedCount.value : estimated.value,
-)
+const affected = computed(() => scopeAffected(scope.value, selectedCount.value, estimated.value))
 
 /**
  * `*` 匹配这个 DB 里的每一个 key —— 这不是「删一批」，是清空整个 DB。
@@ -113,10 +113,8 @@ const prunePrefix = computed<string | null>(() => {
   return current.prefix
 })
 
-const scopeReady = computed(() =>
-  scope.value === 'keys' ? selectedCount.value > 0 : pattern.value.trim().length > 0,
-)
-const canSubmit = computed(() => !busy.value && scopeReady.value && !session.value?.readonly)
+const scopeIsReady = computed(() => scopeReady(scope.value, selectedCount.value, pattern.value))
+const canSubmit = computed(() => !busy.value && scopeIsReady.value && !session.value?.readonly)
 
 /** 只对模式开放 —— 显式列表的数量本来就是确定的，没什么可试算。 */
 const canEstimate = computed(() => !estimating.value && pattern.value.trim().length > 0)
@@ -124,11 +122,8 @@ const canEstimate = computed(() => !estimating.value && pattern.value.trim().len
 /* ── 执行 ─────────────────────────────────────────────── */
 
 function optionsFor(dryRun: boolean): BatchDeleteTaskOptions {
-  const keys = target.value?.keys ?? []
   return {
-    keys:
-      scope.value === 'keys' ? keys.map((key) => ({ type: 'string' as const, value: key })) : [],
-    patterns: scope.value === 'pattern' ? [pattern.value.trim()] : [],
+    ...scopeTaskArgs(scope.value, target.value?.keys ?? [], pattern.value),
     dryRun,
     count: settings.state.scanCount,
   }
@@ -222,32 +217,13 @@ async function report(taskId: string, sessionId: string, prefix: string | null) 
     :busy="busy"
   >
     <div class="form">
-      <div class="form-sec">
-        <div class="cap">作用范围</div>
-
-        <label class="pop-opt">
-          <span
-            class="radio"
-            :class="{ on: scope === 'keys' }"
-            @click="selectedCount > 0 && (scope = 'keys')"
-          />
-          <span :class="{ muted: selectedCount === 0 }">
-            已选中的 <b class="num">{{ formatCount(selectedCount) }}</b> 个 Key
-          </span>
-          <span v-if="selectedCount === 0" class="muted" style="font-size: var(--fs-11)">
-            （没有勾选任何 Key）
-          </span>
-        </label>
-
-        <label class="pop-opt">
-          <span class="radio" :class="{ on: scope === 'pattern' }" @click="scope = 'pattern'" />
-          <span>匹配模式</span>
-          <input
-            v-model="pattern"
-            class="input mono grow"
-            placeholder="例如 cache:page:*"
-            @focus="scope = 'pattern'"
-          />
+      <KeyScopePicker
+        v-model:scope="scope"
+        v-model:pattern="pattern"
+        :selected-count="selectedCount"
+        :estimated="estimated"
+      >
+        <template #pattern-action>
           <Btn
             size="sm"
             :icon="estimating ? 'loader' : 'search'"
@@ -257,18 +233,8 @@ async function report(taskId: string, sessionId: string, prefix: string | null) 
           >
             试算
           </Btn>
-        </label>
-
-        <!-- 模式的命中数在 SCAN 之前是未知的。不要编一个数字出来。 -->
-        <p v-if="scope === 'pattern'" class="field-hint" style="grid-column: auto; margin-top: 4px">
-          <template v-if="estimated !== null">
-            试算命中 <b class="num">{{ formatCount(estimated) }}</b> 个 Key
-          </template>
-          <template v-else>
-            数量未知，执行中可随时在状态栏停止
-          </template>
-        </p>
-      </div>
+        </template>
+      </KeyScopePicker>
     </div>
 
     <template #footer>

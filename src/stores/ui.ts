@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { toFault } from '@/api/invoke'
+import type { KeyScope } from '@/lib/keyScope'
 
 export type ToastKind = 'ok' | 'warn' | 'danger' | 'info'
 
@@ -34,7 +35,7 @@ export interface BatchTtlTarget {
   /** 预填的匹配模式 */
   pattern: string
   /** 打开时先选中哪一种作用范围 */
-  scope: 'keys' | 'pattern'
+  scope: KeyScope
 }
 
 /**
@@ -51,7 +52,7 @@ export interface BatchDeleteTarget {
   /** 预填的匹配模式 */
   pattern: string
   /** 打开时先选中哪一种作用范围 */
-  scope: 'keys' | 'pattern'
+  scope: KeyScope
   /**
    * 删完要从树里裁掉的**字面前缀**（含尾随分隔符）。只有树入口有，表格入口传 null。
    *

@@ -1,6 +1,6 @@
 # 批量操作
 
-覆盖：`src/components/dialogs/BatchTtlDialog.vue`、`src/components/dialogs/BatchDeleteDialog.vue`、`src/stores/ui.ts`（`BatchTtlTarget`、`BatchDeleteTarget`）、`src/lib/ttl.ts`（`TTL_CONDITIONS`、`supportsTtlConditions`）、`src/components/sidebar/KeyTree.vue`（批量入口）、`src/stores/sessions.ts`（`forgetPrefix`、`invalidateKeyspace`）、`src/styles/overlay.css`（`.bulk-*`）
+覆盖：`src/components/dialogs/BatchTtlDialog.vue`、`src/components/dialogs/BatchDeleteDialog.vue`、`src/components/dialogs/KeyScopePicker.vue`、`src/lib/keyScope.ts`、`src/stores/ui.ts`（`BatchTtlTarget`、`BatchDeleteTarget`）、`src/lib/ttl.ts`（`TTL_CONDITIONS`、`supportsTtlConditions`）、`src/components/sidebar/KeyTree.vue`（批量入口）、`src/stores/sessions.ts`（`forgetPrefix`、`invalidateKeyspace`）、`src/styles/overlay.css`（`.bulk-*`）
 
 批量设置 TTL 与批量删除共用一个骨架：作用范围怎么表达、数量未知时怎么诚实、危险怎么说出来、
 结果怎么反馈。以后的批量功能照此办理。
@@ -62,6 +62,10 @@
   ● 已选中的 128 个 Key
   ○ 匹配模式  [ cache:page:*              ]  [试算]
 ```
+
+两个对话框共用一个组件 `KeyScopePicker.vue`（判定与任务参数在 `lib/keyScope.ts`），
+这一节的规则只在那里写一遍。试算不在组件里：批量对话框把 [试算] 按钮放进它的 `pattern-action` 插槽、
+把结果传给 `estimated`，作废也由对话框自己管。
 
 **显式列表**数量确定，直接写出来。没有勾选时这一项置灰并注明。
 

@@ -38,7 +38,7 @@
 | `src/lib/codec/index.ts`、`src/lib/codec/types.ts`、`src/lib/codec/chain.ts`、`src/lib/codec/render.ts`、`src/lib/codecs.ts` | [frontend/codecs](frontend/codecs.md) |
 | `src/components/keys/viewers/CodecPicker.vue`、`src/components/keys/viewers/ValueDrawer.vue`、`src/components/keys/viewers/StringViewer.vue`（解码链与保存） | [frontend/codecs](frontend/codecs.md) |
 | `src/lib/codec/php.ts`、`src/lib/codec/msgpack.ts`、`src/lib/codec/protobuf.ts`、`src/lib/codec/pickle.ts`、`src/lib/codec/java.ts` | [frontend/codec-formats](frontend/codec-formats.md) |
-| `src/components/dialogs/BatchTtlDialog.vue`、`src/components/dialogs/BatchDeleteDialog.vue`、`src/stores/ui.ts`（批量对话框目标）、`src/lib/ttl.ts`（条件 flag）、`src/styles/overlay.css`（`.bulk-*`） | [frontend/batch](frontend/batch.md) |
+| `src/components/dialogs/BatchTtlDialog.vue`、`src/components/dialogs/BatchDeleteDialog.vue`、`src/components/dialogs/KeyScopePicker.vue`、`src/lib/keyScope.ts`、`src/stores/ui.ts`（批量对话框目标）、`src/lib/ttl.ts`（条件 flag）、`src/styles/overlay.css`（`.bulk-*`） | [frontend/batch](frontend/batch.md) |
 | `src/components/sidebar/KeyTree.vue`（批量入口）、`src/stores/sessions.ts`（`forgetPrefix`、`invalidateKeyspace`） | [frontend/batch](frontend/batch.md) |
 | `src/components/browser/KeyBrowserTab.vue`、`src/components/browser/useKeyAnalysis.ts`、`src/components/ui/VirtualTable.vue`（复选框列）、`src/stores/settings.ts`（`analysisMode`） | [frontend/key-browser](frontend/key-browser.md) |
 | `src/lib/keyTree.ts`、`src/styles/tree.css`、`src/lib/format.ts`（`formatPartialCount`、`formatApproxPercent`）、`src/stores/settings.ts`（`compactPaths`、`indentGuides`、`treeTtl`、`defaultTreeMode`） | [frontend/key-tree](frontend/key-tree.md) |

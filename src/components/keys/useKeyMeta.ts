@@ -28,11 +28,19 @@ export function useKeyMeta(sessionId: string, key: string) {
   const loading = ref(false)
   const error = ref<AppFault | null>(null)
 
+  /**
+   * 请求序号：只采纳最后一次发出的请求。触发源不止一个（窗口聚焦、倒计时归零、
+   * keyspace 版本号、写后刷新），先发的响应后到就会把读数打回旧值。
+   */
+  let seq = 0
+
   async function refresh() {
+    const mine = ++seq
     loading.value = true
     error.value = null
     try {
       const meta = await getKeyMeta(sessionId, key)
+      if (mine !== seq) return
       type.value = meta.keyType
       ttl.value = meta.ttl
       size.value = meta.size
@@ -42,9 +50,9 @@ export function useKeyMeta(sessionId: string, key: string) {
       hll.value = meta.hll
       missing.value = meta.keyType === null || meta.ttl === -2
     } catch (e) {
-      error.value = toFault(e)
+      if (mine === seq) error.value = toFault(e)
     } finally {
-      loading.value = false
+      if (mine === seq) loading.value = false
     }
   }
 

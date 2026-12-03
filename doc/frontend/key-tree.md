@@ -1,6 +1,6 @@
 # Key 树
 
-覆盖：`src/lib/keyTree.ts`、`src/styles/tree.css`、`src/stores/sessions.ts`（展开态 `expandedPaths`；搜索：`startSearch`、`cancelSearch`、`probeExactKey`、`setSearchTasksPaused`；前缀扫描与权威：`scanPrefix`、`canScanPrefix`、`isCountExact`、`authoritativePrefixes`）、`src/components/sidebar/sidebarRows.ts`、`src/components/sidebar/KeyTree.vue`（行网格、分段命中、计数徽标、TTL 标记、搜索态行、「在此搜索」「扫描此前缀」入口）、`src/components/sidebar/Sidebar.vue`（模式切换与紧凑开关、漏斗弹层、搜索框、前缀作用域 chip、窗口隐藏暂停）、`src/stores/settings.ts`（`compactPaths`、`indentGuides`、`treeTtl`、`defaultTreeMode`）、`src/lib/format.ts`（`formatPartialCount`、`formatApproxPercent`）
+覆盖：`src/lib/keyTree.ts`、`src/styles/tree.css`、`src/stores/sessions.ts`（展开态 `expandedPaths`；搜索：`startSearch`、`cancelSearch`、`probeExactKey`、`setSearchTasksPaused`；前缀扫描与权威：`scanPrefix`、`canScanPrefix`、`isCountExact`、`authoritativePrefixes`；失效标记：`markStale`、`isStale`）、`src/components/sidebar/sidebarRows.ts`、`src/components/sidebar/KeyTree.vue`（行网格、分段命中、计数徽标、TTL 标记、失效行、搜索态行、「在此搜索」「扫描此前缀」入口）、`src/components/sidebar/Sidebar.vue`（模式切换与紧凑开关、漏斗弹层、搜索框、前缀作用域 chip、窗口隐藏暂停）、`src/stores/settings.ts`（`compactPaths`、`indentGuides`、`treeTtl`、`defaultTreeMode`）、`src/lib/format.ts`（`formatPartialCount`、`formatApproxPercent`）
 
 侧栏是整个应用唯一的导航区：`连接 → DB → namespace → key` 在同一棵树里，不做二级抽屉。
 它也是性能压力最大的地方，虚拟化与数据层的约束见 [architecture](../architecture.md)「性能敏感区」。
@@ -131,6 +131,21 @@ SCAN 是增量到达的：某个命名空间此刻只有 1 个 key，下一批�
 - 带边框的小 chip（`.tttl`），**刻意不与计数同形**：同槽位同字重的话，`23:41` 会被读成「41 个」。
 - 不超过即将过期阈值（`ttlSoonThreshold`）的标成琥珀色，与标签页的 TTL chip 同一个阈值。
 - 读数是扫描那一刻的快照，不倒数。实时读数在标签页的 TTL chip 上，见 [ttl](ttl.md)。
+
+## 失效的 key 标灰
+
+树是已加载的快照，key 过期或被别处删掉，树不会自己知道。知道的是 key 标签页：它取元信息发现 key 不在了
+（[ttl](ttl.md)「Chip 的状态」），就把结论记进会话的失效集合（`markStale`），树上那一行名字变灰（`.trow.is-stale`），
+TTL 标记不再显示——快照读数留在一个已经不存在的 key 上，像是还在倒数。
+
+**标灰，不摘掉。** 摘掉会让光标下的行凭空消失、虚拟列表跟着跳；灰行留在原位，下次重扫自然消失。
+取元信息失败不下结论：连不上不等于 key 没了。
+
+失效集合是会话内存态，这些时候清掉对应条目：
+
+- 服务端又证明它存在：标签页「重新检查」发现它在了、前缀扫描扫到它、`rememberKey`（新建、重命名的目标）；
+- 它离开了 `keys`：`forgetKey`、`forgetPrefix`；
+- `keys` 整体重来：重新扫描、进搜索态；会话关闭。
 
 ## 列表模式
 

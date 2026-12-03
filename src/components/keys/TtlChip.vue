@@ -22,13 +22,17 @@ const props = defineProps<{
   readonly: boolean
 }>()
 
-const emit = defineEmits<{ changed: [ttl: number] }>()
+const emit = defineEmits<{
+  changed: [ttl: number]
+  /** 本地倒计时归零，或服务端报了 0（剩不到 500ms）：该去服务端确认它还在不在了 */
+  expired: []
+}>()
 
 const settings = useSettingsStore()
 const ui = useUiStore()
 
 const source = computed(() => props.ttl)
-const { remaining } = useTtlCountdown(source)
+const { remaining } = useTtlCountdown(source, () => emit('expired'))
 
 const state = computed(() =>
   remaining.value === null ? 'persist' : ttlState(remaining.value, settings.state.ttlSoonThreshold),

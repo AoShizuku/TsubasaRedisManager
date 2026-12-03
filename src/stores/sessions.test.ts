@@ -875,3 +875,94 @@ describe('能力的运行时降级（applyCapabilityChange）', () => {
     ).not.toThrow()
   })
 })
+
+describe('失效的 key 标灰（markStale）', () => {
+  beforeEach(async () => {
+    setActivePinia(createPinia())
+    vi.resetAllMocks()
+    vi.mocked(getConnection).mockResolvedValue(draft)
+    vi.mocked(redis.openStoredConnection).mockResolvedValue({ ...opened, connectionId: SESSION_ID })
+    vi.mocked(redis.getDatabaseList).mockResolvedValue([{ index: 0, keys: 2 }])
+    vi.mocked(redis.closeConnection).mockResolvedValue(undefined)
+    vi.mocked(redis.cancelTask).mockImplementation(async (taskId) => cancelledSnapshot(taskId))
+    vi.mocked(redis.getTaskStatus).mockImplementation(async (taskId) => runningSnapshot(taskId))
+    vi.mocked(redis.getKeyMeta).mockImplementation(async (_id, key) => missMeta(key))
+    vi.mocked(onTaskProgress).mockImplementation(async (handler) => {
+      emitTask = handler
+      return () => {}
+    })
+    await useTasksStore().start()
+  })
+
+  async function openWith(keys: string[]) {
+    const store = useSessionsStore()
+    vi.mocked(redis.scanKeys).mockResolvedValueOnce({
+      keys: keys.map(entry),
+      cursor: '7',
+      completed: false,
+    })
+    await store.openDb('conn-a', 0)
+    return { store, session: store.sessions.get(SESSION_ID)! }
+  }
+
+  it('标灰不摘行；重新检查发现它又在了就恢复', async () => {
+    const { store, session } = await openWith(['user:1', 'user:2'])
+    store.markStale(SESSION_ID, 'user:1', true)
+
+    expect(store.isStale(SESSION_ID, 'user:1')).toBe(true)
+    expect(store.isStale(SESSION_ID, 'user:2')).toBe(false)
+    // 摘掉会让光标下的行凭空消失 —— 行留着，只是标灰
+    expect(keyNames(session)).toEqual(['user:1', 'user:2'])
+
+    store.markStale(SESSION_ID, 'user:1', false)
+    expect(store.isStale(SESSION_ID, 'user:1')).toBe(false)
+  })
+
+  it('会话已经关掉时忽略 —— 标签页的刷新可能晚于 closeSession 回来', () => {
+    const store = useSessionsStore()
+    store.markStale('gone', 'user:1', true)
+    expect(store.isStale('gone', 'user:1')).toBe(false)
+  })
+
+  it('rememberKey / forgetKey / forgetPrefix 都把对应的失效标记一起清掉', async () => {
+    const { store } = await openWith(['user:1', 'user:2', 'order:1'])
+    store.markStale(SESSION_ID, 'user:1', true)
+    store.markStale(SESSION_ID, 'user:2', true)
+    store.markStale(SESSION_ID, 'order:1', true)
+
+    // 重新创建了同名 key
+    store.rememberKey(SESSION_ID, 'order:1', 'string')
+    expect(store.isStale(SESSION_ID, 'order:1')).toBe(false)
+
+    store.forgetKey(SESSION_ID, 'user:1')
+    expect(store.isStale(SESSION_ID, 'user:1')).toBe(false)
+
+    store.forgetPrefix(SESSION_ID, 'user:')
+    expect(store.isStale(SESSION_ID, 'user:2')).toBe(false)
+  })
+
+  it('重新扫描：keys 整体重来，失效集合一起清空', async () => {
+    const { store } = await openWith(['user:1'])
+    store.markStale(SESSION_ID, 'user:1', true)
+
+    vi.mocked(redis.scanKeys).mockResolvedValueOnce({ keys: [], cursor: '0', completed: true })
+    await store.rescan(SESSION_ID)
+    expect(store.isStale(SESSION_ID, 'user:1')).toBe(false)
+  })
+
+  it('前缀扫描扫到了失效行：它还在（或被重建了），恢复', async () => {
+    const { store, session } = await openWith(['user:1', 'user:2'])
+    store.markStale(SESSION_ID, 'user:1', true)
+    store.markStale(SESSION_ID, 'user:2', true)
+
+    vi.mocked(redis.startLoadAllKeys).mockResolvedValueOnce({ taskId: 'task-p' })
+    await store.scanPrefix(SESSION_ID, 'user')
+    emitTask(taskEvent('task-p', ['user:1', 'user:3']))
+    await flush()
+
+    // user:1 已在树里，去重不并入，但标记要摘；没扫到的 user:2 维持原判
+    expect(keyNames(session)).toEqual(['user:1', 'user:2', 'user:3'])
+    expect(store.isStale(SESSION_ID, 'user:1')).toBe(false)
+    expect(store.isStale(SESSION_ID, 'user:2')).toBe(true)
+  })
+})

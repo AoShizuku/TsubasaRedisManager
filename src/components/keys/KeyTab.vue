@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import Tip from '@/components/ui/Tip.vue'
@@ -41,14 +41,75 @@ const meta = useKeyMeta(props.tab.sessionId, keyName.value)
 /** 视图自己的重载版本号：改完值让子组件整体重取，而不是各自维护脏状态。 */
 const revision = ref(0)
 
-onMounted(async () => {
+/* ── 读数与服务端重同步（doc/frontend/ttl.md「倒计时在本地递减，不轮询服务端」）── */
+
+/** 这个实例看的 key。重命名会改 `tab.key` 并让 MainArea 重挂，旧实例还在途的刷新不能拿新名字去记账。 */
+const ownKey = keyName.value
+let lastSyncAt = 0
+/** 连续几次是倒计时归零触发的确认；别的刷新清零。 */
+let expiryRechecks = 0
+let expiryTimer: number | undefined
+
+/**
+ * 所有取元信息都走这里：顺带把「它还在不在」同步到树上（doc/frontend/key-tree.md「失效的 key 标灰」）。
+ * 取失败不下结论 —— 连不上不等于 key 没了。
+ */
+async function refreshMeta(cause: 'expiry' | 'other' = 'other') {
+  if (cause === 'other') expiryRechecks = 0
+  lastSyncAt = performance.now()
   await meta.refresh()
+  if (meta.error.value || props.tab.key !== ownKey) return
+  sessions.markStale(props.tab.sessionId, ownKey, meta.missing.value)
+}
+
+/**
+ * 本地倒计时归零（或服务端报 0）→ 去服务端确认一次，`-2` 就切到失效态。
+ *
+ * 延迟一点再问：`TTL` 是四舍五入的秒数，本地归零时服务端可能还剩不到 500ms，
+ * 立刻问多半拿回一个 0，白跑一趟。连续次数封顶 —— 别的客户端反复 `EXPIRE key 1`
+ * 时不该变成每秒一次的轮询，到顶后 chip 停在「已过期」，等下一次重同步。
+ */
+const EXPIRY_RECHECK_DELAY_MS = 600
+const EXPIRY_RECHECK_LIMIT = 3
+
+function onTtlExpired() {
+  if (expiryTimer !== undefined || expiryRechecks >= EXPIRY_RECHECK_LIMIT) return
+  expiryRechecks += 1
+  expiryTimer = window.setTimeout(() => {
+    expiryTimer = undefined
+    void refreshMeta('expiry')
+  }, EXPIRY_RECHECK_DELAY_MS)
+}
+
+/**
+ * 窗口重新获得焦点：别的客户端可能趁这段时间改了它（PERSIST、EXPIRE、删掉）。
+ * 只重取元信息，不递增 `revision` —— 表格的已加载页、滚动位置、编辑器内容都不动；
+ * 值本身变了要看新的，仍然点刷新。来回快速切窗口时，刚同步过就不再发。
+ * 只有活动标签页挂着（MainArea），所以这里天然只刷活动的那一个。
+ */
+const FOCUS_RESYNC_GAP_MS = 2000
+
+function onWindowFocus(event: FocusEvent) {
+  // focus 不冒泡，但别让哪天改成捕获阶段监听时，页内控件聚焦也算进来
+  if (event.target !== window) return
+  if (performance.now() - lastSyncAt < FOCUS_RESYNC_GAP_MS) return
+  void refreshMeta()
+}
+
+onMounted(async () => {
+  window.addEventListener('focus', onWindowFocus)
+  await refreshMeta()
   // 标签页上的类型色点在打开时可能还是空的，元信息回来后补上
   if (meta.type.value) props.tab.keyType = meta.type.value
 })
 
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', onWindowFocus)
+  window.clearTimeout(expiryTimer)
+})
+
 async function reload() {
-  await meta.refresh()
+  await refreshMeta()
   revision.value += 1
 }
 
@@ -73,7 +134,7 @@ watch(
  */
 async function afterWrite() {
   tabs.promote(props.tab.id)
-  await meta.refresh()
+  await refreshMeta()
 }
 
 /**
@@ -209,6 +270,7 @@ async function remove() {
           :ttl="meta.ttl.value"
           :readonly="readonly"
           @changed="meta.ttl.value = $event; tabs.promote(tab.id)"
+          @expired="onTtlExpired"
         />
         <span class="vsep" />
         <Tip text="刷新">

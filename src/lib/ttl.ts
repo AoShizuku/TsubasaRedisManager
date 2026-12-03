@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue'
+import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { toDateTimeLocalValue } from './format'
 
 /**
@@ -10,34 +10,16 @@ import { toDateTimeLocalValue } from './format'
  * 用 performance.now() 这种单调时钟而不是 Date.now()，
  * 系统时间被调整时倒计时才不会跳变。
  */
-export function useTtlCountdown(source: Ref<number | null>) {
+export function useTtlCountdown(source: Ref<number | null>, onExpire?: () => void) {
   const base = ref<number | null>(null)
   const stampedAt = ref(0)
+  const tick = ref(performance.now())
   let timer: number | undefined
 
   function stop() {
     window.clearInterval(timer)
     timer = undefined
   }
-
-  watch(
-    source,
-    (value) => {
-      base.value = value
-      stampedAt.value = performance.now()
-      stop()
-      // 只有真在倒数的 key 才需要每秒重绘；-1 / -2 是静态的
-      if (value !== null && value > 0) {
-        timer = window.setInterval(() => {
-          tick.value = performance.now()
-        }, 1000)
-      }
-    },
-    { immediate: true },
-  )
-
-  const tick = ref(performance.now())
-  onBeforeUnmount(stop)
 
   /** 当前剩余秒数。-1 永不过期、-2 key 不存在，两者原样透传。 */
   const remaining = computed<number | null>(() => {
@@ -46,6 +28,33 @@ export function useTtlCountdown(source: Ref<number | null>) {
     const elapsed = Math.floor((tick.value - stampedAt.value) / 1000)
     return Math.max(0, base.value - elapsed)
   })
+
+  watch(
+    source,
+    (value) => {
+      base.value = value
+      stampedAt.value = performance.now()
+      tick.value = stampedAt.value
+      stop()
+      // 只有真在倒数的 key 才需要每秒重绘；-1 / -2 是静态的
+      if (value !== null && value > 0) {
+        timer = window.setInterval(() => {
+          tick.value = performance.now()
+          if (remaining.value === 0) {
+            stop()
+            onExpire?.()
+          }
+        }, 1000)
+      } else if (value === 0) {
+        // 服务端的 TTL 是四舍五入的秒数：0 = key 还在，但剩不到 500ms。
+        // 它不会再倒数，只能交给调用方去确认是不是已经没了
+        onExpire?.()
+      }
+    },
+    { immediate: true },
+  )
+
+  onScopeDispose(stop)
 
   return { remaining }
 }

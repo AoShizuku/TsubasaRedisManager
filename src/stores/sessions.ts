@@ -188,6 +188,14 @@ export const useSessionsStore = defineStore('sessions', () => {
   /** 扫描进行中的前缀（计数位换 spinner 用）。与权威集分开存：
       任务取消/失败要把进行中清干净，但绝不能置权威。 */
   const scanningPrefixes = reactive(new Map<string, Set<string>>())
+  /**
+   * 已知失效的 key（doc/frontend/key-tree.md「失效的 key 标灰」）：sessionId → key 名集合。
+   * 由 key 标签页取元信息时发现 key 已不在而写入，树上那一行标灰而不是摘掉 ——
+   * 摘掉会让光标下的行凭空消失。会话内存态，不持久化。
+   * 清除时机：服务端又证明它存在（重新检查、前缀扫描扫到、rememberKey）、
+   * 它离开了 keys（forgetKey / forgetPrefix）、keys 整体重来（rescan、进搜索态）、会话关闭。
+   */
+  const staleKeys = reactive(new Map<string, Set<string>>())
   /** connectionKey/db → sessionId，用来判断某个 DB 是否已经开着 */
   const openedDbs = reactive(new Map<string, string>())
   /** connectionKey → 该实例的 DB 列表 */
@@ -384,6 +392,7 @@ export const useSessionsStore = defineStore('sessions', () => {
     prefixRuntimes.delete(sessionId)
     authoritativePrefixes.delete(sessionId)
     scanningPrefixes.delete(sessionId)
+    staleKeys.delete(sessionId)
     try {
       await redis.closeConnection(sessionId)
     } catch {
@@ -509,6 +518,7 @@ export const useSessionsStore = defineStore('sessions', () => {
     // 基础视图即将清空重来：前缀扫描的叠加层与权威集一起作废（doc/frontend/key-tree.md「前缀权威」）
     cancelPrefixScans(sessionId)
     authoritativePrefixes.get(sessionId)?.clear()
+    staleKeys.delete(sessionId)
     session.searchStatus = 'idle'
     session.searchProgress = null
     session.searchExact = null
@@ -649,6 +659,7 @@ export const useSessionsStore = defineStore('sessions', () => {
     // 同时写一个数组；权威集随基础视图一起作废
     cancelPrefixScans(sessionId)
     authoritativePrefixes.get(sessionId)?.clear()
+    staleKeys.delete(sessionId)
     const epoch = runtime.epoch
     runtime.seen = new Set()
 
@@ -921,8 +932,11 @@ export const useSessionsStore = defineStore('sessions', () => {
         runtime.seen = new Set(session.keys.map((entry) => entry.key))
       }
       const fresh: KeyEntry[] = []
+      const stale = staleKeys.get(sessionId)
       for (const entry of runtime.buffer) {
         if (session.keys.length + fresh.length >= limit) break
+        // 扫到了就是还在（或已经被重新创建）：已在树里的失效行要恢复
+        stale?.delete(entry.key)
         if (runtime.seen.has(entry.key)) continue
         runtime.seen.add(entry.key)
         fresh.push(entry)
@@ -1033,6 +1047,7 @@ export const useSessionsStore = defineStore('sessions', () => {
   function forgetKey(sessionId: string, key: string) {
     const session = sessions.get(sessionId)
     if (!session) return
+    staleKeys.get(sessionId)?.delete(key)
     const index = session.keys.findIndex((entry) => entry.key === key)
     if (index >= 0) {
       session.keys.splice(index, 1)
@@ -1057,6 +1072,8 @@ export const useSessionsStore = defineStore('sessions', () => {
     if (!prefix) return
     const session = sessions.get(sessionId)
     if (!session) return
+    const stale = staleKeys.get(sessionId)
+    if (stale) for (const key of stale) if (key.startsWith(prefix)) stale.delete(key)
     const kept = session.keys.filter((entry) => !entry.key.startsWith(prefix))
     if (kept.length === session.keys.length) return
     session.keys = kept
@@ -1066,9 +1083,33 @@ export const useSessionsStore = defineStore('sessions', () => {
   function rememberKey(sessionId: string, key: string, keyType: string | null) {
     const session = sessions.get(sessionId)
     if (!session) return
+    staleKeys.get(sessionId)?.delete(key)
     if (session.keys.some((entry) => entry.key === key)) return
     session.keys.push({ key, keyType, ttl: null })
     rebuildTree(session)
+  }
+
+  /**
+   * 标签页取元信息的结论同步到树：`missing` 为真标灰，为假（重新检查发现它又在了）恢复。
+   * 不在 keys 里的 key 也照记 —— 之后续扫把它带进来时，它本来就该是灰的；
+   * 反正 keys 整体重来时集合一起清掉。
+   */
+  function markStale(sessionId: string, key: string, stale: boolean) {
+    if (!sessions.has(sessionId)) return
+    let set = staleKeys.get(sessionId)
+    if (!stale) {
+      set?.delete(key)
+      return
+    }
+    if (!set) {
+      set = new Set<string>()
+      staleKeys.set(sessionId, set)
+    }
+    set.add(key)
+  }
+
+  function isStale(sessionId: string, key: string): boolean {
+    return staleKeys.get(sessionId)?.has(key) ?? false
   }
 
   /**
@@ -1139,6 +1180,8 @@ export const useSessionsStore = defineStore('sessions', () => {
     forgetKey,
     forgetPrefix,
     rememberKey,
+    markStale,
+    isStale,
     applyCapabilityChange,
     toggleConnection,
     toggleDb,

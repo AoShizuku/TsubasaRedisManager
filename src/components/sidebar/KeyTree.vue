@@ -75,8 +75,14 @@ function typeFor(row: Extract<SidebarRow, { kind: 'node' }>) {
 
 /* TTL 只在设置项打开时才随 SCAN 一起取回来，没开时一律为 null。
    永不过期（-1）不显示 —— 那是绝大多数 key 的状态，显示出来只是噪声。 */
+/** 标签页已经确认不在了的 key（doc/frontend/key-tree.md「失效的 key 标灰」）。 */
+function isStaleRow(row: Extract<SidebarRow, { kind: 'node' }>): boolean {
+  return row.row.kind === 'key' && sessions.isStale(row.sessionId, row.row.path)
+}
+
 function ttlOf(row: Extract<SidebarRow, { kind: 'node' }>): number | null {
-  if (!settings.state.treeTtl || row.row.kind !== 'key') return null
+  // 失效行上的扫描快照已经没有意义，留着反而像是还在倒数
+  if (!settings.state.treeTtl || row.row.kind !== 'key' || isStaleRow(row)) return null
   const ttl = row.row.ttl
   return ttl === null || ttl < 0 ? null : ttl
 }
@@ -525,7 +531,11 @@ watch(
               class="trow"
               :class="[
                 row.row.kind === 'key' ? 'lv-key' : 'lv-ns',
-                { 'is-sel': isSelected(row), 'is-cursor': cursor === item.index },
+                {
+                  'is-sel': isSelected(row),
+                  'is-cursor': cursor === item.index,
+                  'is-stale': isStaleRow(row),
+                },
               ]"
               :style="rowStyle(item, row.depth)"
               @click="cursor = item.index; activate(row)"

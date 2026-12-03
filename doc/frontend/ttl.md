@@ -1,6 +1,6 @@
 # TTL
 
-覆盖：`src/components/keys/TtlChip.vue`、`src/components/keys/TtlModePicker.vue`、`src/lib/ttl.ts`（`useTtlCountdown`、`useTtlDraft`、`ttlCommandFor`、`TTL_UNITS`、`TTL_PRESETS`）、`src/lib/format.ts`（`formatTtl`、`ttlState`）、`src/components/keys/KeyTab.vue`（chip 的位置与重同步、失效态）、`src/components/keys/useKeyMeta.ts`（`missing`）
+覆盖：`src/components/keys/TtlChip.vue`、`src/components/keys/TtlModePicker.vue`、`src/lib/ttl.ts`（`useTtlCountdown`、`useTtlDraft`、`ttlCommandFor`、`TTL_UNITS`、`TTL_PRESETS`）、`src/lib/format.ts`（`formatTtl`、`ttlState`）、`src/components/keys/KeyTab.vue`（chip 的位置与重同步、归零确认、失效态）、`src/components/keys/useKeyMeta.ts`（`missing`、只采纳最后一次请求）
 
 单 key 的 TTL 是一个 chip 加一个 popover。批量设置 TTL 是另一类操作（modal、条件 flag），
 见 [batch](batch.md)「批量不是 for 循环」；两者共用 `TtlModePicker.vue` 与 `useTtlDraft`。
@@ -38,11 +38,11 @@ user:profile:1002  [HASH]
 | 不过期 | `不过期`，中性灰，界面字体 | `TTL` 返回 `-1`。它是状态词，不是数据 |
 | 倒计时 | `23:41:07`，超过一天前置天数；等宽 + `tabular-nums` | 不用等宽数字的话每秒都在抖 |
 | 即将过期 | 琥珀色 `--warn` | 剩余秒数不超过「即将过期阈值」（`ttlSoonThreshold`，设置 → 通用）。此时它应该是整个头部最扎眼的元素——它确实马上要消失了 |
-| 已过期 | `已过期`，红色 | 本地倒计时归零 |
+| 已过期 | `已过期`，红色 | 本地倒计时归零，正在向服务端确认；确认 key 已不在就换成下面的失效态 |
 
 元信息取回时 `TTL` 返回 `-2` 或 `TYPE` 为 none（`useKeyMeta` 的 `missing`），整个标签页换成「该 Key 已不存在」，
-给「重新检查」与「关闭标签页」——不要继续显示一张陈旧的表。本地倒计时归零只改 chip，标签页要等下一次重同步
-才切到这个状态，见 [backlog](../backlog.md)「TTL 读数只在本地倒数」。
+给「重新检查」与「关闭标签页」——不要继续显示一张陈旧的表。同时树上那一行标灰，见
+[key-tree](key-tree.md)「失效的 key 标灰」。查看器里未保存的编辑会随之丢失，见 [backlog](../backlog.md)「Key 失效时未保存的编辑直接丢」。
 
 ## 点开是 popover，不是 modal
 
@@ -105,9 +105,22 @@ TTL 最常见的翻车是单位和基准搞混——秒还是毫秒、从现在�
 - 点刷新按钮；
 - 对这个 key 的写操作成功之后（改值、重命名）；
 - 批量任务结束、会话的 keyspace 版本号递增之后（批量可能正好覆盖了这个 key）；
-- 切回这个标签页：主区只渲染活动标签页，切回来就是重新挂载、重新取元信息。
+- 切回这个标签页：主区只渲染活动标签页，切回来就是重新挂载、重新取元信息；
+- 窗口重新获得焦点：别的客户端可能趁这段时间改了它。只有活动标签页挂着，所以只刷这一个，
+  一次聚焦一条请求，不是轮询；距上次同步不到 2 秒就不发（来回切窗口）。
+  只重取元信息，不重挂查看器 —— 已加载的页、滚动位置、编辑器内容不动，值本身变了仍要点刷新；
+- 本地倒计时归零：去服务端确认 key 还在不在，`-2` 就切到失效态。
 
-窗口重新获得焦点**不**重同步。
+触发源不止一个，先发的响应可能后到，`useKeyMeta` 只采纳最后一次请求的结果，否则 chip 会被打回旧值。
+
+### 归零后的确认
+
+`TTL` 返回的是四舍五入的秒数：本地归零时服务端可能还剩不到 500ms，拿到的是 `0` 而 key 还在。所以：
+
+- 归零后延迟约 600ms 再问，一般一次就拿到 `-2`；
+- 服务端报 `0` 也当归零处理（`useTtlCountdown` 的 `onExpire`），它不会再倒数，只能再问一次；
+- 连续确认封顶三次，别的刷新清零。别的客户端反复 `EXPIRE key 1` 时不该变成每秒一次的轮询，
+  到顶后 chip 停在「已过期」，等下一次重同步。
 
 ## 不做
 

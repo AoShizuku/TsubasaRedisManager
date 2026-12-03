@@ -40,6 +40,23 @@
 单条被拒（ACL、`rename-command`）记一次 `failed`，不中止任务：pipeline 开着 `ignore_errors`，
 那一格读成 `None`；读不出的格子宁可算失败，也不把没设上的算成设上了（`ttl_reply_outcome`）。
 
+### 导出与导入：已跳过是第三态
+
+导出（`TransferCounts`）沿用批量 TTL 的建模，第三态叫「已跳过」：
+
+| 字段 | 导出 |
+|---|---|
+| `processed` | 尝试过的 key 数 |
+| `succeeded` | 写进了文件 |
+| `failed` | 那一格报错或读不出来（ACL、`rename-command`） |
+| `processed - succeeded - failed` | **已跳过**：`DUMP` 回 nil 或 `PTTL` 回 -2，key 已经不在了 |
+
+按模式导出时 key 在 SCAN 与 `DUMP` 之间过期是常态，记失败会让用户去查一个不存在的问题；
+用户要的是「导出现在还在的 key」，这件事已经做到了。与批量删除不报差值不同，这里**必须说出来**：
+导出的数字是文件里的行数，100 个只写了 87 行，不说就是「漏了 13 个」。
+完成摘要（`transfer_completed_message`）写出已跳过与失败的个数，有失败时附第一条原因；全部成功时为空。
+前端照批量 TTL 的做法自己算 `processed - succeeded - failed`，状态栏只显示 `processed`，不受影响。
+
 ### 批量删除：只报 succeeded
 
 - `succeeded` 是 `DEL` 真正删掉的个数。
@@ -148,7 +165,7 @@ e2e：`tests/redis_phase5b.rs` 的 `a_pattern_without_a_wildcard_deletes_exactly
 大小在发出去之前不知道，而一批回包要整块进内存、还要在响应超时之内传完。
 
 pipeline 开着 `ignore_errors`：某个 key 的 `DUMP` 被 ACL 拒掉只记这一个 key 失败（`key_dump_from_replies`），
-原因进完成摘要；整批出错说明连接坏了，任务判失败。
+原因进完成摘要；key 已经不在了记「已跳过」，见「导出与导入：已跳过是第三态」；整批出错说明连接坏了，任务判失败。
 
 ### 边扫边写，完成才落地
 

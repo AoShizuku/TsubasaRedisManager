@@ -492,6 +492,11 @@ export interface TaskStatusSnapshot {
   connectionName: string
   taskType: string
   status: TaskStatus
+  /**
+   * 三个计数，每个任务把自己的语义映射上来（doc/backend/tasks.md「进度口径」）。
+   * batch_ttl、export_keys 有第三态，不单独成字段，
+   * 由 processed - succeeded - failed 算出：批量 TTL 是「未变更」，导出是「已跳过」。
+   */
   processed: number
   succeeded: number
   failed: number

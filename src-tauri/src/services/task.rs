@@ -2090,6 +2090,11 @@ impl TransferTally {
         self.counts.succeeded += 1;
     }
 
+    /// 第三态：既不是成功也不是失败，只加 `processed`。
+    fn skip(&mut self) {
+        self.counts.processed += 1;
+    }
+
     fn fail(&mut self, summary: impl FnOnce() -> String) {
         self.counts.processed += 1;
         self.counts.failed += 1;
@@ -2465,7 +2470,9 @@ async fn export_chunk<K: AsRef<[u8]>>(
                     .map_err(|error| AppError::NativeFailed(error.to_string()))?;
                 tally.succeed();
             }
-            KeyDump::Missing => tally.fail(|| "Key no longer exists".into()),
+            // 按模式导出时 key 在 SCAN 与 DUMP 之间过期是常态，记失败会吓人：
+            // 用户想要的是「导出现在还在的 key」，这件事已经做到了。
+            KeyDump::Missing => tally.skip(),
             KeyDump::Failed(reason) => tally.fail(|| reason),
         }
     }
@@ -2474,14 +2481,32 @@ async fn export_chunk<K: AsRef<[u8]>>(
 
 /// 导出完成的摘要。全部成功时不带。
 fn export_completed_message(counts: TransferCounts, first_failure: Option<&str>) -> Option<String> {
-    if counts.failed == 0 {
+    transfer_completed_message("Exported", "no longer exist", counts, first_failure)
+}
+
+/// 导出 / 导入完成的摘要。**「已跳过」必须说出来**：导出 100 个看到「成功 87」，
+/// 会让人以为漏了 13 个 —— 与批量 TTL 的「未变更」同一个理由
+/// （`batch_ttl_completed_message`，`doc/backend/tasks.md`「导出与导入：已跳过是第三态」）。
+/// 全部成功时不带。
+fn transfer_completed_message(
+    verb: &str,
+    skipped_because: &str,
+    counts: TransferCounts,
+    first_failure: Option<&str>,
+) -> Option<String> {
+    let skipped = counts.skipped();
+    if skipped == 0 && counts.failed == 0 {
         return None;
     }
-    let mut message = format!(
-        "Exported {} keys, {} failed",
-        counts.succeeded, counts.failed
-    );
-    if let Some(reason) = first_failure.filter(|reason| !reason.is_empty()) {
+    let mut parts = Vec::new();
+    if skipped > 0 {
+        parts.push(format!("{skipped} skipped ({skipped_because})"));
+    }
+    if counts.failed > 0 {
+        parts.push(format!("{} failed", counts.failed));
+    }
+    let mut message = format!("{verb} {} keys, {}", counts.succeeded, parts.join(", "));
+    if let Some(reason) = first_failure.filter(|reason| counts.failed > 0 && !reason.is_empty()) {
         message.push_str(": ");
         message.push_str(reason);
     }
@@ -3928,8 +3953,8 @@ mod tests {
         subscription_stream_end_status, task_cancel_token, task_failure_reason, task_pause_flag,
         ttl_reply_outcome, validate_ttl_spec, BatchDeleteProgress, BatchTtlProgress,
         CommandImportLineAction, ExportCommitDecision, KeyDump, KeyProgressUpdate,
-        MonitorSetupDecision, PartFile, ScanProgressEstimator, TransferCounts, TtlReplyOutcome,
-        TtlSpec, SCAN_TASK_PACING_CAP,
+        MonitorSetupDecision, PartFile, ScanProgressEstimator, TransferCounts, TransferTally,
+        TtlReplyOutcome, TtlSpec, SCAN_TASK_PACING_CAP,
     };
     use crate::error::AppError;
     use crate::models::{
@@ -4152,7 +4177,28 @@ mod tests {
     }
 
     #[test]
-    fn export_completed_message_names_failures_with_the_first_reason() {
+    fn transfer_tally_counts_skips_as_neither_success_nor_failure_and_keeps_the_first_reason() {
+        let mut tally = TransferTally::default();
+        tally.succeed();
+        tally.skip();
+        tally.fail(|| "first".into());
+        tally.fail(|| "second".into());
+        tally.skip();
+
+        assert_eq!(
+            tally.counts,
+            TransferCounts {
+                processed: 5,
+                succeeded: 1,
+                failed: 2
+            }
+        );
+        assert_eq!(tally.counts.skipped(), 2);
+        assert_eq!(tally.first_failure.as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn export_completed_message_spells_out_skipped_and_failed_keys() {
         let clean = TransferCounts {
             processed: 3,
             succeeded: 3,
@@ -4160,14 +4206,24 @@ mod tests {
         };
         assert_eq!(export_completed_message(clean, None), None);
 
-        let with_failures = TransferCounts {
-            processed: 5,
+        let vanished = TransferCounts {
+            processed: 10,
+            succeeded: 8,
+            failed: 0,
+        };
+        assert_eq!(
+            export_completed_message(vanished, None).as_deref(),
+            Some("Exported 8 keys, 2 skipped (no longer exist)")
+        );
+
+        let mixed = TransferCounts {
+            processed: 6,
             succeeded: 3,
             failed: 2,
         };
         assert_eq!(
-            export_completed_message(with_failures, Some("NOPERM: no dump")).as_deref(),
-            Some("Exported 3 keys, 2 failed: NOPERM: no dump")
+            export_completed_message(mixed, Some("NoPerm: no dump")).as_deref(),
+            Some("Exported 3 keys, 1 skipped (no longer exist), 2 failed: NoPerm: no dump")
         );
     }
 

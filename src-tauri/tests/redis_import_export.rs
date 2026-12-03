@@ -219,7 +219,11 @@ async fn pattern_and_explicit_export_dumps_bytes_and_ttls_verbatim() {
                 &state,
                 &opened.connection_id,
                 scope(
-                    vec![binary_key.clone()],
+                    // 勾选之后被删掉的 key：记「已跳过」，不记失败
+                    vec![
+                        binary_key.clone(),
+                        format!("transfer-gone:{token}").into_bytes(),
+                    ],
                     vec![format!("transfer:{token}:*")],
                 ),
                 &output,
@@ -283,11 +287,12 @@ async fn pattern_and_explicit_export_dumps_bytes_and_ttls_verbatim() {
     assert_eq!(
         counts,
         TransferCounts {
-            processed: 5,
+            processed: 6,
             succeeded: 5,
             failed: 0
         }
     );
+    assert_eq!(counts.skipped(), 1, "a vanished key is skipped, not failed");
     assert!(!part_left, "the .part file must be renamed away");
     let mut exported = lines
         .iter()

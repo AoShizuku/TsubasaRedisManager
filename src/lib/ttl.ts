@@ -62,7 +62,8 @@ export function useTtlCountdown(source: Ref<number | null>, onExpire?: () => voi
 export type TtlMode = 'persist' | 'relative' | 'absolute'
 
 /**
- * 条件 flag（能力 expireConditions）。单 key 编辑用不上，批量必须有 ——
+ * 条件 flag（key 级看能力 expireConditions；Hash 字段的 HEXPIRE 从一开始就带这组 flag，
+ * 随 hashFieldTtl 一起可用）。单 key / 单字段编辑用不上，批量必须有 ——
  * 见 doc/frontend/batch.md「条件 flag」。
  *
  * `xx` 声明了但界面上没放：它的语义（只改已经有 TTL 的）在批量场景里
@@ -106,18 +107,49 @@ export function ttlCommandFor(
   absoluteMs: number,
   condition?: TtlCondition | null,
 ): { value: number | null; preview: string } {
+  return buildTtlCommand('', mode, key, seconds, absoluteMs, condition, '')
+}
+
+/**
+ * Hash 字段版本：`HEXPIRE key <s> [NX|GT|LT] FIELDS n f…` / `HEXPIREAT …` / `HPERSIST key FIELDS n f…`。
+ * 条件 flag 在 `FIELDS` 之前。字段多于 3 个时只列前 3 个再接 `…` —— 这是预览，不是要执行的参数；
+ * 真正执行的是 `redis_set_hash_field_ttl`，字段按原始字节送。见 doc/frontend/ttl.md「Hash 字段 TTL」。
+ */
+export function hashFieldTtlCommandFor(
+  mode: TtlMode,
+  key: string,
+  fields: readonly string[],
+  seconds: number,
+  absoluteMs: number,
+  condition?: TtlCondition | null,
+): { value: number | null; preview: string } {
+  const shown = fields.slice(0, 3).join(' ')
+  const tail = ` FIELDS ${fields.length}${shown ? ` ${shown}` : ''}${fields.length > 3 ? ' …' : ''}`
+  return buildTtlCommand('H', mode, key, seconds, absoluteMs, condition, tail)
+}
+
+/** key 级与字段级只差命令前缀和尾巴；数值换算与 flag 位置只写这一份。 */
+function buildTtlCommand(
+  prefix: '' | 'H',
+  mode: TtlMode,
+  key: string,
+  seconds: number,
+  absoluteMs: number,
+  condition: TtlCondition | null | undefined,
+  tail: string,
+): { value: number | null; preview: string } {
   // PERSIST 没有条件 flag，所以后缀只拼给另外两个模式
   const flag = condition
     ? ` ${TTL_CONDITIONS.find((item) => item.value === condition)?.flag ?? condition.toUpperCase()}`
     : ''
   switch (mode) {
     case 'persist':
-      return { value: null, preview: `PERSIST ${key}` }
+      return { value: null, preview: `${prefix}PERSIST ${key}${tail}` }
     case 'relative':
-      return { value: seconds, preview: `EXPIRE ${key} ${seconds}${flag}` }
+      return { value: seconds, preview: `${prefix}EXPIRE ${key} ${seconds}${flag}${tail}` }
     case 'absolute': {
       const unix = Math.floor(absoluteMs / 1000)
-      return { value: unix, preview: `EXPIREAT ${key} ${unix}${flag}` }
+      return { value: unix, preview: `${prefix}EXPIREAT ${key} ${unix}${flag}${tail}` }
     }
   }
 }
@@ -153,38 +185,73 @@ export function newTtlDraft(current: number | null): TtlDraft {
 }
 
 /**
+ * 草稿哪里不对，没问题时为 null。纯函数，`nowMs` 由调用方给 —— 提交时要拿当下时刻再判一次。
+ *
+ * - 相对：校验**原始输入**。`v-model.number` 清空数值框给的是 `''` 不是 NaN，`'' * 60 = 0`，
+ *   再经 `seconds` 的 `Math.max(1, …)` 就成了 1 秒 —— 不在这里拦，清空的框会被当成「1 秒后过期」发出去。
+ * - 绝对：过去的时刻 = 立即删除，不能悄悄通过。
+ * - `maxUnix`：结果时刻的上限（unix 秒）。只有 Hash 字段有这条（后端 `MAX_FIELD_EXPIRY_UNIX`），key 级不传。
+ */
+export function ttlDraftProblem(draft: TtlDraft, nowMs: number, maxUnix?: number | null): string | null {
+  let atUnix: number
+  switch (draft.mode) {
+    case 'persist':
+      return null
+    case 'relative': {
+      const amount: unknown = draft.amount
+      if (typeof amount !== 'number' || !Number.isFinite(amount) || amount * draft.unit < 1) {
+        return '过期时间至少 1 秒'
+      }
+      atUnix = Math.floor(nowMs / 1000) + Math.floor(amount * draft.unit)
+      break
+    }
+    case 'absolute': {
+      const ms = new Date(draft.absolute).getTime()
+      if (!Number.isFinite(ms) || ms <= nowMs) return '绝对时刻必须晚于当前时间'
+      atUnix = Math.floor(ms / 1000)
+      break
+    }
+  }
+  if (maxUnix != null && atUnix > maxUnix) return '过期时间不能晚于 9999 年'
+  return null
+}
+
+/**
  * 从草稿算出要发给后端的东西，以及界面要显示的换算结果。
  *
  * `TtlChip`（单 key popover）与 `BatchTtlDialog`（批量 modal）共用这一份。
  * 两边各算一遍的话，「秒还是毫秒、从现在算还是从纪元算」这类错误迟早
  * 只在其中一边被修掉。
  */
-export function useTtlDraft(draft: Ref<TtlDraft>) {
+export function useTtlDraft(draft: Ref<TtlDraft>, options: { maxUnix?: number } = {}) {
   const seconds = computed(() => Math.max(1, Math.floor(draft.value.amount * draft.value.unit)))
   const absoluteMs = computed(() => new Date(draft.value.absolute).getTime())
+
+  /**
+   * 草稿的问题（文案），没问题为 null。`Date.now()` 不是响应式的：这里的判断只随输入变化重算，
+   * 停在那里不动时绝对时刻可能悄悄滑到过去 —— 提交前用 `problemNow()` 再判一次。
+   */
+  const problem = computed(() => ttlDraftProblem(draft.value, Date.now(), options.maxUnix))
+  const invalid = computed(() => problem.value !== null)
+  const problemNow = () => ttlDraftProblem(draft.value, Date.now(), options.maxUnix)
 
   /**
    * 无论用哪种输入方式，都要能给出换算后的绝对时刻。
    * TTL 最常见的翻车是单位和基准搞混 —— 给一个人类可读的结果时刻，
    * 这类错误直接归零。见 doc/frontend/ttl.md「底部永远显示换算出的绝对时刻」。
+   * 相对值输入无效时没有结果时刻（否则清空的框会显示成「1 秒后」）。
    */
   const resultAt = computed<Date | null>(() => {
     if (draft.value.mode === 'persist') return null
+    if (draft.value.mode === 'relative' && problem.value !== null) return null
     const ms = draft.value.mode === 'relative' ? Date.now() + seconds.value * 1000 : absoluteMs.value
     return Number.isFinite(ms) ? new Date(ms) : null
   })
-
-  /** 过去的绝对时刻 = 立即删除。不能让它悄悄通过。 */
-  const invalid = computed(
-    () =>
-      draft.value.mode === 'absolute' &&
-      (!Number.isFinite(absoluteMs.value) || absoluteMs.value <= Date.now()),
-  )
 
   /** 发给后端的 value：相对是秒数、绝对是 unix 时间戳、不过期是 null。 */
   const value = computed(
     () => ttlCommandFor(draft.value.mode, '', seconds.value, absoluteMs.value).value,
   )
 
-  return { seconds, absoluteMs, resultAt, invalid, value }
+  return { seconds, absoluteMs, resultAt, problem, invalid, problemNow, value }
 }

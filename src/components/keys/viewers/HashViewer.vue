@@ -2,11 +2,23 @@
 import { computed, onMounted, ref } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import VirtualTable, { type Column } from '@/components/ui/VirtualTable.vue'
+import HashFieldAddDialog from '@/components/dialogs/HashFieldAddDialog.vue'
+import HashFieldTtlDialog from '@/components/dialogs/HashFieldTtlDialog.vue'
 import CollectionToolbar from './CollectionToolbar.vue'
+import HashFieldTtlCell from './HashFieldTtlCell.vue'
 import ValueDrawer from './ValueDrawer.vue'
 import ValuePreview from './ValuePreview.vue'
 import { useScanCollection } from './useScanCollection'
 import { deleteHashFields, getHashEntries, renameHashField, setHashField } from '@/api/redis'
+import { formatCount } from '@/lib/format'
+import {
+  countdownDeadline,
+  fieldTtlRemaining,
+  fieldTtlView,
+  summarizeFieldTtlOutcomes,
+  useCountdownClock,
+} from '@/lib/hashFieldTtl'
+import type { TtlMode } from '@/lib/ttl'
 import {
   base64FromText,
   base64Of,
@@ -14,38 +26,128 @@ import {
   textEditBlockedReason,
   textOf,
 } from '@/lib/redisText'
+import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
-import type { HashEntry, ValueRef } from '@/types/ipc'
+import type { HashEntry, HashFieldTtlOutcome, ValueRef } from '@/types/ipc'
 
 const props = defineProps<{ sessionId: string; keyName: string; readonly: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
 
+const sessions = useSessionsStore()
 const settings = useSettingsStore()
 const ui = useUiStore()
-const collection = useScanCollection<HashEntry>(async (cursor, pattern, count) => {
+
+/** 一行数据连同它所在那一页到达的时刻（`performance.now()`），字段 TTL 的本地倒计时从这里起算。 */
+interface Loaded {
+  entry: HashEntry
+  at: number
+}
+
+const collection = useScanCollection<Loaded>(async (cursor, pattern, count) => {
   const page = await getHashEntries(props.sessionId, props.keyName, cursor, pattern || null, count)
-  return { items: page.entries, cursor: page.cursor, completed: page.completed }
+  const at = performance.now()
+  return {
+    items: page.entries.map((entry) => ({ entry, at })),
+    cursor: page.cursor,
+    completed: page.completed,
+  }
 })
 
 interface Row {
+  /**
+   * 行标识 = 字段名的原始字节（base64）。勾选、当前行、表格 rowKey 都认它，不认展示文本：
+   * 非 UTF-8 的 `0xff` 显示成 `ff`，和 UTF-8 的字段 `ff` 撞名，勾一行会两行都勾上，批量写改到没选的字段。
+   */
+  id: string
+  /** 展示用（`textOf`），只用于显示与编辑框 */
   field: string
   entry: HashEntry
+  at: number
 }
 
 /* RESP2 的扁平数组与 RESP3 的 map 差异已经在后端吃掉了，这里拿到的就是字段对 */
 const rows = computed<Row[]>(() =>
-  collection.items.value.map((entry) => ({ field: textOf(entry.field), entry })),
+  collection.items.value.map(({ entry, at }) => ({
+    id: base64Of(entry.field),
+    field: textOf(entry.field),
+    entry,
+    at,
+  })),
 )
 
-const columns: Column[] = [
+/* ── 字段 TTL（能力 hashFieldTtl）────────────────────────
+   全部只在能力可用时出现；不可用时这张表与没有这个功能时完全一样，不置灰占位。
+   见 doc/frontend/ttl.md「Hash 字段 TTL」。 */
+
+const fieldTtlUsable = computed(
+  () => sessions.sessions.get(props.sessionId)?.capabilities.hashFieldTtl?.usable === true,
+)
+/** 批量勾选：只读会话下没有可做的批量操作，复选框整列不出现 */
+const fieldTtlBatch = computed(() => fieldTtlUsable.value && !props.readonly)
+
+const columns = computed<Column[]>(() => [
   { key: 'field', label: '字段', width: 260 },
   { key: 'value', label: '值', grow: true },
+  ...(fieldTtlUsable.value ? [{ key: 'ttl', label: '过期', width: 96, align: 'right' as const }] : []),
   { key: 'actions', label: '', width: 68, align: 'right' },
-]
+])
+
+/* 整个查看器一个 1 秒 tick，只在还有字段在倒数时运行；每行渲染时按到达时刻现算 */
+const deadline = computed(() =>
+  fieldTtlUsable.value
+    ? countdownDeadline(collection.items.value.map(({ entry, at }) => ({ ttl: entry.ttl, at })))
+    : null,
+)
+const now = useCountdownClock(deadline)
+
+function remainingOf(row: Row): number | null {
+  return fieldTtlRemaining(row.entry.ttl, row.at, now.value)
+}
+
+/** 勾中的行（`Row.id`）。重新加载时清空 —— 表换了一批，旧的勾选没有对应的行了。 */
+const checked = ref(new Set<string>())
+const ttlDialogOpen = ref(false)
+/** 按原始字节去重：HSCAN 跨页可能把同一个字段返回两次 */
+const checkedFields = computed(() => {
+  const picked = new Map<string, { label: string; base64: string }>()
+  for (const row of rows.value) {
+    if (checked.value.has(row.id) && !picked.has(row.id)) picked.set(row.id, { label: row.field, base64: row.id })
+  }
+  return [...picked.values()]
+})
+
+/** 所有重新取第一页的地方都走这里，勾选随之清空；「加载更多」不清，那是同一批的延续。 */
+function reload(pattern?: string) {
+  checked.value = new Set()
+  return collection.reset(pattern)
+}
+
+/** 写成功之后：重取并通知 KeyTab（转正、刷新元信息、重挂视图）。 */
+async function afterWrite() {
+  await reload()
+  emit('changed')
+}
+
+function onFieldTtlApplied(outcomes: HashFieldTtlOutcome[], mode: TtlMode) {
+  ttlDialogOpen.value = false
+  const notice = summarizeFieldTtlOutcomes(outcomes, mode)
+  ui.notify(notice.kind, notice.text, notice.detail)
+  void afterWrite()
+}
+
+/**
+ * 批量中途失败：后端每 1000 个字段一块，失败之前的块已经生效 —— 照样刷新，并把这件事说出来。
+ * 刷新走 afterWrite：改了一部分也是对这个 key 动过手。
+ */
+function onFieldTtlFailed(cause: unknown) {
+  ttlDialogOpen.value = false
+  ui.notifyError(cause, '设置字段过期时间失败，部分字段可能已经改了')
+  void afterWrite()
+}
 
 const selected = ref<string | null>(null)
-const selectedRow = computed(() => rows.value.find((row) => row.field === selected.value) ?? null)
+const selectedRow = computed(() => rows.value.find((row) => row.id === selected.value) ?? null)
 
 /**
  * 分页里的字段值按 64 KiB 截断（`MEMBER_VALUE_LIMIT`），抽屉靠这个定位符重取完整值。
@@ -63,7 +165,17 @@ const drawerTarget = computed<ValueRef | null>(() =>
     : null,
 )
 
-onMounted(() => collection.reset())
+/** 抽屉标题带上该字段的过期读数（随共享 tick 走），能力不可用或没取到时与原来一样 */
+const drawerTitle = computed(() => {
+  const row = selectedRow.value
+  if (!row) return '值详情'
+  const remaining = fieldTtlUsable.value ? remainingOf(row) : null
+  if (remaining === null) return `字段 ${row.field}`
+  const view = fieldTtlView(remaining, settings.state.ttlSoonThreshold)
+  return `字段 ${row.field} · ${view.state === 'live' || view.state === 'soon' ? `剩余 ${view.text}` : view.text}`
+})
+
+onMounted(() => reload())
 
 /**
  * 这一行能不能走文本编辑框，不能的话原因是什么。字段名也要查：它同样是
@@ -88,6 +200,8 @@ async function editField(row: Row) {
       { name: 'field', label: '字段', value: row.field, mono: true },
       { name: 'value', label: '值', value: textOf(row.entry.value), multiline: true },
     ],
+    // 后端按能力保留字段 TTL（doc/backend/capabilities.md「Hash 保存」），这里只是把这件事说出来
+    note: fieldTtlUsable.value ? '保存会保留该字段原有的过期时间；改名后的字段沿用原来的到期时刻。' : null,
   })
   if (!result) return
   const renamed = result.field !== row.field
@@ -111,15 +225,21 @@ async function editField(row: Row) {
         base64FromText(result.value),
       )
     }
-    await collection.reset()
-    emit('changed')
+    await afterWrite()
     ui.notify('ok', '已保存')
   } catch (error) {
     ui.notifyError(error, '保存失败')
   }
 }
 
+const addOpen = ref(false)
+
 async function addField() {
+  // 能设过期时间的服务端上走带 TTL 区块的对话框；否则保持原来的简单输入框
+  if (fieldTtlUsable.value) {
+    addOpen.value = true
+    return
+  }
   const result = await ui.prompt({
     title: '新增字段',
     fields: [
@@ -135,8 +255,7 @@ async function addField() {
       base64FromText(result.field),
       base64FromText(result.value),
     )
-    await collection.reset()
-    emit('changed')
+    await afterWrite()
   } catch (error) {
     ui.notifyError(error, '新增失败')
   }
@@ -156,9 +275,8 @@ async function removeField(row: Row) {
   try {
     // 原始字节，不是界面上那串十六进制 —— 后者 HDEL 谁也删不掉
     await deleteHashFields(props.sessionId, props.keyName, [base64Of(row.entry.field)])
-    if (selected.value === row.field) selected.value = null
-    await collection.reset()
-    emit('changed')
+    if (selected.value === row.id) selected.value = null
+    await afterWrite()
   } catch (error) {
     ui.notifyError(error, '删除失败')
   }
@@ -173,23 +291,36 @@ async function removeField(row: Row) {
     :readonly="readonly"
     search-placeholder="在字段名中搜索"
     add-label="新增字段"
-    @search="collection.reset($event)"
+    @search="reload($event)"
     @load-more="collection.loadMore()"
     @add="addField"
   />
 
   <VirtualTable
+    v-model:selected="checked"
     :rows="rows"
     :columns="columns"
-    :row-key="(row) => row.field"
+    :row-key="(row) => row.id"
     :selected-key="selected"
-    @row-click="selected = $event.field"
+    :selectable="fieldTtlBatch"
+    @row-click="selected = $event.id"
   >
     <template #field="{ row }">
       <span class="k">{{ row.field }}</span>
     </template>
     <template #value="{ row }">
       <ValuePreview :value="row.entry.value" />
+    </template>
+    <template #ttl="{ row }">
+      <HashFieldTtlCell
+        :session-id="sessionId"
+        :key-name="keyName"
+        :field="row.field"
+        :field-base64="row.id"
+        :remaining="remainingOf(row)"
+        :readonly="readonly"
+        @changed="afterWrite"
+      />
     </template>
     <template #actions="{ row }">
       <span class="rowact">
@@ -216,10 +347,38 @@ async function removeField(row: Row) {
     </template>
   </VirtualTable>
 
+  <!-- 插在表格与抽屉之间，不是浮层（与 Key 浏览器、Stream 同一个操作条） -->
+  <div v-if="fieldTtlBatch && checked.size" class="dt-bulkbar">
+    <span class="count">已选 <b>{{ formatCount(checkedFields.length) }}</b> 个字段</span>
+    <!-- 勾的只可能是已加载的行 -->
+    <span class="scope">仅限已加载的 {{ formatCount(rows.length) }} 个字段</span>
+    <span class="spacer" />
+    <Btn size="sm" icon="clock" @click="ttlDialogOpen = true">设置过期时间…</Btn>
+    <Btn size="sm" variant="ghost" @click="checked = new Set()">取消选择</Btn>
+  </div>
+
   <ValueDrawer
-    :title="selectedRow ? `字段 ${selectedRow.field}` : '值详情'"
+    :title="drawerTitle"
     :value="selectedRow ? selectedRow.entry.value : null"
     :session-id="sessionId"
     :target="drawerTarget"
+  />
+
+  <!-- Dlg 自带 Portal，放在哪儿都浮在最上层 -->
+  <HashFieldTtlDialog
+    v-if="ttlDialogOpen"
+    :session-id="sessionId"
+    :key-name="keyName"
+    :fields="checkedFields"
+    @close="ttlDialogOpen = false"
+    @applied="onFieldTtlApplied"
+    @failed="onFieldTtlFailed"
+  />
+  <HashFieldAddDialog
+    v-if="addOpen"
+    :session-id="sessionId"
+    :key-name="keyName"
+    @close="addOpen = false"
+    @added="addOpen = false; afterWrite()"
   />
 </template>

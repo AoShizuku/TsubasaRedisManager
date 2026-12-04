@@ -45,7 +45,7 @@ const open = ref(false)
 const draft = ref(newTtlDraft(null))
 const busy = ref(false)
 
-const { seconds, absoluteMs, resultAt, invalid, value } = useTtlDraft(draft)
+const { seconds, absoluteMs, resultAt, problem, invalid, value } = useTtlDraft(draft)
 
 /** 每次打开都按当前实际值重置，避免残留上一次的输入。 */
 watch(open, (isOpen) => {
@@ -108,7 +108,7 @@ async function apply(close: () => void) {
 
       <div class="pop-note">
         <template v-if="invalid">
-          <span style="color: var(--brand)">绝对时刻必须晚于当前时间</span>
+          <span style="color: var(--brand)">{{ problem }}</span>
         </template>
         <template v-else-if="resultAt">到期于 {{ formatDateTime(resultAt) }}</template>
         <template v-else>该 Key 将不再过期</template>

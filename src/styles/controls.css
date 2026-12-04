@@ -122,6 +122,8 @@ textarea.input { height: auto; padding: 7px 9px; line-height: 1.6; resize: verti
 .field > label { font-size: var(--fs-12); color: var(--fg-2); }
 .field-ctl { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .field-hint { grid-column: 2; font-size: var(--fs-11); color: var(--fg-4); margin-top: -2px; }
+/* ui.prompt 的说明行在 .field 的网格之外，手动对齐到控件列（108px 标签列 + 12px 间距） */
+.prompt-note { margin: 6px 0 0 120px; }
 .field-err { grid-column: 2; font-size: var(--fs-11); color: var(--brand); margin-top: -2px; }
 .w-64 { width: 64px; flex: none; }
 .w-88 { width: 88px; flex: none; }

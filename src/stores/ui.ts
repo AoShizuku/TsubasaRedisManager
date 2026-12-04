@@ -169,6 +169,8 @@ export const useUiStore = defineStore('ui', () => {
     title: string
     fields: Array<{ name: string; label: string; value: string; multiline?: boolean; mono?: boolean }>
     confirmText: string
+    /** 字段下方的一句说明，例如保存会保留什么 */
+    note: string | null
   } | null>(null)
   let promptResolve: ((value: Record<string, string> | null) => void) | null = null
 
@@ -176,12 +178,14 @@ export const useUiStore = defineStore('ui', () => {
     title: string
     fields: Array<{ name: string; label: string; value?: string; multiline?: boolean; mono?: boolean }>
     confirmText?: string
+    note?: string | null
   }): Promise<Record<string, string> | null> {
     promptState.value = {
       open: true,
       title: options.title,
       fields: options.fields.map((field) => ({ ...field, value: field.value ?? '' })),
       confirmText: options.confirmText ?? '保存',
+      note: options.note ?? null,
     }
     return new Promise((resolve) => {
       promptResolve = resolve

@@ -51,7 +51,7 @@ const estimating = ref(false)
 /** 试算出的命中数。null = 还没算过，模式模式下数量因此是未知的。 */
 const estimated = ref<number | null>(null)
 
-const { seconds, absoluteMs, resultAt, invalid, value } = useTtlDraft(draft)
+const { seconds, absoluteMs, resultAt, problem, invalid, value } = useTtlDraft(draft)
 
 /** 每次打开都从目标重置，避免残留上一次的输入。 */
 watch(target, (next) => {
@@ -302,10 +302,13 @@ async function report(taskId: string, sessionId: string) {
     <template #footer>
       <div class="bulk-note">
         <!-- 过去的绝对时刻 = 立即删除。硬拦，并且把话说明白。 -->
-        <template v-if="invalid">
+        <template v-if="invalid && draft.mode === 'absolute'">
           <span class="bulk-danger">
-            绝对时刻必须晚于当前时间 —— 这等于立即删除{{ affectedLabel }}
+            {{ problem }} —— 这等于立即删除{{ affectedLabel }}
           </span>
+        </template>
+        <template v-else-if="invalid">
+          <span class="bulk-danger">{{ problem }}</span>
         </template>
         <template v-else-if="draft.mode === 'persist'">
           <span>{{ affectedLabel }}将不再过期</span>

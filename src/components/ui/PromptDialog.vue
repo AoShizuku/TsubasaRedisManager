@@ -48,6 +48,7 @@ function submit() {
           />
         </div>
       </div>
+      <p v-if="ui.promptState.note" class="field-hint prompt-note">{{ ui.promptState.note }}</p>
     </div>
     <template #footer>
       <span class="spacer" />

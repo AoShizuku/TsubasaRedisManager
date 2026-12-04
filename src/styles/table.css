@@ -70,6 +70,18 @@
 .dt-bulkbar .count { font-size: var(--fs-12); font-variant-numeric: tabular-nums; }
 .dt-bulkbar .scope { font-size: var(--fs-11); color: var(--fg-3); }
 
+/* Hash 字段 TTL 列（doc/frontend/ttl.md「Hash 字段 TTL」）。状态与 key 级 chip 同一套：
+   不过期是状态词用界面字体；倒计时是数据，等宽 + tabular-nums，否则每秒重绘都在抖。
+   可编辑时是一个无边框按钮，只读时同样的外观但不可点。 */
+.dt-fttl { display: inline-flex; align-items: center; height: var(--h-ctl-sm); padding: 0 6px; margin-right: -6px;
+           border: 0; border-radius: var(--r-4); background: transparent; color: var(--fg-2); white-space: nowrap;
+           font-family: var(--ff-mono-user); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+button.dt-fttl:hover { background: var(--bg-active); }
+.dt-fttl.is-unknown { color: var(--fg-4); }
+.dt-fttl.is-persist { font-family: var(--ff-ui-user); font-size: var(--fs-11); color: var(--fg-3); }
+.dt-fttl.is-soon { color: var(--warn); }
+.dt-fttl.is-gone { font-family: var(--ff-ui-user); font-size: var(--fs-11); color: var(--brand); }
+
 /* ── 代码 / 编辑器 ──────────────────────────────────────── */
 .editor { flex: 1; min-height: 0; display: flex; overflow: hidden; background: var(--bg-app);
           font-family: var(--ff-mono-user); font-size: 12.5px; line-height: 20px; position: relative; }

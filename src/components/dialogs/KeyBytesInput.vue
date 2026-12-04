@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { encodeDraft, type ByteDraft } from '@/lib/keyCreation'
-import { bytesFromBase64 } from '@/lib/redisText'
+import { STRICT_UTF8, bytesFromBase64 } from '@/lib/redisText'
 
 /**
  * 一格「字节」输入：textarea + 右上角一枚格式 chip（UTF-8 / Base64）。
@@ -31,7 +31,7 @@ function toggleEncoding() {
     const text =
       encoding === 'base64'
         ? encoded
-        : new TextDecoder('utf-8', { fatal: true }).decode(bytesFromBase64(encoded))
+        : STRICT_UTF8.decode(bytesFromBase64(encoded))
     draft.value = { encoding, text }
     error.value = ''
   } catch {

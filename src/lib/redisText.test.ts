@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { memberLocateBlockedReason, textEditBlockedReason } from './redisText'
+import { memberLocateBlockedReason, textEditBlockedReason, textFromBytes } from './redisText'
 import type { RedisText } from '@/types/ipc'
 
 const plain: RedisText = { text: 'hello', base64: null, totalBytes: null }
@@ -35,5 +35,17 @@ describe('memberLocateBlockedReason', () => {
   it('blocks truncated members, which have no other locator to recover the full bytes', () => {
     expect(memberLocateBlockedReason(truncatedText)).toMatch('截断')
     expect(memberLocateBlockedReason(truncatedBinary)).toMatch('截断')
+  })
+})
+
+describe('textFromBytes', () => {
+  it('keeps a leading U+FEFF, so writing the text back yields the same bytes', () => {
+    // 默认的 TextDecoder 会剥掉它：链上的文本比 Redis 里的字节少三个字节，再保存就是另一份数据
+    expect(textFromBytes(new Uint8Array([0xef, 0xbb, 0xbf, 0x7b, 0x7d]))).toEqual({
+      text: '\ufeff{}',
+      base64: null,
+      totalBytes: null,
+    })
+    expect(textFromBytes(new Uint8Array([0xef, 0xbb, 0xbf])).text).toBe('\ufeff')
   })
 })

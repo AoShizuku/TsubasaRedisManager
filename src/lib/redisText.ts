@@ -95,8 +95,9 @@ export function textValue(text: string): RedisText {
 }
 
 /* `fatal` 才会在非法序列上抛错；默认模式会静默塞 U+FFFD，那时
-   `text` 非空就不再等于"这是合法 UTF-8"，`isBinaryText` 会跟着骗人。 */
-const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true })
+   `text` 非空就不再等于"这是合法 UTF-8"，`isBinaryText` 会跟着骗人。
+   `ignoreBOM` 同理：默认会剥掉开头的 U+FEFF，`text` 就比字节少一个字符，写回去就是另一份数据。 */
+export const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 /**
  * 字节 → `RedisText`，与后端 `redis_values::text_from_bytes` 同构：

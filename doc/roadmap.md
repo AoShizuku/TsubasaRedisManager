@@ -4,9 +4,7 @@
 
 ## 下一版
 
-- **Hash 字段 TTL**——能力 `hashFieldTtl`（`Argument { HPERSIST, since: Redis 7.4 / Valkey 9.0 }`，未知时禁用）
-  与 `hashSetEx` 已随 Hash 保存登记，界面按 `hashFieldTtl.usable` 开放，见 [backend/capabilities](backend/capabilities.md)
-  「Hash 保存」与 backlog「Redis 8 新类型与能力」。
+- **Hash 字段 TTL**——已完成，随下一版发布（见 `CHANGELOG.md` 的 `Unreleased`）。
 
 ## 再下一版
 

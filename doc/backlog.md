@@ -109,7 +109,6 @@ Search、Vector Set 和五种概率结构；8.8 增加 Array
 | 优先级 | 能力 | 最小可用范围 |
 |---|---|---|
 | 高 | JSON | 懒加载树、JSONPath、路径级读写，避免整文档搬运 |
-| 高 | Hash 字段 TTL | 每行 TTL、批量 `HTTL` / `HEXPIRE` / `HPERSIST`（保存与改名已保留字段 TTL，见 [backend/capabilities](backend/capabilities.md)「Hash 保存」） |
 | 中高 | Time Series | 范围查询、降采样、标签 / 规则、折线图、追加样本 |
 | 中 | Vector Set | 成员、维度 / 属性、相似搜索、添加与删除 |
 | 中低 | Array | 稀疏下标浏览与 `ARSCAN`，不能复用 List 分页语义 |

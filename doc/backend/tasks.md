@@ -150,6 +150,22 @@ e2e：`tests/redis_phase5b.rs` 的 `a_pattern_without_a_wildcard_deletes_exactly
 模式里的 glob 元字符由谁转义见 [frontend/key-tree](../frontend/key-tree.md)「前缀生成模式必须转义 glob 元字符」：
 从树的前缀生成时前端已经转义，手输的不转义，后端一律不碰。
 
+## key 是原始字节
+
+扫回来的 key 全程是原始字节（`KeyBatch.keys`）：批量删除、批量 TTL、导出发回服务端的就是扫到的那串字节，
+显式列表的 `keysBase64` 解码后也一样；内存分析逐个 key 的 `MEMORY USAGE`（`memory_usage_for_connection`）同样。
+事件项里的 key（`TaskEventItem::Key`、`TaskEventItem::Memory`）是 `RedisText`，非 UTF-8 的走 `base64`。
+一个非 UTF-8 的 key 不会让一页或一个任务失败——清理一批脏 key 正是最需要这些任务的时候。
+形状见 [ipc-contract](ipc-contract.md)「写入参数是字节」。
+
+发回去的若不是原始字节，服务端不报错，只是落空：`EXPIRE` / `DEL` 回 0，`MEMORY USAGE` 回 nil、记成 0 字节；
+集群下槽位按字节算，换了写法也就换了槽位。
+
+e2e：`tests/redis_binary_keys.rs` 的 `batch_paths_carry_binary_keys_verbatim`（扫描、搜索、批量 TTL、按模式导出、
+批量删除、再导入）、`memory_analysis_measures_binary_keys_by_their_bytes`（每个 key 都量到它本身、大小不为 0，
+非 UTF-8 的以 `base64` 交回）；集群路由见 `cluster_batches_route_binary_keys_by_their_bytes`——按落点分组、
+每个节点整批发一次，断言各主节点 `EXPIRE` / `DEL` 的 `rejected_calls` 不变，理由见 [cluster](cluster.md)「路由的验证看服务端」。
+
 ## 批量 TTL 的后端校验
 
 `start_batch_ttl_task` 在注册任务之前过 `validate_ttl_spec`，拒绝三种形状：
@@ -267,13 +283,6 @@ e2e：`tests/redis_import_export.rs` 的 `command_import_rejects_select_and_keep
 （`withTtl` 时 `TTL` 同批），事件项 `TaskEventItem::Key` 带 `keyType`。集群下每批 key 来自同一个主节点，
 注解 pipeline 整批打回那个节点，见 [cluster](cluster.md)「Pipeline 必须说明落点」。
 单格被 ACL 挡掉降级成空，不影响别的 key；整批失败说明连接层坏了，任务判失败。
-
-### key 是原始字节
-
-扫回来的 key 全程是原始字节（`KeyBatch.keys`），批量删除、批量 TTL、导出发回服务端的就是扫到的那串字节，
-显式列表的 `keysBase64` 解码后也一样；事件项里的 key（`TaskEventItem::Key`、`TaskEventItem::Memory`）是
-`RedisText`。一个非 UTF-8 的 key 不会让一页或一个任务失败——清理一批脏 key 正是最需要这些任务的时候。
-形状见 [ipc-contract](ipc-contract.md)「写入参数是字节」；e2e：`tests/redis_binary_keys.rs`。
 
 e2e：`tests/redis_phase3a.rs` 的 `search_keys_task_page_loop_annotates_types_and_ttl_from_local_redis`。
 

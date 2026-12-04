@@ -3658,7 +3658,11 @@ pub fn should_include_memory_result(size: u64, min_size: Option<u64>) -> bool {
     min_size.map(|min| size >= min).unwrap_or(true)
 }
 
-fn memory_result_item_for_success(
+/// 内存分析一个 key 量成功后的事件项；被 `min_size` 筛掉或已到 `max_results` 时不出。
+///
+/// key 交成 `RedisText`：非 UTF-8 的走 `base64`。`pub` 是给 e2e 用的，
+/// 与 `memory_usage_for_connection` 一起拼出任务循环里每个 key 的那一步。
+pub fn memory_result_item_for_success(
     key: &[u8],
     size: u64,
     min_size: Option<u64>,
@@ -3964,7 +3968,12 @@ async fn scan_page_with_nodes_for_connection(
     scan_one_page_with_nodes(&mut executor, cursor, pattern, count).await
 }
 
-async fn memory_usage_for_connection(
+/// 量一个 key 的 `MEMORY USAGE`，连接从会话里取。内存分析逐个 key 走这里。
+///
+/// key 是扫回来的原始字节，原样发出去：有损转换出来的名字不会报错，只会因为 key 不存在
+/// 回 nil、记成 0 字节。与 `delete_chunk_for_connection` 一样是 `pub` 的，理由见那里
+/// （`tests/redis_binary_keys.rs`）。
+pub async fn memory_usage_for_connection(
     state: &AppState,
     connection_id: &str,
     key: &[u8],

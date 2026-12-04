@@ -1,27 +1,34 @@
 //! 非 UTF-8 key 名的端到端测试。
 //!
 //! Redis 的 key 是任意字节。这里钉的是「一个二进制 key 不会让别的东西跟着坏」与
-//! 「它本身能被原样操作」：扫描与搜索看得到它，批量删除、批量 TTL、按模式导出再导入
-//! 处理得到它，而且发回服务端的是原始字节而不是它的某种显示形式。
+//! 「它本身能被原样操作」：扫描与搜索看得到它，批量删除、批量 TTL、按模式导出再导入、
+//! 内存分析处理得到它，而且发回服务端的是原始字节而不是它的某种显示形式。
 //!
 //! 单元测试喂的是手工构造的 `redis::Value`，字节到底有没有原样到达服务端只有真服务端
 //! 说了算：拿有损的 `\u{FFFD}` 去发命令，结果不是报错而是静默地「key 不存在」。
+//! 集群下还要看落点：打错节点 redis-rs 会跟着 MOVED 转发，结果照样对，
+//! 所以路由看服务端的 `rejected_calls`，不看结果。
 //!
 //! 任务的启动入口要 `AppHandle`，这里没有，所以直接驱动它下面那层
-//! （`scan_one_page_with_nodes` / `apply_ttl_batch` / `delete_key_chunk` / `export_keys_to_file`）。
+//! （`scan_one_page_with_nodes` / `apply_ttl_for_connection` / `delete_chunk_for_connection` /
+//! `export_keys_to_file` / `memory_usage_for_connection`）。
 
 use serial_test::serial;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use tsubasa_redis_manager_lib::models::{ConnectionConfig, RedisText, TtlMode};
+use tsubasa_redis_manager_lib::models::{
+    ConnectionConfig, RedisText, RedisValue, TaskEventItem, TtlMode,
+};
 use tsubasa_redis_manager_lib::services::connection::{
-    close_connection, get_key_meta, open_connection, scan_keys,
+    close_connection, execute_cli, get_key_meta, open_connection, scan_keys,
 };
 use tsubasa_redis_manager_lib::services::task::{
     apply_ttl_for_connection, delete_chunk_for_connection, export_keys_to_file,
-    import_keys_from_file, scan_and_annotate_one_page, scan_one_page_with_nodes, ExportScope,
-    TransferCounts, TransferEnd, TtlSpec,
+    import_keys_from_file, memory_result_item_for_success, memory_usage_for_connection,
+    scan_and_annotate_one_page, scan_one_page_with_nodes, ExportScope, TransferCounts, TransferEnd,
+    TtlSpec,
 };
 use tsubasa_redis_manager_lib::services::values::{
     delete_keys, get_string_value, key_exists, rename_key, set_key_ttl, set_string_value,
@@ -392,8 +399,93 @@ async fn batch_paths_carry_binary_keys_verbatim() {
     result.expect("batch paths should handle binary keys");
 }
 
-/// 集群下扫回来的每一批带着落点，批量写按节点整批 pipeline 打回去。
-/// hashtag 是一个非法 UTF-8 字节：槽位按字节算，有损转换会把它算到别的槽位上。
+/// 内存分析逐个 key 量 `MEMORY USAGE`：二进制 key 要量到它本身 —— 有损转换出来的名字
+/// 不存在，服务端回 nil、记成 0 字节，不会报错。结果项里的 key 以 `RedisText.base64`
+/// 交回原始字节。任务循环里每个 key 的那一步就是
+/// `memory_usage_for_connection` + `memory_result_item_for_success`。
+#[tokio::test]
+#[serial]
+#[ignore = "requires VDS phase2 compose"]
+async fn memory_analysis_measures_binary_keys_by_their_bytes() {
+    let state = AppState::default();
+    let opened = open_connection(&state, config())
+        .await
+        .expect("connection should open");
+    let id = opened.connection_id.clone();
+    let mut raw = direct().await;
+    let token = uuid::Uuid::new_v4();
+    let keys = standalone_keys(&token);
+    let pattern = format!("*{token}");
+    seed(&mut raw, &keys).await;
+
+    let result = async {
+        let mut measured = Vec::new();
+        for (_, key) in scan_all(&state, &id, &pattern).await? {
+            let size = memory_usage_for_connection(&state, &id, &key)
+                .await
+                .map_err(|err| format!("MEMORY USAGE failed: {err}"))?;
+            // 不设下限、不设条数上限：每个量到的 key 都该出一项
+            match memory_result_item_for_success(&key, size, None, measured.len(), usize::MAX) {
+                Some(TaskEventItem::Memory { key, size }) => measured.push((key, size)),
+                other => {
+                    return Err(format!(
+                        "every measured key should yield a memory item, got {other:?}"
+                    ))
+                }
+            }
+        }
+
+        let mut listed = measured
+            .iter()
+            .map(|(key, _)| key_bytes(key))
+            .collect::<Vec<_>>();
+        listed.sort();
+        if listed != keys {
+            return Err(format!(
+                "memory analysis should list every key verbatim, got {listed:?}"
+            ));
+        }
+        let mut binary = 0;
+        for (key, size) in &measured {
+            let bytes = key_bytes(key);
+            if *size == 0 {
+                return Err(format!(
+                    "{bytes:?} should be measured on the key itself, got 0 bytes"
+                ));
+            }
+            if std::str::from_utf8(&bytes).is_err() {
+                binary += 1;
+                if key.text.is_some() || key.base64.is_none() {
+                    return Err(format!(
+                        "a non-UTF-8 key should come back as base64, got {key:?}"
+                    ));
+                }
+            }
+        }
+        if binary != 2 {
+            return Err(format!(
+                "the fixture has two non-UTF-8 keys, the analysis listed {binary}"
+            ));
+        }
+        Ok::<_, String>(())
+    }
+    .await;
+
+    del_all(&mut raw, &keys).await;
+    close_connection(&state, &id)
+        .await
+        .expect("connection should close");
+    result.expect("memory analysis should measure binary keys");
+}
+
+/// 集群下的批量 TTL 与批量删除：扫回来的 key 按落点分组，每个节点一次
+/// `apply_ttl_for_connection` / `delete_chunk_for_connection` 把整组打回去。
+///
+/// 计数说明发出去的是扫到的原始字节：有损转换出来的名字不存在，`EXPIRE` / `DEL` 回 0。
+/// 但计数证明不了路由：打错节点 redis-rs 会跟着 MOVED 转发，结果照样对。路由的断言是
+/// 前后各主节点 `EXPIRE` / `DEL` 的 `rejected_calls` 没有增加，即每组都打到了扫出它的节点上。
+/// fixture 里一对 key 的 hashtag 是一个非法 UTF-8 字节（同槽位），另有 30 个二进制 key
+/// 散在各槽位，分到不止一个主节点上。
 #[tokio::test]
 #[serial]
 #[ignore = "requires VDS phase2 compose"]
@@ -407,9 +499,14 @@ async fn cluster_batches_route_binary_keys_by_their_bytes() {
     let mut keys = vec![
         with_token(b"{\xff}x:", &token),
         with_token(b"{\xff}y:", &token),
-        with_token(b"bin:\xfe:", &token),
         with_token(b"plain:", &token),
     ];
+    // 30 个散在各槽位的二进制 key，足以分到三个主节点上
+    for index in 0..30 {
+        let mut prefix = b"bin:\xfe:".to_vec();
+        prefix.extend_from_slice(format!("{index}:").as_bytes());
+        keys.push(with_token(&prefix, &token));
+    }
     keys.sort();
     let pattern = format!("*{token}");
 
@@ -431,47 +528,48 @@ async fn cluster_batches_route_binary_keys_by_their_bytes() {
                 .map_err(|err| format!("seed failed: {err}"))?;
         }
 
-        let scanned = scan_all(&state, &id, &pattern).await?;
-        let mut seen = scanned
-            .iter()
-            .map(|(_, key)| key.clone())
-            .collect::<Vec<_>>();
+        let mut groups: BTreeMap<(String, u16), Vec<Vec<u8>>> = BTreeMap::new();
+        for (node, key) in scan_all(&state, &id, &pattern).await? {
+            let node = node.ok_or_else(|| "a cluster batch must carry its node".to_string())?;
+            groups.entry(node).or_default().push(key);
+        }
+        let mut seen = groups.values().flatten().cloned().collect::<Vec<_>>();
         seen.sort();
         if seen != keys {
             return Err(format!("cluster scan should see every key, got {seen:?}"));
         }
+        if groups.len() < 2 {
+            return Err(format!(
+                "the fixture should spread across more than one master, got {} node(s)",
+                groups.len()
+            ));
+        }
 
+        let before = rejected_batch_calls(&state, &id).await?;
         let mut changed = 0;
         let mut deleted = 0;
-        for (node, key) in &scanned {
-            let node = node
-                .as_ref()
-                .map(|(host, port)| (host.as_str(), *port))
-                .ok_or_else(|| "a cluster batch must carry its node".to_string())?;
-            changed += apply_ttl_for_connection(
-                &state,
-                &id,
-                std::slice::from_ref(key),
-                Some(node),
-                &relative(600),
-                false,
-            )
-            .await
-            .map_err(|err| format!("batch ttl failed: {err}"))?
-            .succeeded;
-            deleted += delete_chunk_for_connection(
-                &state,
-                &id,
-                std::slice::from_ref(key),
-                Some(node),
-                false,
-            )
-            .await
-            .map_err(|err| format!("batch delete failed: {err}"))?;
+        for ((host, port), group) in &groups {
+            let node = Some((host.as_str(), *port));
+            changed += apply_ttl_for_connection(&state, &id, group, node, &relative(600), false)
+                .await
+                .map_err(|err| format!("batch ttl failed: {err}"))?
+                .succeeded;
+            deleted += delete_chunk_for_connection(&state, &id, group, node, false)
+                .await
+                .map_err(|err| format!("batch delete failed: {err}"))?;
         }
-        if changed != 4 || deleted != 4 {
+        let rejected = rejected_batch_calls(&state, &id).await? - before;
+
+        let total = keys.len() as u64;
+        if changed != total || deleted != total {
             return Err(format!(
-                "every key should be reached on its own node: ttl {changed}, deleted {deleted}"
+                "every key should be reached: ttl {changed}, deleted {deleted}, expected {total}"
+            ));
+        }
+        // 这一条才是路由的断言，上面几条在路由全错时也会通过
+        if rejected != 0 {
+            return Err(format!(
+                "{rejected} EXPIRE/DEL call(s) were sent to a node that does not own the slot and got MOVED"
             ));
         }
         Ok::<_, String>(())
@@ -489,7 +587,66 @@ async fn cluster_batches_route_binary_keys_by_their_bytes() {
     result.expect("cluster batches should handle binary keys");
 }
 
-/// 单 key 命令收的是原始字节：元信息、取值、写值、改 TTL、改名成文本名、删除，
+/// 集群各主节点上 `EXPIRE` 与 `DEL` 被 MOVED 拒掉的累计次数（`INFO commandstats` 的
+/// `rejected_calls`，Redis 7.0+）。理由见 `redis_phase5b.rs` 的 `rejected_del_calls`。
+async fn rejected_batch_calls(state: &AppState, connection_id: &str) -> Result<u64, String> {
+    let result = execute_cli(state, connection_id, "CLUSTER NODES")
+        .await
+        .map_err(|err| format!("CLUSTER NODES failed: {err}"))?;
+    let RedisValue::String(nodes) = result.value else {
+        return Err(format!(
+            "CLUSTER NODES returned an unexpected shape: {:?}",
+            result.value
+        ));
+    };
+
+    let mut total = 0;
+    for line in nodes.lines() {
+        // <id> <ip:port@cport[,hostname]> <flags> …
+        let mut fields = line.split_whitespace();
+        let (Some(_), Some(address), Some(flags)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if !flags.split(',').any(|flag| flag == "master") {
+            continue;
+        }
+        let address = address.split('@').next().unwrap_or(address);
+        let client = redis::Client::open(format!("redis://{address}/"))
+            .map_err(|err| format!("bad node address {address}: {err}"))?;
+        let mut connection = client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|err| format!("connect to {address} failed: {err}"))?;
+        let info: String = redis::cmd("INFO")
+            .arg("commandstats")
+            .query_async(&mut connection)
+            .await
+            .map_err(|err| format!("INFO commandstats on {address} failed: {err}"))?;
+        for stat in ["cmdstat_expire", "cmdstat_del"] {
+            total += rejected_calls(&info, stat).map_err(|err| format!("{address}: {err}"))?;
+        }
+    }
+    Ok(total)
+}
+
+/// 一个节点从没执行过这条命令时没有那一行，计 0；有那一行却没有 `rejected_calls`，
+/// 说明服务端早于 Redis 7.0，这时数不出来，必须报错而不是当成 0。
+fn rejected_calls(info: &str, stat: &str) -> Result<u64, String> {
+    let Some(fields) = info
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(stat)?.strip_prefix(':'))
+    else {
+        return Ok(0);
+    };
+    fields
+        .split(',')
+        .find_map(|field| field.strip_prefix("rejected_calls="))
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| "commandstats has no rejected_calls (needs Redis 7.0+)".to_string())
+}
+
+/// 单 key 命令收的是原始字节：写值、取值、改 TTL、元信息、改名成文本名再改回来、删除，
 /// 每一步都落在那个二进制 key 上，而不是某个有损转换出来的同名文本 key。
 #[tokio::test]
 #[serial]
@@ -554,12 +711,31 @@ async fn single_key_commands_reach_the_binary_key() {
         {
             return Err("rename should move the binary key to the text name".into());
         }
-        let deleted = delete_keys(&state, &id, std::slice::from_ref(&renamed))
+        // 改名的目标同样是字节：改回那个二进制名
+        rename_key(&state, &id, &renamed, &key)
+            .await
+            .map_err(|err| format!("rename back failed: {err}"))?;
+        if !key_exists(&state, &id, &key)
+            .await
+            .map_err(|err| err.to_string())?
+            || key_exists(&state, &id, &renamed)
+                .await
+                .map_err(|err| err.to_string())?
+        {
+            return Err("rename should move the text key back to the binary name".into());
+        }
+
+        let deleted = delete_keys(&state, &id, std::slice::from_ref(&key))
             .await
             .map_err(|err| format!("delete failed: {err}"))?;
-        if deleted != 1 {
+        let left: i64 = redis::cmd("EXISTS")
+            .arg(&key)
+            .query_async(&mut raw)
+            .await
+            .map_err(|err| err.to_string())?;
+        if deleted != 1 || left != 0 {
             return Err(format!(
-                "delete should remove the renamed key, got {deleted}"
+                "delete should remove the binary key itself: deleted {deleted}, still there {left}"
             ));
         }
         let stray: i64 = redis::cmd("EXISTS")

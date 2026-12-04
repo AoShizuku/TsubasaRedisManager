@@ -1,6 +1,6 @@
 # 视觉语言
 
-覆盖：`src/styles/tokens.css`、`src/styles/base.css`（`.i`、`.mono`、`.num`）、`src/lib/icons.ts`、`src/components/ui/Icon.vue`、`src/components/ui/TypeDot.vue`、`src/components/ui/TypeChip.vue`、`src/stores/settings.ts`（`applyToDocument` 的字体替换）
+覆盖：`src/styles/tokens.css`、`src/styles/base.css`（`.i`、`.mono`、`.num`）、`src/styles/overlay.css`（`.menu-cap.mono`）、`src/lib/icons.ts`、`src/components/ui/Icon.vue`、`src/components/ui/TypeDot.vue`、`src/components/ui/TypeChip.vue`、`src/stores/settings.ts`（`applyToDocument` 的字体替换）
 
 颜色、尺寸、字号一律走 `tokens.css` 的变量，文档只写用途与变量名，数值以 `tokens.css` 为准。
 `doc/fe_ref/` 的原型只表达视觉结果，规则以本文为准。

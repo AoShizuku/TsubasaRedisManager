@@ -105,7 +105,7 @@ $env:PHASE2_STANDALONE_PORT = "$Standalone"
 $env:PHASE2_CLUSTER_PORT = "$ClusterSeed"
 
 $failed = @()
-foreach ($t in @('redis_basic', 'redis_values', 'redis_key_write', 'redis_phase3a', 'redis_phase3b', 'redis_phase4c', 'redis_phase5a', 'redis_phase5b', 'redis_import_export', 'redis_capabilities', 'redis_hash_save', 'redis_hash_field_ttl', 'redis_stream_write')) {
+foreach ($t in @('redis_basic', 'redis_values', 'redis_key_write', 'redis_phase3a', 'redis_phase3b', 'redis_phase4c', 'redis_phase5a', 'redis_phase5b', 'redis_import_export', 'redis_capabilities', 'redis_hash_save', 'redis_hash_field_ttl', 'redis_stream_write', 'redis_bitmap')) {
     Write-Host "`n--- $t ---"
     cargo test --manifest-path "$Root/src-tauri/Cargo.toml" --test $t -- --ignored
     if ($LASTEXITCODE -ne 0) { $failed += $t }

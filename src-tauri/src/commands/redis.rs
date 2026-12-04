@@ -343,6 +343,41 @@ pub async fn redis_inspect_hll(
     values::inspect_hll(state.inner(), &connection_id, &key).await
 }
 
+/// 位图模式的一个窗口：`STRLEN` + `GETRANGE`，`length` 上限 64 KiB。
+/// 窗口是有意的局部，不是截断 —— `data` 不带 `totalBytes`，总长在 `strlen`。
+#[tauri::command]
+pub async fn redis_get_string_range(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    offset: u64,
+    length: u64,
+) -> AppResult<values::StringRange> {
+    values::get_string_range(state.inner(), &connection_id, &key, offset, length).await
+}
+
+/// 从 `start_byte` 起找下一个值为 `bit` 的位，1 MiB 一块、每次最多扫 16 MiB。
+#[tauri::command]
+pub async fn redis_bitpos(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    bit: u8,
+    start_byte: u64,
+) -> AppResult<values::BitposResult> {
+    values::bitpos(state.inner(), &connection_id, &key, bit, start_byte).await
+}
+
+/// 不超过 1 MiB 的值的全量 `BITCOUNT`。更大的值报错，走任务 `redis_start_bitcount`。
+#[tauri::command]
+pub async fn redis_bitcount(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+) -> AppResult<u64> {
+    values::bitcount(state.inner(), &connection_id, &key).await
+}
+
 /// 按定位符重取一个完整的值，上限 8 MB。
 ///
 /// 集合成员与 Hash 字段在分页里是按 64 KiB 截断的（`MEMBER_VALUE_LIMIT`），
@@ -565,6 +600,18 @@ pub async fn redis_stream_trim(
     .await
 }
 
+/// SETBIT，返回这一位的原值。offset 超过 2³² − 1 报 `InvalidCommand`。
+#[tauri::command]
+pub async fn redis_set_bit(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    offset: u64,
+    value: u8,
+) -> AppResult<u8> {
+    values::set_bit(state.inner(), &connection_id, &key, offset, value).await
+}
+
 /// PFADD。返回"基数是否变化"，前端据此决定要不要刷新计数。
 #[tauri::command]
 pub async fn redis_add_hll_elements(
@@ -704,6 +751,17 @@ pub async fn redis_start_memory_analysis(
 ) -> AppResult<TaskStarted> {
     crate::services::task::start_memory_analysis_task(app, state.inner(), connection_id, options)
         .await
+}
+
+/// 位图全量计数的任务形态：1 MiB 一块 `BITCOUNT`，可取消、报进度。
+#[tauri::command]
+pub async fn redis_start_bitcount(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+) -> AppResult<TaskStarted> {
+    crate::services::task::start_bitcount_task(app, state.inner(), connection_id, key).await
 }
 
 #[tauri::command]

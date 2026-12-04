@@ -1,5 +1,6 @@
 import { call } from './invoke'
 import type {
+  BitposResult,
   CloneTaskSnapshot,
   CreateKeyValue,
   KeyExpiry,
@@ -28,6 +29,7 @@ import type {
   StreamGroup,
   StreamPage,
   StreamTrimStrategy,
+  StringRange,
   SubscriptionTaskOptions,
   TaskStarted,
   TaskStatusSnapshot,
@@ -219,6 +221,51 @@ export function addHllElements(
   elementsBase64: string[],
 ): Promise<boolean> {
   return call('redis_add_hll_elements', { connectionId, key, elementsBase64 })
+}
+
+/* ── 位图（string 的查看模式）─────────────────────────
+   读的是服务端原始字节，按窗口取、按位写，与截断契约无关。
+   见 doc/frontend/bitmap-mode.md。 */
+
+/** 位图的一个窗口：`STRLEN` + `GETRANGE`，`length` 上限 64 KiB。 */
+export function getStringRange(
+  connectionId: string,
+  key: string,
+  offset: number,
+  length: number,
+): Promise<StringRange> {
+  return call('redis_get_string_range', { connectionId, key, offset, length })
+}
+
+/**
+ * 从 `startByte` 起找下一个值为 `bit` 的位。后端 1 MiB 一块发 `BITPOS`、每次最多扫 16 MiB，
+ * 没找到时从 `scannedToByte` 接着找。
+ */
+export function bitpos(
+  connectionId: string,
+  key: string,
+  bit: 0 | 1,
+  startByte: number,
+): Promise<BitposResult> {
+  return call('redis_bitpos', { connectionId, key, bit, startByte })
+}
+
+/** 不超过 1 MiB 的值的全量 `BITCOUNT`。更大的值走 `startBitcount`。 */
+export function bitcount(connectionId: string, key: string): Promise<number> {
+  return call('redis_bitcount', { connectionId, key })
+}
+
+/**
+ * `SETBIT`，返回这一位的原值。原值与界面上显示的不一致，说明别人改过它。
+ * offset 落在值之外会补零扩展 —— 要不要发由调用方判断（`extensionOf`）。
+ */
+export function setBit(
+  connectionId: string,
+  key: string,
+  offset: number,
+  value: 0 | 1,
+): Promise<0 | 1> {
+  return call('redis_set_bit', { connectionId, key, offset, value })
 }
 
 /**
@@ -513,6 +560,14 @@ export function startMemoryAnalysis(
   options: MemoryAnalysisTaskOptions,
 ): Promise<TaskStarted> {
   return call('redis_start_memory_analysis', { connectionId, options })
+}
+
+/**
+ * 位图全量计数的任务形态：1 MiB 一块 `BITCOUNT`，可取消、报进度。
+ * 结果在完成事件的 `bitCount` 条目里；`failed > 0` 时计数不完整。
+ */
+export function startBitcount(connectionId: string, key: string): Promise<TaskStarted> {
+  return call('redis_start_bitcount', { connectionId, key })
 }
 
 export function startMonitor(connectionId: string): Promise<TaskStarted> {

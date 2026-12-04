@@ -348,6 +348,27 @@ export interface HllHeaderInfo {
   cacheStale: boolean
 }
 
+/**
+ * 位图模式的一个窗口（`redis_get_string_range`）。
+ *
+ * `data` 是 `[offset, offset+length)` 里真实存在的字节，**不是截断**：它的 `totalBytes`
+ * 恒为 null，值的总长在 `strlen`。见 doc/backend/ipc-contract.md「位图」。
+ */
+export interface StringRange {
+  strlen: number
+  data: RedisText
+}
+
+/**
+ * `redis_bitpos` 的结果。命中时 `position` 是 bit offset；没命中时从 `scannedToByte`
+ * 接着找。`scannedToByte < strlen` 说明是扫描上限（16 MiB）到了，而不是到了末尾。
+ */
+export interface BitposResult {
+  position: number | null
+  scannedToByte: number
+  strlen: number
+}
+
 export interface HllInspect {
   header: HllHeaderInfo | null
   /** 展开后的寄存器，一字节一个值（0–63），恒 16,384 长 */
@@ -558,6 +579,8 @@ export type TaskEventItem =
     }
   | { type: 'pubSubMessage'; channel: string; pattern: string | null; message: string }
   | { type: 'file'; path: string }
+  /** 位图全量计数（`bitcount` 任务）的结果，只在完成事件里出现。 */
+  | { type: 'bitCount'; ones: number; bytes: number }
 
 export interface TaskProgressEvent {
   taskId: string

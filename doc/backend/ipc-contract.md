@@ -1,6 +1,6 @@
 # IPC 契约
 
-覆盖：`src-tauri/src/commands/`、`src-tauri/src/services/values.rs`、`src-tauri/src/services/redis_values.rs`、`src-tauri/src/models.rs`、`src-tauri/src/error.rs`（`StreamFailed`）、`src-tauri/tests/redis_stream_write.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src/api/`、`src/types/ipc.ts`、`src/lib/redisText.ts`
+覆盖：`src-tauri/src/commands/`、`src-tauri/src/services/values.rs`、`src-tauri/src/services/redis_values.rs`、`src-tauri/src/models.rs`、`src-tauri/src/error.rs`（`StreamFailed`）、`src-tauri/tests/redis_stream_write.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_bitmap.rs`、`src/api/`、`src/types/ipc.ts`、`src/lib/redisText.ts`
 
 前端与 Rust 之间的边界是一组**按类型划分的语义化命令**：前端说「取这个 hash 的下一页」，
 不说「发一条 `HSCAN`」。边界画在这里，是因为反过来的形状——前端拼命令、后端透传——
@@ -235,6 +235,41 @@ HASH 字段 TTL 段，e2e 是 `tests/redis_hash_field_ttl.rs`。
   什么都不发。前端有同样的格式校验（`lib/streamWrite.ts`），后端这一道不能省。
 
 e2e：`tests/redis_stream_write.rs`，凡是两个版本都该成立的在 Redis 7 与 Redis 5 上各跑一次。
+
+## 位图
+
+STRING 的位图查看模式（界面见 [frontend/bitmap-mode](../frontend/bitmap-mode.md)）用四个命令，实现在 `values.rs` 的
+BITMAP 段；全量计数另有任务 `bitcount`，见 [tasks](tasks.md)「位图计数：块是单位」。
+
+| 命令 | 形状 |
+|---|---|
+| `redis_get_string_range` | `(connectionId, key, offset, length) → StringRange { strlen, data }` |
+| `redis_set_bit` | `(connectionId, key, offset, value) → 原值` |
+| `redis_bitpos` | `(connectionId, key, bit, startByte) → BitposResult { position?, scannedToByte, strlen }` |
+| `redis_bitcount` | `(connectionId, key) → 1 的个数` |
+
+- **都是单 key 命令**，pipeline 一律 `PipelineTarget::Key`，集群下不涉及按节点分组与 CROSSSLOT。
+- **窗口不是截断。** `redis_get_string_range` 是 `STRLEN` + `GETRANGE offset (offset+length-1)` 一个 pipeline，
+  与 STRING 截断窗口共用 `string_window_probe`（起点参数化，`GETRANGE` 闭区间的末下标有单测）。`data` 是这一段
+  真实存在的字节，`total_bytes` 恒为空，值的总长另放 `strlen`：窗口是有意的局部，挪用 `total_bytes` 会让读到它的
+  代码以为「这个值被截断了，只读」。`length` 上限以 `STRING_RANGE_MAX_LENGTH` 为准。两格的错误都如实抛出——
+  `STRLEN` 读作 0 会让界面说「值是空的」。key 不存在时两格是 0 与空串，不是错误。
+- **`redis_set_bit` 不动 TTL**，不需要 `set_string_value` 那套 `KEEPTTL` 保护；返回原值，前端拿它判断这一位是不是被
+  别处改过。offset 落在值之外会补零扩展，要不要发由前端判断；后端只拦上限 `SETBIT_MAX_OFFSET`（2³² − 1）与
+  `value` 非 0 / 1，拦在借连接之前。key 刚被别处删掉时会重新建出来（没有 TTL），与 `push_list_item`、`XADD` 一致。
+- **`redis_bitpos` 分块且有上限**：`BITMAP_CHUNK_BYTES` 一块发 `BITPOS key bit start end`，一次调用最多扫
+  `BITPOS_SCAN_LIMIT`，命中即返回，没命中返回下一次该从哪个字节接着找（`scannedToByte`，不含）。
+  `BITPOS` 在长串 0 / 1 上是 O(N) 的，分块让单条命令的阻塞有界，上限让一次点击的耗时有界，不必为它开任务。
+  **`end` 每块都显式给**：不给 `end` 找 0 时，全 1 的值回的是「末尾之后」的越界位置而不是 -1。
+  多回一个 `strlen`，前端靠 `scannedToByte < strlen` 分辨「上限到了，还能继续」与「到末尾了」。
+- **`redis_bitcount` 只收不超过 `BITMAP_CHUNK_BYTES` 的值**，更大的报 `InvalidCommand`，走任务。它发的是
+  `STRLEN` + `BITCOUNT key 0 (chunk-1)` 一个 pipeline 而不是先量再数：两步之间值被写大了，一条不带范围的
+  `BITCOUNT` 就会扫过整个大值；带着范围发，服务端的工作量恒有上界。
+- **不按能力分支。** 用到的都是老形态：`GETRANGE`、`SETBIT`、按字节范围的 `BITCOUNT`（2.6）、`BITPOS`（2.8.7）。
+  刻意不用 7.0 的 `BIT` 单位——字节单位加前端按位查已经够用，用了反而要登记能力、要在老版本上降级。
+
+e2e：`tests/redis_bitmap.rs`——位序（`SETBIT k 0 1` 之后是 `0x80`）、原值与 TTL、越界扩展、全 1 找 0、跨 1 MiB 块的命中、
+16 MiB 上限与续查、分块计数之和、只读会话，以及集群下每条命令的落点（看 `rejected_calls`）。
 
 ## 不做
 

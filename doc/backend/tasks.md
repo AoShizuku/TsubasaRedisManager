@@ -1,6 +1,6 @@
 # 任务
 
-覆盖：`src-tauri/src/services/task.rs`（批量删除、批量 TTL、试算；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`start_import_keys_task`、`import_keys_from_file`、`classify_restore_error`、`start_import_commands_task`、`import_commands_from_file`、`TransferCounts`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`ImportKeysTaskOptions`、`TaskEventItem::Key`、`estimated_progress`）、`src-tauri/tests/redis_import_export.rs`、`src/components/shell/StatusBar.vue`（`TASK_TYPE_LABEL`、近似进度）
+覆盖：`src-tauri/src/services/task.rs`（批量删除、批量 TTL、试算；位图计数：`start_bitcount_task`、`count_bits_in_chunks`；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`start_import_keys_task`、`import_keys_from_file`、`classify_restore_error`、`start_import_commands_task`、`import_commands_from_file`、`TransferCounts`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`ImportKeysTaskOptions`、`TaskEventItem::Key`、`TaskEventItem::BitCount`、`estimated_progress`）、`src-tauri/tests/redis_import_export.rs`、`src-tauri/tests/redis_bitmap.rs`、`src/components/shell/StatusBar.vue`（`TASK_TYPE_LABEL`、近似进度）
 
 长耗时、可取消、带进度的操作是**任务**：`redis_start_*` 注册一个任务、立即返回 `task_id`，
 之后的进度与结局都走 `redis://task-progress` 事件，快照是 `TaskStatusSnapshot`。
@@ -91,6 +91,26 @@ MATCH 模式下服务端只回命中的 key，**数返回值拿不到「已检�
 e2e：`tests/redis_phase3a.rs` 的 `search_keys_task_page_loop_annotates_types_and_ttl_from_local_redis` 与
 `tests/redis_phase2.rs` 的 `redis_cluster_scan_reads_keys_from_all_masters` 把真实服务端的游标喂进估算器，
 断言单调不减、扫完收在 1.0。
+
+### 位图计数：块是单位
+
+`bitcount`（`start_bitcount_task`）给位图模式的「全量计数」用，只对超过 1 MiB 的值启动——更小的值有一条命令的
+`redis_bitcount`，见 [ipc-contract](ipc-contract.md)「位图」。它是长耗时、可取消、带进度的操作，所以是任务。
+
+- 启动时 `STRLEN` 一次定下长度并按 `values::BITMAP_CHUNK_BYTES` 切块（`values::byte_chunks`），逐块
+  `BITCOUNT key start end`。类型不对（`WRONGTYPE`）在启动时就报给调用方，不注册任务。只读会话照常可用。
+- 每块单独借一次连接，块与块之间交互命令可以插队。
+- **进度口径**：`processed` 是已数过的块，`succeeded` 是数成功的块，`failed` 是服务端拒了的块；块数事先知道，
+  所以 `total` 是总块数（其他按计数报进度的任务恒为空）。没有错误码的失败（断线、超时）直接判任务失败，
+  同导入的 `classify_restore_error`。
+- **结果不加字段**：`TaskEventItem::BitCount { ones, bytes }` 只在完成事件里出现，不往 `TaskStatusSnapshot` 加
+  「1 的个数」——那会污染所有任务。有块失败时 `ones` 只是下界，完成摘要（`bitcount_completed_message`）写出
+  失败块数与第一条原因，前端标「计数不完整」。
+- **分块不是原子的**：计数期间别人的写入可能只计入一部分，前端在结果旁如实标注「分块计数」。值被写短了，
+  越界的块回 0，不算失败。
+
+e2e：`tests/redis_bitmap.rs` 的 `chunked_bitcount_adds_up_to_the_whole_value`（1 压在块边界两侧，分块之和等于整值
+`BITCOUNT`），主体 `count_bits_in_chunks` 与任务外壳分开，理由同「只读，主体与任务外壳分开」。
 
 ## 试算
 

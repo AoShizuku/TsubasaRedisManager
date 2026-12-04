@@ -392,6 +392,12 @@ pub enum TaskEventItem {
     File {
         path: String,
     },
+    /// 位图全量计数（`bitcount` 任务）的结果，只在完成事件里出现。
+    /// `bytes` 是启动时 `STRLEN` 定下、实际分块数过的长度。
+    BitCount {
+        ones: u64,
+        bytes: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

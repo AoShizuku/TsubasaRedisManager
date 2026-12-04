@@ -322,6 +322,40 @@ pub async fn redis_get_stream_groups(
     values::get_stream_groups(state.inner(), &connection_id, &key).await
 }
 
+/// `XINFO CONSUMERS`。组名是原始字节的 base64，与 `StreamGroup.name` 往返。
+#[tauri::command]
+pub async fn redis_get_stream_consumers(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    group_base64: String,
+) -> AppResult<Vec<values::StreamConsumer>> {
+    values::get_stream_consumers(state.inner(), &connection_id, &key, &group_base64).await
+}
+
+/// `XPENDING key group` 的汇总：条数、ID 范围、每个消费者持有多少。
+#[tauri::command]
+pub async fn redis_get_stream_pending_summary(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    group_base64: String,
+) -> AppResult<values::StreamPendingSummary> {
+    values::get_stream_pending_summary(state.inner(), &connection_id, &key, &group_base64).await
+}
+
+/// PEL 明细，ID 区间分页（与条目分页同一个开区间语义）。`minIdleMs` 依赖能力 `xpendingIdle`。
+#[tauri::command]
+pub async fn redis_get_stream_pending(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    group_base64: String,
+    query: values::StreamPendingQuery,
+) -> AppResult<Vec<values::StreamPendingEntry>> {
+    values::get_stream_pending(state.inner(), &connection_id, &key, &group_base64, &query).await
+}
+
 /// HLL 的估算基数（PFCOUNT）。对非 HLL 值原样透传服务端的 WRONGTYPE ——
 /// 前端靠这个错误进入"只读原始字节"的回退态。
 #[tauri::command]

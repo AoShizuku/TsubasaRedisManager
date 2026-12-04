@@ -122,13 +122,80 @@ pub struct StreamPage {
     pub total: u64,
 }
 
+/// `XINFO GROUPS` 的一行。
+///
+/// 组名、消费者名是任意字节，而且要原样发回服务端（`groupBase64` / `consumerBase64`），
+/// 所以读侧一律 `RedisText`、不截断 —— 与 Hash 字段名同一条规矩。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamGroup {
-    pub name: String,
+    pub name: RedisText,
     pub consumers: u64,
     pub pending: u64,
     pub last_delivered_id: String,
+    /// 组读到的逻辑计数（`entries-read`）。回复里有才填，不按版本号判断（7.0 起才有）；
+    /// 服务端算不出时回 nil，同样是 `None`。
+    pub entries_read: Option<u64>,
+    /// 还没投递给这个组的条目数（`lag`）。同上，服务端算不出时回 nil。
+    pub lag: Option<u64>,
+}
+
+/// `XINFO CONSUMERS` 的一行。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamConsumer {
+    pub name: RedisText,
+    pub pending: u64,
+    /// `idle` 原值。7.2 起是「距上次尝试交互」（读到空也算），之前是「距上次被投递」——
+    /// 同一个字段名，含义随服务端变，界面不要替它解释成同一件事。
+    pub idle_ms: i64,
+    /// `inactive`（7.2 起才有）：距上次**成功**交互（真的读到或认领到消息）。
+    /// 回复里没有是 `None`；`-1` 是服务端说「从未成功交互过」。
+    pub inactive_ms: Option<i64>,
+}
+
+/// `XPENDING key group` 的汇总形式。PEL 为空时服务端回 `[0, nil, nil, nil]`。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamPendingSummary {
+    pub count: u64,
+    pub min_id: Option<String>,
+    pub max_id: Option<String>,
+    pub consumers: Vec<StreamPendingConsumer>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamPendingConsumer {
+    pub name: RedisText,
+    pub count: u64,
+}
+
+/// `XPENDING` 扩展形式的一行。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamPendingEntry {
+    pub id: String,
+    pub consumer: RedisText,
+    pub idle_ms: i64,
+    /// 投递次数。可能是 `i64::MAX`（`XNACK FATAL` 的标记），超出 JS 的安全整数。
+    pub deliveries: u64,
+}
+
+/// PEL 明细的一次查询。筛选（持有者、最小闲置）与区间一起变，所以打成一个参数。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamPendingQuery {
+    /// 与条目分页同一个语义：`-` / `+` / ID，`(` 前缀是开区间。
+    pub start: String,
+    pub end: String,
+    pub count: usize,
+    /// 只看这个消费者持有的。
+    #[serde(default)]
+    pub consumer_base64: Option<String>,
+    /// `XPENDING … IDLE`，能力 `xpendingIdle`。
+    #[serde(default)]
+    pub min_idle_ms: Option<u64>,
 }
 
 /* ── 参数解码 ─────────────────────────────────────────── */
@@ -1691,6 +1758,223 @@ pub async fn get_stream_entries(
     Ok(StreamPage { entries, total })
 }
 
+/* ── STREAM 消费组（只读） ────────────────────────────── */
+
+/// 一次 `redis_get_stream_pending` 最多取的 PEL 条数。PEL 可能有几十万条，界面按 ID 区间续页。
+const MAX_STREAM_PENDING_COUNT: usize = 1_000;
+
+/// `XINFO` 的一行是一串 field/value 对（RESP3 下是 map），字段顺序不保证，所以按名字取。
+/// 认不出的字段跳过：新版本会加字段（7.0 的 `entries-read`、7.2 的 `inactive`）。
+fn info_fields(row: redis::Value) -> Vec<(String, redis::Value)> {
+    let mut items = as_map_entries(row).into_iter();
+    let mut fields = Vec::new();
+    while let (Some(name), Some(value)) = (items.next(), items.next()) {
+        fields.push((plain_string(Some(&name)), value));
+    }
+    fields
+}
+
+fn rows_of(value: redis::Value) -> Vec<redis::Value> {
+    match value {
+        redis::Value::Array(items) => items,
+        _ => Vec::new(),
+    }
+}
+
+fn parse_xinfo_groups(value: redis::Value) -> Vec<StreamGroup> {
+    rows_of(value)
+        .into_iter()
+        .map(|row| {
+            let mut group = StreamGroup {
+                name: RedisText::default(),
+                consumers: 0,
+                pending: 0,
+                last_delivered_id: String::new(),
+                entries_read: None,
+                lag: None,
+            };
+            for (name, value) in info_fields(row) {
+                let value = Some(&value);
+                match name.as_str() {
+                    "name" => group.name = short_text(value),
+                    "consumers" => {
+                        group.consumers =
+                            crate::services::redis_values::optional_value::<u64>(value).unwrap_or(0)
+                    }
+                    "pending" => {
+                        group.pending =
+                            crate::services::redis_values::optional_value::<u64>(value).unwrap_or(0)
+                    }
+                    "last-delivered-id" => group.last_delivered_id = plain_string(value),
+                    "entries-read" => {
+                        group.entries_read =
+                            crate::services::redis_values::optional_value::<u64>(value)
+                    }
+                    "lag" => {
+                        group.lag = crate::services::redis_values::optional_value::<u64>(value)
+                    }
+                    _ => {}
+                }
+            }
+            group
+        })
+        .collect()
+}
+
+fn parse_xinfo_consumers(value: redis::Value) -> Vec<StreamConsumer> {
+    rows_of(value)
+        .into_iter()
+        .map(|row| {
+            let mut consumer = StreamConsumer {
+                name: RedisText::default(),
+                pending: 0,
+                idle_ms: 0,
+                inactive_ms: None,
+            };
+            for (name, value) in info_fields(row) {
+                let value = Some(&value);
+                match name.as_str() {
+                    "name" => consumer.name = short_text(value),
+                    "pending" => {
+                        consumer.pending =
+                            crate::services::redis_values::optional_value::<u64>(value).unwrap_or(0)
+                    }
+                    "idle" => {
+                        consumer.idle_ms =
+                            crate::services::redis_values::optional_value::<i64>(value).unwrap_or(0)
+                    }
+                    "inactive" => {
+                        consumer.inactive_ms =
+                            crate::services::redis_values::optional_value::<i64>(value)
+                    }
+                    _ => {}
+                }
+            }
+            consumer
+        })
+        .collect()
+}
+
+fn malformed_xpending(what: &str) -> AppError {
+    AppError::RedisCommandFailed(format!("XPENDING reply is malformed: {what}"))
+}
+
+/// 汇总形式 `[count, min-id, max-id, [[consumer, count]…]]`。PEL 为空时后三格是 nil。
+/// 每个消费者的条数在 RESP2 下是 bulk string，`optional_value` 一并吃掉。
+fn parse_xpending_summary(value: redis::Value) -> AppResult<StreamPendingSummary> {
+    let redis::Value::Array(parts) = value else {
+        return Err(malformed_xpending("summary is not an array"));
+    };
+    if parts.len() != 4 {
+        return Err(malformed_xpending("summary does not have four parts"));
+    }
+    let mut consumers = Vec::new();
+    for row in rows_of(parts[3].clone()) {
+        let pair = as_map_entries(row);
+        if pair.len() != 2 {
+            return Err(malformed_xpending(
+                "a consumer row is not a name/count pair",
+            ));
+        }
+        consumers.push(StreamPendingConsumer {
+            name: short_text(pair.first()),
+            count: crate::services::redis_values::optional_value::<u64>(pair.get(1)).unwrap_or(0),
+        });
+    }
+    Ok(StreamPendingSummary {
+        count: crate::services::redis_values::optional_value::<u64>(parts.first()).unwrap_or(0),
+        min_id: optional_bytes(parts.get(1)).map(|bytes| String::from_utf8_lossy(&bytes).into()),
+        max_id: optional_bytes(parts.get(2)).map(|bytes| String::from_utf8_lossy(&bytes).into()),
+        consumers,
+    })
+}
+
+/// 扩展形式，每行 `[id, consumer, idle-ms, deliveries]`。
+///
+/// 形状不对就报错而不是跳过：续页从最后一行的 ID 开排他，悄悄少一行会让界面以为读全了。
+fn parse_xpending_entries(value: redis::Value) -> AppResult<Vec<StreamPendingEntry>> {
+    let rows = match value {
+        redis::Value::Array(rows) => rows,
+        redis::Value::Nil => Vec::new(),
+        _ => return Err(malformed_xpending("the entry list is not an array")),
+    };
+    rows.into_iter()
+        .map(|row| {
+            let redis::Value::Array(cells) = row else {
+                return Err(malformed_xpending("an entry is not an array"));
+            };
+            if cells.len() != 4 {
+                return Err(malformed_xpending("an entry does not have four cells"));
+            }
+            let id = optional_bytes(cells.first())
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .ok_or_else(|| malformed_xpending("an entry has no ID"))?;
+            Ok(StreamPendingEntry {
+                id,
+                consumer: short_text(cells.get(1)),
+                idle_ms: crate::services::redis_values::optional_value::<i64>(cells.get(2))
+                    .unwrap_or(0),
+                deliveries: crate::services::redis_values::optional_value::<u64>(cells.get(3))
+                    .unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// 拼 `XPENDING key group [IDLE ms] start end count [consumer]`；`None` 表示区间必然为空。
+///
+/// `IDLE` 必须在 `start` 之前 —— 写在别处服务端会把它当成 ID 或消费者名。
+/// 开区间与条目分页同一条路径（`close_exclusive_bound`）：5.x / 6.0 不认 `(`。
+fn build_xpending(
+    key: &str,
+    group: &[u8],
+    start: &str,
+    end: &str,
+    count: usize,
+    consumer: Option<&[u8]>,
+    min_idle_ms: Option<u64>,
+) -> AppResult<Option<redis::Cmd>> {
+    if count == 0 || count > MAX_STREAM_PENDING_COUNT {
+        return Err(stream_fault(
+            "invalid_count",
+            format!(
+                "每次读取的待确认消息数必须在 1 至 {MAX_STREAM_PENDING_COUNT} 之间，收到 {count}"
+            ),
+        ));
+    }
+    let (Some(start), Some(end)) = (
+        close_exclusive_bound(start, true),
+        close_exclusive_bound(end, false),
+    ) else {
+        return Ok(None);
+    };
+    let mut command = redis::cmd("XPENDING");
+    command.arg(key).arg(group);
+    if let Some(idle) = min_idle_ms {
+        command.arg("IDLE").arg(idle);
+    }
+    command.arg(start).arg(end).arg(count);
+    if let Some(consumer) = consumer {
+        command.arg(consumer);
+    }
+    Ok(Some(command))
+}
+
+/// 读消费组时认得出的两种「对象不在了」：组被别处删掉（`NOGROUP`），key 被删掉
+/// （`XINFO` 回 `ERR no such key`；`XPENDING` 对不存在的 key 也回 `NOGROUP`）。
+/// 界面据此回到未选中 / 提示 key 已不存在，而不是展示英文原话。
+fn translate_group_read_error(error: AppError) -> AppError {
+    if let AppError::RedisCommandFailed(detail) = &error {
+        if detail.contains("NOGROUP") {
+            return stream_fault("no_group", "消费组不存在，可能已被删除");
+        }
+        if detail.to_ascii_lowercase().contains("no such key") {
+            return stream_fault("key_missing", "这个 Stream 已不存在");
+        }
+    }
+    error
+}
+
 pub async fn get_stream_groups(
     state: &AppState,
     connection_id: &str,
@@ -1701,45 +1985,100 @@ pub async fn get_stream_groups(
 
     let mut command = redis::cmd("XINFO");
     command.arg("GROUPS").arg(key);
-    let value = executor.query_raw(command).await?;
-    let rows = match value {
-        redis::Value::Array(items) => items,
-        _ => Vec::new(),
-    };
+    let value = executor
+        .query_raw(command)
+        .await
+        .map_err(translate_group_read_error)?;
+    Ok(parse_xinfo_groups(value))
+}
 
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            // 每一组是一串 field/value 对，字段顺序不保证，所以按名字取。
-            let fields = as_map_entries(row);
-            let mut group = StreamGroup {
-                name: String::new(),
-                consumers: 0,
-                pending: 0,
-                last_delivered_id: String::new(),
-            };
-            let mut index = 0;
-            while index + 1 < fields.len() {
-                let name = plain_string(fields.get(index));
-                let value = fields.get(index + 1);
-                match name.as_str() {
-                    "name" => group.name = plain_string(value),
-                    "consumers" => {
-                        group.consumers =
-                            crate::services::redis_values::optional_value::<u64>(value).unwrap_or(0)
-                    }
-                    "pending" => {
-                        group.pending =
-                            crate::services::redis_values::optional_value::<u64>(value).unwrap_or(0)
-                    }
-                    "last-delivered-id" => group.last_delivered_id = plain_string(value),
-                    _ => {}
-                }
-                index += 2;
-            }
-            group
-        })
-        .collect())
+/// `XINFO CONSUMERS`。只读会话也能读。
+pub async fn get_stream_consumers(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    group_base64: &str,
+) -> AppResult<Vec<StreamConsumer>> {
+    let group = decode_arg(group_base64)?;
+    let runtime = session_runtime(state, connection_id).await?;
+    let mut executor = runtime.executor.lock().await;
+
+    let mut command = redis::cmd("XINFO");
+    command.arg("CONSUMERS").arg(key).arg(group);
+    let value = executor
+        .query_raw(command)
+        .await
+        .map_err(translate_group_read_error)?;
+    Ok(parse_xinfo_consumers(value))
+}
+
+/// `XPENDING key group` 的汇总。
+pub async fn get_stream_pending_summary(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    group_base64: &str,
+) -> AppResult<StreamPendingSummary> {
+    let group = decode_arg(group_base64)?;
+    let runtime = session_runtime(state, connection_id).await?;
+    let mut executor = runtime.executor.lock().await;
+
+    let mut command = redis::cmd("XPENDING");
+    command.arg(key).arg(group);
+    let value = executor
+        .query_raw(command)
+        .await
+        .map_err(translate_group_read_error)?;
+    parse_xpending_summary(value)
+}
+
+/// PEL 明细，按 ID 升序、ID 区间分页。`minIdleMs` 依赖能力 `xpendingIdle`。
+pub async fn get_stream_pending(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    group_base64: &str,
+    query: &StreamPendingQuery,
+) -> AppResult<Vec<StreamPendingEntry>> {
+    let group = decode_arg(group_base64)?;
+    let consumer = query
+        .consumer_base64
+        .as_deref()
+        .map(decode_arg)
+        .transpose()?;
+    let command = build_xpending(
+        key,
+        &group,
+        &query.start,
+        &query.end,
+        query.count,
+        consumer.as_deref(),
+        query.min_idle_ms,
+    )?;
+
+    let runtime = session_runtime(state, connection_id).await?;
+    let by_idle = query.min_idle_ms.is_some();
+    if by_idle {
+        capabilities::require(&runtime, CapabilityId::XpendingIdle)?;
+    }
+    let Some(command) = command else {
+        return Ok(Vec::new());
+    };
+    let mut executor = runtime.executor.lock().await;
+    let result = executor.query_raw(command).await;
+    let value = if by_idle {
+        capabilities::guard(
+            state,
+            connection_id,
+            &runtime,
+            CapabilityId::XpendingIdle,
+            result,
+        )
+    } else {
+        result
+    }
+    .map_err(translate_group_read_error)?;
+    parse_xpending_entries(value)
 }
 
 /* ── STREAM 写入 ──────────────────────────────────────── */
@@ -3397,6 +3736,278 @@ mod tests {
         assert_eq!(
             text_from_bytes_limited(&value, FULL_VALUE_LIMIT).total_bytes,
             None
+        );
+    }
+
+    /* ── Stream 消费组（只读） ────────────────────────── */
+
+    fn int(value: i64) -> redis::Value {
+        redis::Value::Int(value)
+    }
+
+    fn info_row(pairs: Vec<(&str, redis::Value)>) -> redis::Value {
+        redis::Value::Array(
+            pairs
+                .into_iter()
+                .flat_map(|(name, value)| [bulk(name.as_bytes()), value])
+                .collect(),
+        )
+    }
+
+    /// Redis 5 只有四个字段，7.0 加 `entries-read` / `lag`（`lag` 可以是 nil），新版本还会再加。
+    #[test]
+    fn xinfo_groups_fill_entries_read_and_lag_only_when_the_reply_has_them() {
+        let reply = redis::Value::Array(vec![
+            info_row(vec![
+                ("name", bulk(b"old")),
+                ("consumers", int(2)),
+                ("pending", int(5)),
+                ("last-delivered-id", bulk(b"7-1")),
+            ]),
+            info_row(vec![
+                ("name", bulk(b"new")),
+                ("consumers", int(0)),
+                ("pending", int(0)),
+                ("last-delivered-id", bulk(b"0-0")),
+                ("entries-read", int(3)),
+                ("lag", redis::Value::Nil),
+                ("some-future-field", bulk(b"x")),
+            ]),
+            info_row(vec![
+                ("lag", int(4)),
+                ("entries-read", redis::Value::Nil),
+                ("name", bulk(&[0xff, 0x00])),
+            ]),
+        ]);
+        let groups = parse_xinfo_groups(reply);
+        assert_eq!(groups.len(), 3);
+
+        assert_eq!(groups[0].name.text.as_deref(), Some("old"));
+        assert_eq!((groups[0].consumers, groups[0].pending), (2, 5));
+        assert_eq!(groups[0].last_delivered_id, "7-1");
+        assert_eq!((groups[0].entries_read, groups[0].lag), (None, None));
+
+        assert_eq!((groups[1].entries_read, groups[1].lag), (Some(3), None));
+        assert_eq!((groups[2].entries_read, groups[2].lag), (None, Some(4)));
+        // 组名是字节：非 UTF-8 走 base64，不截断
+        assert_eq!(groups[2].name.text, None);
+        assert_eq!(groups[2].name.base64.as_deref(), Some("/wA="));
+        assert_eq!(groups[2].name.total_bytes, None);
+    }
+
+    #[test]
+    fn xinfo_reads_resp3_maps_like_flat_pairs() {
+        let reply = redis::Value::Array(vec![redis::Value::Map(vec![
+            (bulk(b"name"), bulk(b"g")),
+            (bulk(b"pending"), int(1)),
+            (bulk(b"lag"), int(0)),
+        ])]);
+        let groups = parse_xinfo_groups(reply);
+        assert_eq!(groups[0].name.text.as_deref(), Some("g"));
+        assert_eq!((groups[0].pending, groups[0].lag), (1, Some(0)));
+    }
+
+    /// 7.2 加了 `inactive`，-1 是「从未成功交互」，原样给出。
+    #[test]
+    fn xinfo_consumers_fill_inactive_only_when_the_reply_has_it() {
+        let reply = redis::Value::Array(vec![
+            info_row(vec![
+                ("name", bulk(b"alice")),
+                ("pending", int(2)),
+                ("idle", int(1500)),
+            ]),
+            info_row(vec![
+                ("name", bulk(&[0x1f, 0x8b])),
+                ("pending", int(0)),
+                ("idle", int(10)),
+                ("inactive", int(-1)),
+                ("some-future-field", int(9)),
+            ]),
+        ]);
+        let consumers = parse_xinfo_consumers(reply);
+        assert_eq!(consumers.len(), 2);
+        assert_eq!(consumers[0].name.text.as_deref(), Some("alice"));
+        assert_eq!((consumers[0].pending, consumers[0].idle_ms), (2, 1500));
+        assert_eq!(consumers[0].inactive_ms, None);
+        assert_eq!(consumers[1].name.base64.as_deref(), Some("H4s="));
+        assert_eq!(consumers[1].inactive_ms, Some(-1));
+    }
+
+    #[test]
+    fn an_empty_pel_summary_has_no_ids_and_no_consumers() {
+        let reply = redis::Value::Array(vec![
+            int(0),
+            redis::Value::Nil,
+            redis::Value::Nil,
+            redis::Value::Nil,
+        ]);
+        let summary = parse_xpending_summary(reply).unwrap();
+        assert_eq!(summary.count, 0);
+        assert_eq!((summary.min_id, summary.max_id), (None, None));
+        assert!(summary.consumers.is_empty());
+    }
+
+    /// 每个消费者的条数在 RESP2 下是 bulk string，不是整数。
+    #[test]
+    fn a_pel_summary_lists_each_holder_with_its_count() {
+        let reply = redis::Value::Array(vec![
+            int(3),
+            bulk(b"1-1"),
+            bulk(b"3-1"),
+            redis::Value::Array(vec![
+                redis::Value::Array(vec![bulk(b"alice"), bulk(b"2")]),
+                redis::Value::Array(vec![bulk(&[0xff]), int(1)]),
+            ]),
+        ]);
+        let summary = parse_xpending_summary(reply).unwrap();
+        assert_eq!(summary.count, 3);
+        assert_eq!(summary.min_id.as_deref(), Some("1-1"));
+        assert_eq!(summary.max_id.as_deref(), Some("3-1"));
+        assert_eq!(summary.consumers.len(), 2);
+        assert_eq!(summary.consumers[0].name.text.as_deref(), Some("alice"));
+        assert_eq!(summary.consumers[0].count, 2);
+        assert_eq!(summary.consumers[1].name.base64.as_deref(), Some("/w=="));
+        assert_eq!(summary.consumers[1].count, 1);
+
+        assert!(parse_xpending_summary(redis::Value::Nil).is_err());
+        assert!(parse_xpending_summary(redis::Value::Array(vec![int(0)])).is_err());
+    }
+
+    #[test]
+    fn pel_entries_parse_and_a_malformed_row_is_an_error_not_a_gap() {
+        let reply = redis::Value::Array(vec![
+            redis::Value::Array(vec![bulk(b"1-1"), bulk(b"alice"), int(9000), int(2)]),
+            redis::Value::Array(vec![bulk(b"2-1"), bulk(&[0xff]), int(5), int(i64::MAX)]),
+        ]);
+        let entries = parse_xpending_entries(reply).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].id, "1-1");
+        assert_eq!(entries[0].consumer.text.as_deref(), Some("alice"));
+        assert_eq!((entries[0].idle_ms, entries[0].deliveries), (9000, 2));
+        assert_eq!(entries[1].consumer.base64.as_deref(), Some("/w=="));
+        // XNACK FATAL 的标记
+        assert_eq!(entries[1].deliveries, i64::MAX as u64);
+
+        assert!(parse_xpending_entries(redis::Value::Array(Vec::new()))
+            .unwrap()
+            .is_empty());
+        let short = redis::Value::Array(vec![redis::Value::Array(vec![bulk(b"1-1"), bulk(b"a")])]);
+        assert!(parse_xpending_entries(short).is_err());
+        assert!(parse_xpending_entries(int(1)).is_err());
+    }
+
+    fn xpending_args(
+        start: &str,
+        end: &str,
+        consumer: Option<&[u8]>,
+        min_idle_ms: Option<u64>,
+    ) -> Vec<Vec<u8>> {
+        let command = build_xpending("events", b"g", start, end, 10, consumer, min_idle_ms)
+            .expect("count is in range")
+            .expect("range is not empty");
+        arg_bytes(&command)
+    }
+
+    fn strings(args: &[&str]) -> Vec<Vec<u8>> {
+        args.iter().map(|arg| arg.as_bytes().to_vec()).collect()
+    }
+
+    /// `IDLE` 必须在 `start` 之前，消费者在最后；名字按原始字节发。
+    #[test]
+    fn xpending_puts_idle_before_the_range_and_the_consumer_last() {
+        assert_eq!(
+            xpending_args("-", "+", None, None),
+            strings(&["XPENDING", "events", "g", "-", "+", "10"])
+        );
+        assert_eq!(
+            xpending_args("-", "+", None, Some(60_000)),
+            strings(&["XPENDING", "events", "g", "IDLE", "60000", "-", "+", "10"])
+        );
+        let mut expected = strings(&["XPENDING", "events", "g", "IDLE", "0", "-", "+", "10"]);
+        expected.push(vec![0xff, 0x00]);
+        assert_eq!(
+            xpending_args("-", "+", Some(&[0xff, 0x00]), Some(0)),
+            expected
+        );
+    }
+
+    /// 续页的 `(` 换成相邻 ID：5.x / 6.0 不认开区间。
+    #[test]
+    fn xpending_turns_exclusive_bounds_into_adjacent_ids() {
+        assert_eq!(
+            xpending_args("(5-3", "+", Some(b"c"), None),
+            strings(&["XPENDING", "events", "g", "5-4", "+", "10", "c"])
+        );
+        assert_eq!(
+            xpending_args("-", "(5-0", None, None),
+            strings(&[
+                "XPENDING",
+                "events",
+                "g",
+                "-",
+                "4-18446744073709551615",
+                "10"
+            ])
+        );
+        // 区间必然为空：不发命令
+        let empty = build_xpending("events", b"g", "-", "(0-0", 10, None, None).unwrap();
+        assert!(empty.is_none());
+    }
+
+    #[test]
+    fn xpending_count_must_be_within_one_page() {
+        for count in [0, MAX_STREAM_PENDING_COUNT + 1] {
+            let error = build_xpending("events", b"g", "-", "+", count, None, None)
+                .expect_err("count out of range");
+            assert_eq!(
+                error.payload().code,
+                "redis.stream_invalid_count",
+                "{count}"
+            );
+        }
+        assert!(build_xpending(
+            "events",
+            b"g",
+            "-",
+            "+",
+            MAX_STREAM_PENDING_COUNT,
+            None,
+            None
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn pending_query_deserializes_with_optional_filters_absent() {
+        let query: StreamPendingQuery =
+            serde_json::from_str(r#"{"start":"-","end":"+","count":100}"#).unwrap();
+        assert_eq!((query.consumer_base64, query.min_idle_ms), (None, None));
+        let query: StreamPendingQuery = serde_json::from_str(
+            r#"{"start":"(1-1","end":"+","count":5,"consumerBase64":"/w==","minIdleMs":1000}"#,
+        )
+        .unwrap();
+        assert_eq!(query.consumer_base64.as_deref(), Some("/w=="));
+        assert_eq!(query.min_idle_ms, Some(1000));
+    }
+
+    #[test]
+    fn vanished_groups_and_keys_are_translated() {
+        let code = |detail: &str| {
+            translate_group_read_error(AppError::RedisCommandFailed(detail.into()))
+                .payload()
+                .code
+        };
+        assert_eq!(
+            code("NOGROUP: No such key 'k' or consumer group 'g'"),
+            "redis.stream_no_group"
+        );
+        assert_eq!(
+            code("An error was signalled by the server - ResponseError: no such key"),
+            "redis.stream_key_missing"
+        );
+        assert_eq!(
+            code("WRONGTYPE Operation against a key"),
+            "redis.command_failed"
         );
     }
 

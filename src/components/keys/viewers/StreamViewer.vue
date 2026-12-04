@@ -568,10 +568,10 @@ function onTrimmed(deleted: number) {
       v-else
       :rows="groups"
       :columns="groupColumns"
-      :row-key="(row) => row.name"
+      :row-key="(row) => base64Of(row.name)"
       :selected-key="null"
     >
-      <template #name="{ row }"><span class="k">{{ row.name }}</span></template>
+      <template #name="{ row }"><span class="k">{{ textOf(row.name) }}</span></template>
       <template #consumers="{ row }"><span class="v num">{{ row.consumers }}</span></template>
       <template #pending="{ row }">
         <span class="v num" :style="row.pending > 0 ? 'color: var(--warn)' : undefined">

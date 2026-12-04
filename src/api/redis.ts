@@ -25,9 +25,13 @@ import type {
   MemoryAnalysisTaskOptions,
   RedisText,
   ServerMemory,
+  StreamConsumer,
   StreamFieldInput,
   StreamGroup,
   StreamPage,
+  StreamPendingEntry,
+  StreamPendingQuery,
+  StreamPendingSummary,
   StreamTrimStrategy,
   StringRange,
   SubscriptionTaskOptions,
@@ -193,8 +197,55 @@ export function getStreamEntries(
   })
 }
 
+/**
+ * `XINFO GROUPS`。组不存在或 key 已删时报 `redis.stream_no_group` / `redis.stream_key_missing`，
+ * 下面三个读组详情的命令同样如此。只读会话也能读。
+ */
 export function getStreamGroups(connectionId: string, key: string): Promise<StreamGroup[]> {
   return call('redis_get_stream_groups', { connectionId, key })
+}
+
+/** `XINFO CONSUMERS`。`groupBase64` 是 `base64Of(group.name)`。 */
+export function getStreamConsumers(
+  connectionId: string,
+  key: string,
+  groupBase64: string,
+): Promise<StreamConsumer[]> {
+  return call('redis_get_stream_consumers', { connectionId, key, groupBase64 })
+}
+
+/** `XPENDING key group` 的汇总：条数、ID 范围、每个消费者持有多少。 */
+export function getStreamPendingSummary(
+  connectionId: string,
+  key: string,
+  groupBase64: string,
+): Promise<StreamPendingSummary> {
+  return call('redis_get_stream_pending_summary', { connectionId, key, groupBase64 })
+}
+
+/**
+ * PEL 明细，按 ID 升序，ID 区间分页：续页的 `start` 是 `(` 加上一批最后一个 ID，后端换成相邻 ID
+ * （5.x / 6.0 不认 `(`）。`count` 1 … 1000。`minIdleMs` 依赖能力 `xpendingIdle`，
+ * 不可用时后端拒绝（`redis.capability_unsupported`）。
+ */
+export function getStreamPending(
+  connectionId: string,
+  key: string,
+  groupBase64: string,
+  query: StreamPendingQuery,
+): Promise<StreamPendingEntry[]> {
+  return call('redis_get_stream_pending', {
+    connectionId,
+    key,
+    groupBase64,
+    query: {
+      start: query.start,
+      end: query.end,
+      count: query.count,
+      consumerBase64: query.consumerBase64 ?? null,
+      minIdleMs: query.minIdleMs ?? null,
+    },
+  })
 }
 
 /* ── HyperLogLog（string 的子形态）────────────────────

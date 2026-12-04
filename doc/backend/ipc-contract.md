@@ -1,6 +1,6 @@
 # IPC 契约
 
-覆盖：`src-tauri/src/commands/`、`src-tauri/src/services/values.rs`、`src-tauri/src/services/redis_values.rs`、`src-tauri/src/models.rs`、`src-tauri/src/error.rs`（`StreamFailed`）、`src-tauri/tests/redis_stream_write.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_bitmap.rs`、`src/api/`、`src/types/ipc.ts`、`src/lib/redisText.ts`
+覆盖：`src-tauri/src/commands/`、`src-tauri/src/services/values.rs`、`src-tauri/src/services/redis_values.rs`、`src-tauri/src/models.rs`、`src-tauri/src/error.rs`（`StreamFailed`）、`src-tauri/tests/redis_stream_write.rs`、`src-tauri/tests/redis_stream_groups.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_bitmap.rs`、`src/api/`、`src/types/ipc.ts`、`src/lib/redisText.ts`
 
 前端与 Rust 之间的边界是一组**按类型划分的语义化命令**：前端说「取这个 hash 的下一页」，
 不说「发一条 `HSCAN`」。边界画在这里，是因为反过来的形状——前端拼命令、后端透传——
@@ -53,6 +53,8 @@
 写入命令的值参数一律是 base64 字节（`value_base64`、`field_base64`、`members_base64` 等）：
 Redis 的值是任意字节，JSON 字符串装不下非 UTF-8。hash 字段名同理——拿界面上显示的
 十六进制去 `HSET` / `HDEL`，写进去的是一个名叫 `1f 8b 08` 的新字段。
+Stream 的消费组名、消费者名也同理：读侧是 `RedisText`，发回服务端时是 `groupBase64` / `consumerBase64`，
+见「Stream 消费组读取」。
 
 key 名例外：IPC 上是 `String`，只支持 UTF-8。SCAN 的一页里出现非 UTF-8 的 key 名，
 整页报错（`connection::parse_scan_response`）。
@@ -235,6 +237,35 @@ HASH 字段 TTL 段，e2e 是 `tests/redis_hash_field_ttl.rs`。
   什么都不发。前端有同样的格式校验（`lib/streamWrite.ts`），后端这一道不能省。
 
 e2e：`tests/redis_stream_write.rs`，凡是两个版本都该成立的在 Redis 7 与 Redis 5 上各跑一次。
+
+## Stream 消费组读取
+
+实现在 `values.rs` 的「STREAM 消费组（只读）」段，都走 `session_runtime`，只读会话也能读。
+
+| 命令 | 形状 |
+|---|---|
+| `redis_get_stream_groups` | `(connectionId, key) → StreamGroup[]`：`{ name: RedisText, consumers, pending, lastDeliveredId, entriesRead, lag }`（`XINFO GROUPS`） |
+| `redis_get_stream_consumers` | `(connectionId, key, groupBase64) → StreamConsumer[]`：`{ name: RedisText, pending, idleMs, inactiveMs }`（`XINFO CONSUMERS`） |
+| `redis_get_stream_pending_summary` | `(connectionId, key, groupBase64) → StreamPendingSummary`：`{ count, minId, maxId, consumers: { name: RedisText, count }[] }`（`XPENDING key group`） |
+| `redis_get_stream_pending` | `(connectionId, key, groupBase64, query) → StreamPendingEntry[]`：`{ id, consumer: RedisText, idleMs, deliveries }`；`query` 是 `StreamPendingQuery { start, end, count, consumerBase64?, minIdleMs? }` |
+
+- **名字是字节。** 组名、消费者名是任意字节，而且要原样发回服务端，所以读侧是不截断的 `RedisText`
+  （`totalBytes` 恒为空），参数是 `groupBase64` / `consumerBase64`，与「写入参数是字节」同一条规矩。
+  前端的行键与参数一律 `base64Of(name)`，显示用 `textOf(name)`。
+- **版本差异按「回复里有就填」处理，不按版本号判断。** `entriesRead` / `lag` 是 7.0 加的字段，`lag` 在服务端算不出时
+  回 nil，两种情况都是 `null`；`inactiveMs` 是 7.2 加的，`-1` 表示从未成功交互过。7.2 同时改了 `idle` 的含义
+  （从「上次被投递」变成「上次尝试交互」），`idleMs` 是原值，不替它统一解释。XINFO 里认不出的字段跳过。
+- **PEL 明细按 ID 升序、ID 区间分页，与条目分页同一个语义。** 续页从上一批最后一个 ID 开排他，`(` 前缀由
+  `close_exclusive_bound` 换成相邻 ID（5.x / 6.0 不认 `(`），区间必然为空时不发命令。`count` 是 1 至
+  `MAX_STREAM_PENDING_COUNT`，越界报 `redis.stream_invalid_count`，什么都不发。回复形状不对时整次报错而不是跳过那一行：
+  续页从最后一行的 ID 接着读，悄悄少一行会让界面以为读全了。
+- **`minIdleMs` 是 `XPENDING` 的 `IDLE` 参数**，由能力 `xpendingIdle` 守入口并包 `guard`。`IDLE` 必须写在 `start`
+  之前（`build_xpending`），写在别处服务端会把它当成 ID 或消费者名。
+- **`deliveries` 可能是 `LLONG_MAX`**（`XNACK FATAL` 的标记），超出 JS 的安全整数，到前端已经失真。
+- **对象不在了有专门的 code**（`translate_group_read_error`）：组被删掉是 `redis.stream_no_group`；key 被删掉时
+  `XINFO` 报 `redis.stream_key_missing`，而 `XPENDING` 对不存在的 key 回的也是 `NOGROUP`，得到 `redis.stream_no_group`。
+
+e2e：`tests/redis_stream_groups.rs`，老语法在 Redis 7 与 Redis 5 上各跑一次；非 UTF-8 的组名与消费者名用旁路直连按字节造。
 
 ## 位图
 

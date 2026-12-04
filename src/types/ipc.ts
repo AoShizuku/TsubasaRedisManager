@@ -198,6 +198,7 @@ export const CAPABILITY_IDS = {
   xtrimMinId: 'xtrimMinId',
   hashFieldTtl: 'hashFieldTtl',
   hashSetEx: 'hashSetEx',
+  xpendingIdle: 'xpendingIdle',
 } as const
 export type CapabilityId = (typeof CAPABILITY_IDS)[keyof typeof CAPABILITY_IDS]
 
@@ -466,11 +467,65 @@ export interface StreamFieldInput {
 /** XTRIM 的两种方式：`maxLen` 保留最新 N 条，`minId` 删除早于某 ID 的条目。 */
 export type StreamTrimStrategy = 'maxLen' | 'minId'
 
+/**
+ * `XINFO GROUPS` 的一行。组名是任意字节、要原样发回服务端：行键与命令参数用 `base64Of(name)`
+ * （`groupBase64`），显示用 `textOf(name)`。不截断，`totalBytes` 恒为 null。
+ */
 export interface StreamGroup {
-  name: string
+  name: RedisText
   consumers: number
   pending: number
   lastDeliveredId: string
+  /** `entries-read`：回复里有才有（7.0 起），服务端算不出时也是 null。 */
+  entriesRead: number | null
+  /** `lag`：还没投递给这个组的条目数。同上，服务端算不出时是 null。 */
+  lag: number | null
+}
+
+/** `XINFO CONSUMERS` 的一行。 */
+export interface StreamConsumer {
+  /** 原样发回时用 `base64Of(name)`（`consumerBase64`）。 */
+  name: RedisText
+  pending: number
+  /**
+   * `idle` 原值。7.2 起是「距上次尝试交互」，之前是「距上次被投递」——字段名相同、含义随服务端变。
+   */
+  idleMs: number
+  /** `inactive`（7.2 起）：距上次成功交互。null = 回复里没有；-1 = 从未成功交互过。 */
+  inactiveMs: number | null
+}
+
+/** `XPENDING key group` 的汇总。PEL 为空时 `minId` / `maxId` 为 null、`consumers` 为空。 */
+export interface StreamPendingSummary {
+  count: number
+  minId: string | null
+  maxId: string | null
+  consumers: { name: RedisText; count: number }[]
+}
+
+/** PEL 明细的一行。 */
+export interface StreamPendingEntry {
+  id: string
+  consumer: RedisText
+  idleMs: number
+  /**
+   * 投递次数。可能是 `LLONG_MAX`（`XNACK FATAL` 的标记），超出 `Number.MAX_SAFE_INTEGER`，
+   * 到 JS 里已经失真，不要当精确数字展示。
+   */
+  deliveries: number
+}
+
+/** `redis_get_stream_pending` 的查询：ID 区间 + 筛选，改筛选即重读。 */
+export interface StreamPendingQuery {
+  /** `-` / `+` / ID；续页从上一批最后一个 ID 开排他：`(${lastId}`。 */
+  start: string
+  end: string
+  /** 1 … 1000，越界后端报 `redis.stream_invalid_count`。 */
+  count: number
+  /** 只看这个消费者持有的：`base64Of(consumer.name)`。 */
+  consumerBase64?: string | null
+  /** `XPENDING … IDLE`，依赖能力 xpendingIdle。 */
+  minIdleMs?: number | null
 }
 
 /**

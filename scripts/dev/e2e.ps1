@@ -15,7 +15,7 @@ $ErrorActionPreference = 'Stop'
 $Standalone = 6399
 $AuthPort = 6398
 $LegacyPort = 6397
-# 能力探测矩阵（tests/redis_capabilities.rs；Redis 5 也是 tests/redis_stream_write.rs 的老语法基线，
+# 能力探测矩阵（tests/redis_capabilities.rs；Redis 5 也是 tests/redis_stream_write.rs 与 tests/redis_stream_groups.rs 的老语法基线，
 # Redis 8 / Valkey 9 / Dragonfly 也是 tests/redis_hash_save.rs 与 tests/redis_hash_field_ttl.rs 的字段 TTL 样本）：身份字段与能力结论只能对着真实服务端定
 $Matrix = [ordered]@{
     'tsubasa-redis5'    = @{ Port = 6396; Image = 'redis:5-alpine';                                    Cli = 'redis-cli';  Args = @('redis-server', '--save', '', '--appendonly', 'no') }
@@ -105,7 +105,7 @@ $env:PHASE2_STANDALONE_PORT = "$Standalone"
 $env:PHASE2_CLUSTER_PORT = "$ClusterSeed"
 
 $failed = @()
-foreach ($t in @('redis_basic', 'redis_values', 'redis_key_write', 'redis_phase3a', 'redis_phase3b', 'redis_phase4c', 'redis_phase5a', 'redis_phase5b', 'redis_import_export', 'redis_capabilities', 'redis_hash_save', 'redis_hash_field_ttl', 'redis_stream_write', 'redis_bitmap')) {
+foreach ($t in @('redis_basic', 'redis_values', 'redis_key_write', 'redis_phase3a', 'redis_phase3b', 'redis_phase4c', 'redis_phase5a', 'redis_phase5b', 'redis_import_export', 'redis_capabilities', 'redis_hash_save', 'redis_hash_field_ttl', 'redis_stream_write', 'redis_stream_groups', 'redis_bitmap')) {
     Write-Host "`n--- $t ---"
     cargo test --manifest-path "$Root/src-tauri/Cargo.toml" --test $t -- --ignored
     if ($LASTEXITCODE -ne 0) { $failed += $t }

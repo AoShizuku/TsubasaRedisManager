@@ -1,6 +1,6 @@
 # IPC 契约
 
-覆盖：`src-tauri/src/commands/`、`src-tauri/src/services/values.rs`、`src-tauri/src/services/redis_values.rs`、`src-tauri/src/models.rs`、`src-tauri/src/error.rs`（`StreamFailed`）、`src-tauri/tests/redis_stream_write.rs`、`src-tauri/tests/redis_stream_groups.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_bitmap.rs`、`src/api/`、`src/types/ipc.ts`、`src/lib/redisText.ts`
+覆盖：`src-tauri/src/commands/`、`src-tauri/src/services/values.rs`、`src-tauri/src/services/redis_values.rs`、`src-tauri/src/models.rs`、`src-tauri/src/error.rs`（`StreamFailed`、`InvalidKey`）、`src-tauri/tests/redis_binary_keys.rs`（单 key 命令、元信息的槽位）、`src-tauri/tests/redis_stream_write.rs`、`src-tauri/tests/redis_stream_groups.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_bitmap.rs`、`src/api/`、`src/types/ipc.ts`、`src/lib/redisText.ts`
 
 前端与 Rust 之间的边界是一组**按类型划分的语义化命令**：前端说「取这个 hash 的下一页」，
 不说「发一条 `HSCAN`」。边界画在这里，是因为反过来的形状——前端拼命令、后端透传——
@@ -66,14 +66,14 @@ key 名也是同一类东西——要原样发回服务端的标识符，所以�
 | 模式参数（`pattern`、`patterns`） | 不在此列，仍是文本 |
 
 - 命令边界统一用 `redis_values::decode_key` 解码，非法 base64 报 `redis.invalid_key`、什么都不发；
-  服务层收字节（公开函数收 `impl AsRef<[u8]>`，内部收 `&[u8]`）。
+  服务层只见字节。
 - 扫描按字节读（`connection::parse_scan_response`），没有 UTF-8 检查：一个二进制 key 不能让同一页的其他 key
   跟着消失，批量任务也不能因为扫到它就失败。
 - 回给前端的 key 一律 `text_from_bytes` 构造。错误文案与日志里出现 key 时只做有损显示，不拿它发命令。
 - 前端拿 key 做身份、做显示的规则在 `src/lib/redisKey.ts`，见 [frontend/key-tree](../frontend/key-tree.md)「二进制 key」。
 
 参数一律 base64 而不是 `string | { base64 }` 的非标签联合：后者让 UTF-8 的 key 在 IPC 上一个字节都不变，
-但它是第四种形状，读契约的人要多记一条只适用于 key 的规矩；模板字符串 `` `${key}` `` 遇到对象也不报错，
+但值、字段名、消费组名都已经是「读侧 `RedisText`、参数 base64」，key 另用一种形状，读契约的人就要多记一条只适用于 key 的规矩；模板字符串 `` `${key}` `` 遇到对象也不报错，
 只会悄悄变成 `[object Object]`。参数名就叫 `keyBase64`，把一个显示用的字符串传过去时名字本身就在提醒。
 
 代价是 IPC 变大一点：一个 `KeyEntry` 的 key 从 `"user:1"` 变成 `{"text":"user:1","base64":null,"totalBytes":null}`，
@@ -271,10 +271,10 @@ e2e：`tests/redis_stream_write.rs`，凡是两个版本都该成立的在 Redis
 
 | 命令 | 形状 |
 |---|---|
-| `redis_get_stream_groups` | `(connectionId, key) → StreamGroup[]`：`{ name: RedisText, consumers, pending, lastDeliveredId, entriesRead, lag }`（`XINFO GROUPS`） |
-| `redis_get_stream_consumers` | `(connectionId, key, groupBase64) → StreamConsumer[]`：`{ name: RedisText, pending, idleMs, inactiveMs }`（`XINFO CONSUMERS`） |
-| `redis_get_stream_pending_summary` | `(connectionId, key, groupBase64) → StreamPendingSummary`：`{ count, minId, maxId, consumers: { name: RedisText, count }[] }`（`XPENDING key group`） |
-| `redis_get_stream_pending` | `(connectionId, key, groupBase64, query) → StreamPendingPage { entries: StreamPendingEntry[], next }`：行是 `{ id, consumer: RedisText, idleMs, deliveries }`；`query` 是 `StreamPendingQuery { start, end, count, consumerBase64?, minIdleMs? }` |
+| `redis_get_stream_groups` | `(connectionId, keyBase64) → StreamGroup[]`：`{ name: RedisText, consumers, pending, lastDeliveredId, entriesRead, lag }`（`XINFO GROUPS`） |
+| `redis_get_stream_consumers` | `(connectionId, keyBase64, groupBase64) → StreamConsumer[]`：`{ name: RedisText, pending, idleMs, inactiveMs }`（`XINFO CONSUMERS`） |
+| `redis_get_stream_pending_summary` | `(connectionId, keyBase64, groupBase64) → StreamPendingSummary`：`{ count, minId, maxId, consumers: { name: RedisText, count }[] }`（`XPENDING key group`） |
+| `redis_get_stream_pending` | `(connectionId, keyBase64, groupBase64, query) → StreamPendingPage { entries: StreamPendingEntry[], next }`：行是 `{ id, consumer: RedisText, idleMs, deliveries }`；`query` 是 `StreamPendingQuery { start, end, count, consumerBase64?, minIdleMs? }` |
 
 - **名字是字节。** 组名、消费者名是任意字节，而且要原样发回服务端，所以读侧是不截断的 `RedisText`
   （`totalBytes` 恒为空），参数是 `groupBase64` / `consumerBase64`，与「写入参数是字节」同一条规矩。
@@ -311,8 +311,8 @@ PEL 验证；已释放条目的判法在 Redis 8 上与服务端自己的 `IDLE`
 
 | 命令 | 形状 |
 |---|---|
-| `redis_stream_ack` | `(connectionId, key, groupBase64, ids) → number`：`XACK`，返回实际确认数 |
-| `redis_stream_claim` | `(connectionId, key, groupBase64, consumerBase64, minIdleMs, ids) → string[]`：`XCLAIM … JUSTID`，返回认领到的 ID |
+| `redis_stream_ack` | `(connectionId, keyBase64, groupBase64, ids) → number`：`XACK`，返回实际确认数 |
+| `redis_stream_claim` | `(connectionId, keyBase64, groupBase64, consumerBase64, minIdleMs, ids) → string[]`：`XCLAIM … JUSTID`，返回认领到的 ID |
 
 - **ID 校验、上限、分块、中途失败与 `XDEL` 一致**（见「Stream 写命令」）：只收完整 ID，一次至多 `MAX_STREAM_BATCH_IDS` 个，
   按 `STREAM_ID_CHUNK` 分块；第一块失败原样返回，之后失败报 `redis.stream_ack_partial` / `redis.stream_claim_partial`，
@@ -344,10 +344,10 @@ e2e：`tests/redis_stream_groups.rs`，凡是两个版本都该成立的在 Redi
 
 | 命令 | 形状 |
 |---|---|
-| `redis_stream_create_group` | `(connectionId, key, groupBase64, startId)`：`XGROUP CREATE` |
-| `redis_stream_destroy_group` | `(connectionId, key, groupBase64) → bool`：`XGROUP DESTROY`，组是否存在过 |
-| `redis_stream_set_group_id` | `(connectionId, key, groupBase64, id)`：`XGROUP SETID` |
-| `redis_stream_delete_consumer` | `(connectionId, key, groupBase64, consumerBase64) → number`：`XGROUP DELCONSUMER`，随之从 PEL 抹掉的待确认数 |
+| `redis_stream_create_group` | `(connectionId, keyBase64, groupBase64, startId)`：`XGROUP CREATE` |
+| `redis_stream_destroy_group` | `(connectionId, keyBase64, groupBase64) → bool`：`XGROUP DESTROY`，组是否存在过 |
+| `redis_stream_set_group_id` | `(connectionId, keyBase64, groupBase64, id)`：`XGROUP SETID` |
+| `redis_stream_delete_consumer` | `(connectionId, keyBase64, groupBase64, consumerBase64) → number`：`XGROUP DELCONSUMER`，随之从 PEL 抹掉的待确认数 |
 
 - **位置只收三种形态**（`check_group_position`）：`$`（末尾）、`0`（开头）、完整的 `<ms>-<seq>`，建组起点与 `SETID`
   共用。服务端还收只写毫秒的 `<ms>`（按 `<ms>-0`），界面不用，拼命令时就拒绝（`redis.stream_invalid_id`）。
@@ -379,8 +379,8 @@ e2e：`tests/redis_stream_groups.rs`，在 Redis 7 与 Redis 5 上各跑一次�
 
 | 命令 | 形状 |
 |---|---|
-| `redis_stream_autoclaim` | `(connectionId, key, groupBase64, consumerBase64, minIdleMs, start, limit) → StreamAutoclaimResult { claimed: string[], deleted: string[], next }`：`XAUTOCLAIM … JUSTID` |
-| `redis_stream_nack` | `(connectionId, key, groupBase64, ids, mode) → number`：`XNACK key group MODE IDS n id…`，`mode` 是 `silent` / `fail` / `fatal`，返回放回 PEL 的条数 |
+| `redis_stream_autoclaim` | `(connectionId, keyBase64, groupBase64, consumerBase64, minIdleMs, start, limit) → StreamAutoclaimResult { claimed: string[], deleted: string[], next }`：`XAUTOCLAIM … JUSTID` |
+| `redis_stream_nack` | `(connectionId, keyBase64, groupBase64, ids, mode) → number`：`XNACK key group MODE IDS n id…`，`mode` 是 `silent` / `fail` / `fatal`，返回放回 PEL 的条数 |
 
 - **两者都由能力守入口并包 `guard`**：`xautoclaim`（6.2 起）、`xnack`（Redis 8.8 起），命令级判据，见
   [capabilities](capabilities.md)「功能入口守卫」。
@@ -430,8 +430,8 @@ Redis 7 上被拒绝、判错时降级；只读会话两者都拒绝。
 
 | 命令 | 形状 |
 |---|---|
-| `redis_stream_ack_delete` | `(connectionId, key, groupBase64, ids, policy) → StreamDeleteOutcome[]`：`XACKDEL key group POLICY IDS n id…` |
-| `redis_stream_delete_ex` | `(connectionId, key, ids, policy) → StreamDeleteOutcome[]`：`XDELEX key POLICY IDS n id…` |
+| `redis_stream_ack_delete` | `(connectionId, keyBase64, groupBase64, ids, policy) → StreamDeleteOutcome[]`：`XACKDEL key group POLICY IDS n id…` |
+| `redis_stream_delete_ex` | `(connectionId, keyBase64, ids, policy) → StreamDeleteOutcome[]`：`XDELEX key POLICY IDS n id…` |
 | `redis_stream_trim` | 多一个可选 `policy`，写在阈值之后：`XTRIM key MAXLEN [~] n POLICY` |
 
 `policy`（`StreamRefPolicy`）：
@@ -479,10 +479,10 @@ BITMAP 段；全量计数另有任务 `bitcount`，见 [tasks](tasks.md)「位�
 
 | 命令 | 形状 |
 |---|---|
-| `redis_get_string_range` | `(connectionId, key, offset, length) → StringRange { strlen, data }` |
-| `redis_set_bit` | `(connectionId, key, offset, value) → 原值` |
-| `redis_bitpos` | `(connectionId, key, bit, startByte) → BitposResult { position?, scannedToByte, strlen }` |
-| `redis_bitcount` | `(connectionId, key) → 1 的个数` |
+| `redis_get_string_range` | `(connectionId, keyBase64, offset, length) → StringRange { strlen, data }` |
+| `redis_set_bit` | `(connectionId, keyBase64, offset, value) → 原值` |
+| `redis_bitpos` | `(connectionId, keyBase64, bit, startByte) → BitposResult { position?, scannedToByte, strlen }` |
+| `redis_bitcount` | `(connectionId, keyBase64) → 1 的个数` |
 
 - **都是单 key 命令**，pipeline 一律 `PipelineTarget::Key`，集群下不涉及按节点分组与 CROSSSLOT。
 - **窗口不是截断。** `redis_get_string_range` 是 `STRLEN` + `GETRANGE offset (offset+length-1)` 一个 pipeline，

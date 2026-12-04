@@ -4,8 +4,9 @@
 
 ## 下一版
 
-- **Hash 字段 TTL**——随功能登记能力 `hashFieldTtl`（`Command(HEXPIRE)`，未知时禁用），
-  见 [backend/capabilities](backend/capabilities.md)「新增一项能力」与 backlog「Redis 8 新类型与能力」。
+- **Hash 字段 TTL**——能力 `hashFieldTtl`（`Argument { HPERSIST, since: Redis 7.4 / Valkey 9.0 }`，未知时禁用）
+  与 `hashSetEx` 已随 Hash 保存登记，界面按 `hashFieldTtl.usable` 开放，见 [backend/capabilities](backend/capabilities.md)
+  「Hash 保存」与 backlog「Redis 8 新类型与能力」。
 
 ## 再下一版
 

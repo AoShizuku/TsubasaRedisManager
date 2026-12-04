@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 pub use super::clone_task::{get_clone_task, start_clone_task};
 use crate::error::{AppError, AppResult};
 use crate::models::{RedisText, TtlCondition, TtlMode};
-use crate::services::capabilities::{self, CapabilityId, CapabilityState};
+use crate::services::capabilities::{self, Capability, CapabilityId, CapabilityState};
 use crate::services::connection::{session_runtime, writable_runtime};
 use crate::services::executor::{PipelineTarget, RedisExecutor};
 use crate::services::redis_values::{
@@ -450,6 +450,121 @@ pub async fn get_hash_entries(
     })
 }
 
+/// Hash 字段的写法。保存与改名各自按能力选一条，见 doc/backend/capabilities.md「Hash 保存」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HashWritePath {
+    /// `HSETEX key KEEPTTL FIELDS 1 field value`（只用于保存）。
+    SetEx,
+    /// 裸 `HSET`（改名是 `HSET` 新 + `HDEL` 旧）：服务端不可能有字段 TTL。
+    Plain,
+    /// `SET_HASH_FIELD_KEEP_TTL_SCRIPT` / `RENAME_HASH_FIELD_SCRIPT`。
+    Script,
+    /// 字段上可能有 TTL，又没有能保住它的写法：拒绝，**绝不退回裸 `HSET`**。
+    Refuse,
+}
+
+/// 判 `hashFieldTtl` 的 **state** 而不是 `usable`：它未知时禁用，但未知的服务端上字段可能真有 TTL，
+/// 只有确定不支持时裸 `HSET` 才不会清掉什么。
+fn hash_save_path(
+    set_ex: &Capability,
+    field_ttl: &Capability,
+    scripting: &Capability,
+) -> HashWritePath {
+    if set_ex.usable {
+        HashWritePath::SetEx
+    } else if field_ttl.state == CapabilityState::Unsupported {
+        HashWritePath::Plain
+    } else if scripting.usable {
+        HashWritePath::Script
+    } else {
+        HashWritePath::Refuse
+    }
+}
+
+/// 改名没有对应的单条命令（`HSETEX` 只能保留同一个字段自己的 TTL），能用脚本就用脚本：
+/// 原子，且新字段继承旧字段的到期时刻。
+fn hash_rename_path(field_ttl: &Capability, scripting: &Capability) -> HashWritePath {
+    if scripting.usable {
+        HashWritePath::Script
+    } else if field_ttl.state == CapabilityState::Unsupported {
+        HashWritePath::Plain
+    } else {
+        HashWritePath::Refuse
+    }
+}
+
+/// 两段脚本共用的开头：读出字段 `ARGV[1]` 的到期时刻，定下之后怎么把它写回去。
+///
+/// - `HPEXPIRETIME` 被回「不认识这条命令」= 服务端没有字段 TTL，按没有 TTL 写。其他错误
+///   （权限、`WRONGTYPE`）原样抛出 —— ACL 禁了读 TTL 却放行 `HSET` 的用户，吞掉错误照样写
+///   就是静默清掉 TTL。只认 `unknown command`（Dragonfly）与 `Unknown Redis command`（Redis
+///   脚本内），不单独认 `unknown`：用户名叫 unknown 的权限拒绝里也有这个词。
+/// - 写回用 `HPEXPIREAT` 绝对时刻，精确到毫秒，改名也不续命。动数据之前先在原字段上按原值
+///   重设一次确认它可用：脚本没有回滚，写到一半才报错会留下一个没有 TTL 的字段。
+///   Dragonfly 没有 `HPEXPIREAT`，退到 `HTTL` 读剩余秒数、`HEXPIRE` 写回（它的字段 TTL 本来就是秒级）。
+macro_rules! hash_field_expiry_prelude {
+    () => {
+        r#"
+local function unknown_command(err)
+  local message = string.lower(err)
+  return string.find(message, 'unknown command', 1, true) ~= nil
+    or string.find(message, 'unknown redis command', 1, true) ~= nil
+end
+local at = 0
+local seconds = nil
+local current = redis.pcall('HPEXPIRETIME', KEYS[1], 'FIELDS', 1, ARGV[1])
+if type(current) == 'table' and current.err then
+  if not unknown_command(current.err) then return current end
+elseif type(current) == 'table' and type(current[1]) == 'number' then
+  at = current[1]
+end
+if at > 0 then
+  local probe = redis.pcall('HPEXPIREAT', KEYS[1], at, 'FIELDS', 1, ARGV[1])
+  if type(probe) == 'table' and probe.err then
+    if not unknown_command(probe.err) then return probe end
+    seconds = redis.call('HTTL', KEYS[1], 'FIELDS', 1, ARGV[1])[1]
+    if seconds < 1 then seconds = 1 end
+  end
+end
+local function restore(field)
+  if at <= 0 then return end
+  if seconds then
+    redis.call('HEXPIRE', KEYS[1], seconds, 'FIELDS', 1, field)
+  else
+    redis.call('HPEXPIREAT', KEYS[1], at, 'FIELDS', 1, field)
+  end
+end
+"#
+    };
+}
+
+/// `HSETEX` 不可用、字段上又可能有 TTL 时的保存：读到期时刻 → `HSET` → 写回。
+/// `KEYS[1]` key，`ARGV[1]` 字段，`ARGV[2]` 值。必须是脚本，理由同 `SET_KEEP_TTL_SCRIPT`。
+const SET_HASH_FIELD_KEEP_TTL_SCRIPT: &str = concat!(
+    hash_field_expiry_prelude!(),
+    r#"
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+restore(ARGV[1])
+return 1
+"#
+);
+
+/// 改名：删旧字段、写新字段与新值，新字段继承旧字段的到期时刻。
+/// `KEYS[1]` key，`ARGV[1]` 旧字段，`ARGV[2]` 新字段，`ARGV[3]` 值。
+///
+/// 先写新的再删旧的：旧字段是唯一一个字段时，先删会连 key 一起删掉，key 的 TTL 也就没了。
+const RENAME_HASH_FIELD_SCRIPT: &str = concat!(
+    hash_field_expiry_prelude!(),
+    r#"
+redis.call('HSET', KEYS[1], ARGV[2], ARGV[3])
+restore(ARGV[2])
+redis.call('HDEL', KEYS[1], ARGV[1])
+return 1
+"#
+);
+
+/// 保存（也用于新增）只更新值，原样保留该字段原有的过期时间 —— 覆盖字段值的 `HSET` 会清掉
+/// 字段 TTL（Redis 7.4+ / Valkey 9 / Dragonfly）。路径见 `hash_save_path`。
 pub async fn set_hash_field(
     state: &AppState,
     connection_id: &str,
@@ -460,10 +575,125 @@ pub async fn set_hash_field(
     let field = decode_arg(field_base64)?;
     let value = decode_arg(value_base64)?;
     let runtime = writable_runtime(state, connection_id, "HSET").await?;
+    let scripting = runtime.capability(CapabilityId::Scripting);
+    let path = hash_save_path(
+        &runtime.capability(CapabilityId::HashSetEx),
+        &runtime.capability(CapabilityId::HashFieldTtl),
+        &scripting,
+    );
     let mut executor = runtime.executor.lock().await;
-    let mut command = redis::cmd("HSET");
-    command.arg(key).arg(field).arg(value);
-    executor.query_raw(command).await?;
+
+    match path {
+        HashWritePath::SetEx => {
+            let mut command = redis::cmd("HSETEX");
+            command
+                .arg(key)
+                .arg("KEEPTTL")
+                .arg("FIELDS")
+                .arg(1)
+                .arg(field)
+                .arg(value);
+            let result = executor.query_raw(command).await;
+            capabilities::guard(
+                state,
+                connection_id,
+                &runtime,
+                CapabilityId::HashSetEx,
+                result,
+            )?;
+        }
+        HashWritePath::Plain => {
+            let mut command = redis::cmd("HSET");
+            command.arg(key).arg(field).arg(value);
+            executor.query_raw(command).await?;
+        }
+        HashWritePath::Script => {
+            let mut command = redis::cmd("EVAL");
+            command
+                .arg(SET_HASH_FIELD_KEEP_TTL_SCRIPT)
+                .arg(1)
+                .arg(key)
+                .arg(field)
+                .arg(value);
+            let result = executor.query_raw(command).await;
+            capabilities::guard(
+                state,
+                connection_id,
+                &runtime,
+                CapabilityId::Scripting,
+                result,
+            )?;
+        }
+        HashWritePath::Refuse => {
+            return Err(AppError::CapabilityUnsupported {
+                message:
+                    "服务端不支持 HSETEX，Lua 脚本也不可用，无法在保留字段过期时间的前提下保存"
+                        .into(),
+                detail: Some(scripting.reason),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// 字段改名：原子地删除旧字段、写入新字段与新值，新字段继承旧字段的**绝对**到期时刻
+/// （改名不续命）。一个用户动作一个命令 —— 前端分开发 `HDEL` 与 `HSET` 会丢 TTL，
+/// 第二条失败还会丢字段。路径见 `hash_rename_path`。
+pub async fn rename_hash_field(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    old_field_base64: &str,
+    new_field_base64: &str,
+    value_base64: &str,
+) -> AppResult<()> {
+    let old_field = decode_arg(old_field_base64)?;
+    let new_field = decode_arg(new_field_base64)?;
+    if old_field == new_field {
+        // 脚本先写新的再删旧的，同名时会把刚写的删掉；同名就是保存
+        return set_hash_field(state, connection_id, key, new_field_base64, value_base64).await;
+    }
+    let value = decode_arg(value_base64)?;
+    let runtime = writable_runtime(state, connection_id, "HSET").await?;
+    let scripting = runtime.capability(CapabilityId::Scripting);
+    let path = hash_rename_path(&runtime.capability(CapabilityId::HashFieldTtl), &scripting);
+    let mut executor = runtime.executor.lock().await;
+
+    match path {
+        HashWritePath::Script => {
+            let mut command = redis::cmd("EVAL");
+            command
+                .arg(RENAME_HASH_FIELD_SCRIPT)
+                .arg(1)
+                .arg(key)
+                .arg(old_field)
+                .arg(new_field)
+                .arg(value);
+            let result = executor.query_raw(command).await;
+            capabilities::guard(
+                state,
+                connection_id,
+                &runtime,
+                CapabilityId::Scripting,
+                result,
+            )?;
+        }
+        HashWritePath::Plain => {
+            // 不是原子的，顺序同脚本：先写新的，第二条失败时多出一个字段而不是少一个
+            let mut set = redis::cmd("HSET");
+            set.arg(key).arg(new_field).arg(value);
+            executor.query_raw(set).await?;
+            let mut delete = redis::cmd("HDEL");
+            delete.arg(key).arg(old_field);
+            executor.query_raw(delete).await?;
+        }
+        HashWritePath::SetEx | HashWritePath::Refuse => {
+            return Err(AppError::CapabilityUnsupported {
+                message: "Lua 脚本不可用，无法在保留字段过期时间的前提下改名".into(),
+                detail: Some(scripting.reason),
+            });
+        }
+    }
     Ok(())
 }
 
@@ -1544,6 +1774,63 @@ pub async fn delete_keys(state: &AppState, connection_id: &str, keys: &[String])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cap(state: CapabilityState, usable: bool) -> Capability {
+        Capability {
+            state,
+            usable,
+            reason: String::new(),
+        }
+    }
+
+    #[test]
+    fn hash_save_never_falls_back_to_a_plain_hset_that_could_clear_a_field_ttl() {
+        use CapabilityState::{Supported, Unknown, Unsupported};
+        use HashWritePath::{Plain, Refuse, Script, SetEx};
+        let yes = |state| cap(state, true);
+        let no = |state| cap(state, false);
+        // (hashSetEx, hashFieldTtl, scripting) → 路径
+        let cases = [
+            // Redis 8 / Valkey 9；Dragonfly（hashSetEx 未知时允许）
+            (yes(Supported), yes(Supported), yes(Supported), SetEx),
+            (yes(Unknown), no(Unsupported), yes(Supported), SetEx),
+            // Redis 7.4：有字段 TTL、没有 HSETEX
+            (no(Unsupported), yes(Supported), yes(Supported), Script),
+            (no(Unsupported), yes(Supported), no(Unsupported), Refuse),
+            // Redis 7.2 及以下 / Valkey 8：字段上不可能有 TTL，脚本可不可用都无所谓
+            (no(Unsupported), no(Unsupported), yes(Supported), Plain),
+            (no(Unsupported), no(Unsupported), no(Unsupported), Plain),
+            // 字段 TTL 未知（usable 为 false）不等于不支持：照样要保住可能存在的 TTL
+            (no(Unsupported), no(Unknown), yes(Unknown), Script),
+            (no(Unsupported), no(Unknown), no(Unsupported), Refuse),
+        ];
+        for (set_ex, field_ttl, scripting, expected) in cases {
+            assert_eq!(
+                hash_save_path(&set_ex, &field_ttl, &scripting),
+                expected,
+                "setEx={:?} fieldTtl={:?} scripting={:?}",
+                set_ex.state,
+                field_ttl.state,
+                scripting.state
+            );
+        }
+    }
+
+    #[test]
+    fn hash_rename_prefers_the_atomic_script_and_refuses_when_a_ttl_could_be_lost() {
+        use CapabilityState::{Supported, Unknown, Unsupported};
+        use HashWritePath::{Plain, Refuse, Script};
+        let cases = [
+            (cap(Supported, true), cap(Supported, true), Script),
+            (cap(Unsupported, false), cap(Supported, true), Script),
+            (cap(Unsupported, false), cap(Unsupported, false), Plain),
+            (cap(Supported, true), cap(Unsupported, false), Refuse),
+            (cap(Unknown, false), cap(Unsupported, false), Refuse),
+        ];
+        for (field_ttl, scripting, expected) in cases {
+            assert_eq!(hash_rename_path(&field_ttl, &scripting), expected);
+        }
+    }
 
     #[test]
     fn exclusive_stream_bounds_become_adjacent_ids() {

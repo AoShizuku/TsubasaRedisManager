@@ -129,6 +129,8 @@ pub enum CapabilityId {
     SetKeepTtl,
     Scripting,
     XtrimMinId,
+    HashFieldTtl,
+    HashSetEx,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -232,6 +234,39 @@ const REGISTRY: &[Entry] = &[
             since: &[
                 (ServerFlavor::Redis, Since::Version(6, 2)),
                 (ServerFlavor::Valkey, Since::Always),
+            ],
+        },
+        when_unknown: WhenUnknown::Allow,
+    },
+    // 用户：Hash 字段的保存与改名，用来判断字段上可不可能有 TTL（values.rs 的 `hash_save_path`、
+    // `hash_rename_path`）。判据是 HPERSIST 而不是 HEXPIRE：Dragonfly 有 HEXPIRE、HTTL，却没有
+    // HPERSIST / HPEXPIRE / HPTTL / HPEXPIREAT，按 HEXPIRE 判会把整套字段 TTL 操作误判为可用。
+    // 用 Argument 而不是 Command：COMMAND 被 ACL 拒绝时还能按版本号得出结论。
+    // 未知时禁用：usable 只决定字段 TTL 的操作给不给用，挡住的代价只是少一组操作。
+    // 保存路径不看 usable 而看 state —— unknown 的服务端上字段可能真有 TTL，不能当成没有。
+    Entry {
+        id: CapabilityId::HashFieldTtl,
+        label: "Hash 字段过期时间",
+        criterion: Criterion::Argument {
+            command: "HPERSIST",
+            since: &[
+                (ServerFlavor::Redis, Since::Version(7, 4)),
+                (ServerFlavor::Valkey, Since::Version(9, 0)),
+            ],
+        },
+        when_unknown: WhenUnknown::Disable,
+    },
+    // 用户：Hash 字段的保存（`HSETEX … KEEPTTL`）。未知时允许：不认 HSETEX 的服务端报
+    // unknown command 或语法错误，大声失败并触发运行时降级，不会静默清掉字段 TTL。
+    // Dragonfly 实测支持 KEEPTTL，但最低版本不知道，不填 since（得 unknown → 照常尝试）。
+    Entry {
+        id: CapabilityId::HashSetEx,
+        label: "保存 Hash 字段时保留过期时间（HSETEX）",
+        criterion: Criterion::Argument {
+            command: "HSETEX",
+            since: &[
+                (ServerFlavor::Redis, Since::Version(8, 0)),
+                (ServerFlavor::Valkey, Since::Version(9, 0)),
             ],
         },
         when_unknown: WhenUnknown::Allow,
@@ -489,6 +524,10 @@ mod tests {
     const DRAGONFLY: &str =
         "# Server\r\nredis_version:7.4.0\r\ndragonfly_version:df-v2.0.2\r\nredis_mode:standalone\r\n";
     const KEYDB: &str = "# Server\r\nredis_version:6.3.4\r\nredis_mode:standalone\r\nexecutable:/data/keydb-server\r\nfeatures:cluster_mget\r\n";
+    // redis:7-alpine、redis:8-alpine、valkey/valkey:9-alpine
+    const REDIS_74: &str = "# Server\r\nredis_version:7.4.10\r\nredis_mode:standalone\r\n";
+    const REDIS_8: &str = "# Server\r\nredis_version:8.12.0\r\nredis_mode:standalone\r\n";
+    const VALKEY_9: &str = "# Server\r\nredis_version:7.2.4\r\nserver_name:valkey\r\nvalkey_version:9.1.2\r\nvalkey_release_stage:ga\r\n";
 
     fn all_listed() -> CommandProbe {
         CommandProbe::Listed(probed_commands())
@@ -609,6 +648,57 @@ mod tests {
         ));
     }
 
+    /// 字段 TTL 是 Redis 7.4 / Valkey 9 加的，HSETEX 晚一步（Redis 8 / Valkey 9）：
+    /// 7.4 上两项分开，正是保存要走脚本的那个区间。
+    #[test]
+    fn hash_field_ttl_and_hsetex_follow_their_own_since_tables() {
+        use CapabilityState::{Supported, Unknown, Unsupported};
+        let cases = [
+            (REDIS_6, Unsupported, Unsupported),
+            (REDIS_7, Unsupported, Unsupported),
+            (REDIS_74, Supported, Unsupported),
+            (REDIS_8, Supported, Supported),
+            (VALKEY_8, Unsupported, Unsupported),
+            (VALKEY_9, Supported, Supported),
+            (KEYDB, Unknown, Unknown),
+            (DRAGONFLY, Unknown, Unknown),
+        ];
+        for (info, field_ttl, set_ex) in cases {
+            let identity = ServerIdentity::parse(info);
+            let ttl = capability(&identity, &all_listed(), CapabilityId::HashFieldTtl);
+            assert_eq!(ttl.state, field_ttl, "{info}: {}", ttl.reason);
+            let ex = capability(&identity, &all_listed(), CapabilityId::HashSetEx);
+            assert_eq!(ex.state, set_ex, "{info}: {}", ex.reason);
+        }
+
+        let redis74 = ServerIdentity::parse(REDIS_74);
+        let ex = capability(&redis74, &all_listed(), CapabilityId::HashSetEx);
+        assert_eq!(
+            ex.reason,
+            "Redis 7.4.10，保存 Hash 字段时保留过期时间（HSETEX）需要 Redis 8.0 及以上"
+        );
+        // 没登记的实现：字段 TTL 未知时禁用，HSETEX 未知时照常尝试
+        let keydb = ServerIdentity::parse(KEYDB);
+        assert!(!capability(&keydb, &all_listed(), CapabilityId::HashFieldTtl).usable);
+        assert!(capability(&keydb, &all_listed(), CapabilityId::HashSetEx).usable);
+    }
+
+    /// Dragonfly 的真实探测结论（df-v2.0.2）：COMMAND INFO 里有 HSETEX、没有 HPERSIST。
+    #[test]
+    fn dragonfly_has_hsetex_but_not_the_full_field_ttl_family() {
+        let probe = CommandProbe::Listed(vec!["EXPIRE", "SET", "EVAL", "XTRIM", "HSETEX"]);
+        let dragonfly = ServerIdentity::parse(DRAGONFLY);
+        let ttl = capability(&dragonfly, &probe, CapabilityId::HashFieldTtl);
+        assert_eq!(ttl.state, CapabilityState::Unsupported);
+        assert_eq!(
+            ttl.reason,
+            "`HPERSIST` 不存在或已被改名，Hash 字段过期时间不可用"
+        );
+        let ex = capability(&dragonfly, &probe, CapabilityId::HashSetEx);
+        assert_eq!(ex.state, CapabilityState::Unknown);
+        assert!(ex.usable);
+    }
+
     #[test]
     fn a_flavor_missing_from_since_is_unknown_never_supported() {
         // KeyDB 6.3 实测有 KEEPTTL、没有 EXPIRE NX，但它不在 since 表里 —— 没把握就是 unknown
@@ -640,12 +730,25 @@ mod tests {
     #[test]
     fn command_info_reply_maps_to_three_states() {
         let names = probed_commands();
-        assert_eq!(names, vec!["EXPIRE", "SET", "EVAL", "XTRIM"]);
+        assert_eq!(
+            names,
+            vec!["EXPIRE", "SET", "EVAL", "XTRIM", "HPERSIST", "HSETEX"]
+        );
 
         let info = redis::Value::Array(vec![redis::Value::Int(1)]);
-        let reply = redis::Value::Array(vec![info.clone(), info.clone(), redis::Value::Nil, info]);
+        let reply = redis::Value::Array(vec![
+            info.clone(),
+            info.clone(),
+            redis::Value::Nil,
+            info.clone(),
+            info.clone(),
+            info,
+        ]);
         let probe = CommandProbe::parse(&names, Some(&reply));
-        assert_eq!(probe, CommandProbe::Listed(vec!["EXPIRE", "SET", "XTRIM"]));
+        assert_eq!(
+            probe,
+            CommandProbe::Listed(vec!["EXPIRE", "SET", "XTRIM", "HPERSIST", "HSETEX"])
+        );
 
         let redis7 = ServerIdentity::parse(REDIS_7);
         let scripting = capability(&redis7, &probe, CapabilityId::Scripting);
@@ -660,8 +763,10 @@ mod tests {
         let reply = redis::Value::Array(vec![
             redis::Value::Nil,
             info.clone(),
-            info,
+            info.clone(),
             redis::Value::Nil,
+            info.clone(),
+            info,
         ]);
         let probe = CommandProbe::parse(&names, Some(&reply));
         let redis7 = ServerIdentity::parse(REDIS_7);

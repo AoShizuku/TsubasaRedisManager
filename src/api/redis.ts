@@ -253,6 +253,26 @@ export function setHashField(
   return call('redis_set_hash_field', { connectionId, key, fieldBase64, valueBase64 })
 }
 
+/**
+ * 字段改名：后端原子地删旧写新，新字段继承旧字段的到期时刻。不要拆成
+ * `deleteHashFields` + `setHashField` —— 会丢字段 TTL，第二条失败还会丢字段。
+ */
+export function renameHashField(
+  connectionId: string,
+  key: string,
+  oldFieldBase64: string,
+  newFieldBase64: string,
+  valueBase64: string,
+): Promise<void> {
+  return call('redis_rename_hash_field', {
+    connectionId,
+    key,
+    oldFieldBase64,
+    newFieldBase64,
+    valueBase64,
+  })
+}
+
 export function deleteHashFields(
   connectionId: string,
   key: string,

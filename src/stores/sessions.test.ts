@@ -67,6 +67,16 @@ const opened = {
     setKeepTtl: supported('Redis 7.2.4，保存时保留过期时间（KEEPTTL）可用'),
     scripting: supported('服务端提供 `EVAL`，Lua 脚本可用'),
     xtrimMinId: supported('Redis 7.2.4，按 ID 裁剪（XTRIM MINID）可用'),
+    hashFieldTtl: {
+      state: 'unsupported',
+      usable: false,
+      reason: 'Redis 7.2.4，Hash 字段过期时间需要 Redis 7.4 及以上',
+    },
+    hashSetEx: {
+      state: 'unsupported',
+      usable: false,
+      reason: 'Redis 7.2.4，保存 Hash 字段时保留过期时间（HSETEX）需要 Redis 8.0 及以上',
+    },
   },
 } satisfies ConnectionOpened
 

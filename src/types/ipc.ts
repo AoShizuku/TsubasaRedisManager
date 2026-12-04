@@ -196,6 +196,8 @@ export const CAPABILITY_IDS = {
   setKeepTtl: 'setKeepTtl',
   scripting: 'scripting',
   xtrimMinId: 'xtrimMinId',
+  hashFieldTtl: 'hashFieldTtl',
+  hashSetEx: 'hashSetEx',
 } as const
 export type CapabilityId = (typeof CAPABILITY_IDS)[keyof typeof CAPABILITY_IDS]
 

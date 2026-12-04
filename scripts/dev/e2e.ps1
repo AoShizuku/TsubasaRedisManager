@@ -15,13 +15,15 @@ $ErrorActionPreference = 'Stop'
 $Standalone = 6399
 $AuthPort = 6398
 $LegacyPort = 6397
-# 能力探测矩阵（tests/redis_capabilities.rs；Redis 5 也是 tests/redis_stream_write.rs 的老语法基线）：身份字段与能力结论只能对着真实服务端定
+# 能力探测矩阵（tests/redis_capabilities.rs；Redis 5 也是 tests/redis_stream_write.rs 的老语法基线，
+# Redis 8 / Valkey 9 / Dragonfly 也是 tests/redis_hash_save.rs 的字段 TTL 样本）：身份字段与能力结论只能对着真实服务端定
 $Matrix = [ordered]@{
     'tsubasa-redis5'    = @{ Port = 6396; Image = 'redis:5-alpine';                                    Cli = 'redis-cli';  Args = @('redis-server', '--save', '', '--appendonly', 'no') }
     'tsubasa-valkey8'   = @{ Port = 6395; Image = 'valkey/valkey:8-alpine';                            Cli = 'valkey-cli'; Args = @('valkey-server', '--save', '', '--appendonly', 'no') }
     'tsubasa-valkey9'   = @{ Port = 6394; Image = 'valkey/valkey:9-alpine';                            Cli = 'valkey-cli'; Args = @('valkey-server', '--save', '', '--appendonly', 'no') }
     'tsubasa-keydb'     = @{ Port = 6393; Image = 'eqalpha/keydb:latest';                              Cli = 'keydb-cli';  Args = @('keydb-server', '--save', '', '--appendonly', 'no') }
     'tsubasa-dragonfly' = @{ Port = 6392; Image = 'docker.dragonflydb.io/dragonflydb/dragonfly:latest'; Cli = 'redis-cli';  Args = @() }
+    'tsubasa-redis8'    = @{ Port = 6391; Image = 'redis:8-alpine';                                    Cli = 'redis-cli';  Args = @('redis-server', '--save', '', '--appendonly', 'no') }
 }
 $AuthPassword = 'correct-horse'
 $ClusterSeed = 7000
@@ -90,6 +92,7 @@ $env:TEST_REDIS_HOST = '127.0.0.1';    $env:TEST_REDIS_PORT = "$Standalone"
 $env:TEST_REDIS_AUTH_PORT = "$AuthPort"
 $env:TEST_REDIS_LEGACY_PORT = "$LegacyPort"
 $env:TEST_REDIS_5_PORT = "$($Matrix['tsubasa-redis5'].Port)"
+$env:TEST_REDIS_8_PORT = "$($Matrix['tsubasa-redis8'].Port)"
 $env:TEST_VALKEY_8_PORT = "$($Matrix['tsubasa-valkey8'].Port)"
 $env:TEST_VALKEY_9_PORT = "$($Matrix['tsubasa-valkey9'].Port)"
 $env:TEST_KEYDB_PORT = "$($Matrix['tsubasa-keydb'].Port)"
@@ -102,7 +105,7 @@ $env:PHASE2_STANDALONE_PORT = "$Standalone"
 $env:PHASE2_CLUSTER_PORT = "$ClusterSeed"
 
 $failed = @()
-foreach ($t in @('redis_basic', 'redis_values', 'redis_key_write', 'redis_phase3a', 'redis_phase3b', 'redis_phase4c', 'redis_phase5a', 'redis_phase5b', 'redis_import_export', 'redis_capabilities', 'redis_stream_write')) {
+foreach ($t in @('redis_basic', 'redis_values', 'redis_key_write', 'redis_phase3a', 'redis_phase3b', 'redis_phase4c', 'redis_phase5a', 'redis_phase5b', 'redis_import_export', 'redis_capabilities', 'redis_hash_save', 'redis_stream_write')) {
     Write-Host "`n--- $t ---"
     cargo test --manifest-path "$Root/src-tauri/Cargo.toml" --test $t -- --ignored
     if ($LASTEXITCODE -ne 0) { $failed += $t }

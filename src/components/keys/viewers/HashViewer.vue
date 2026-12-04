@@ -6,7 +6,7 @@ import CollectionToolbar from './CollectionToolbar.vue'
 import ValueDrawer from './ValueDrawer.vue'
 import ValuePreview from './ValuePreview.vue'
 import { useScanCollection } from './useScanCollection'
-import { deleteHashFields, getHashEntries, setHashField } from '@/api/redis'
+import { deleteHashFields, getHashEntries, renameHashField, setHashField } from '@/api/redis'
 import {
   base64FromText,
   base64Of,
@@ -92,18 +92,25 @@ async function editField(row: Row) {
   if (!result) return
   const renamed = result.field !== row.field
   try {
-    // 改了字段名等于删旧建新：HSET 不会替换 key，旧字段会留下
     if (renamed) {
-      await deleteHashFields(props.sessionId, props.keyName, [base64Of(row.entry.field)])
-    }
-    await setHashField(
-      props.sessionId,
-      props.keyName,
-      // 没改名就送回原始字节。`row.field` 是 `textOf()` 的产物，拿它当字段名
+      // 一个命令完成删旧写新，新字段继承旧字段的过期时间
+      await renameHashField(
+        props.sessionId,
+        props.keyName,
+        base64Of(row.entry.field),
+        base64FromText(result.field),
+        base64FromText(result.value),
+      )
+    } else {
+      // 送回原始字节。`row.field` 是 `textOf()` 的产物，拿它当字段名
       // 会 HSET 出**另一个**字段而不是更新这一个。
-      renamed ? base64FromText(result.field) : base64Of(row.entry.field),
-      base64FromText(result.value),
-    )
+      await setHashField(
+        props.sessionId,
+        props.keyName,
+        base64Of(row.entry.field),
+        base64FromText(result.value),
+      )
+    }
     await collection.reset()
     emit('changed')
     ui.notify('ok', '已保存')

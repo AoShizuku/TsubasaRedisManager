@@ -21,8 +21,9 @@ e2e 测试默认 `#[ignore]`，`npm run check` 必须在没有 Redis 的机器�
 单元测试喂的是手工构造的 `redis::Value`，而真正会出错的是真实服务端回什么形状：
 分页端点、集群路由、字节保真。改动 `services/values.rs` 或连接层之后跑一次 e2e。
 
-`e2e.ps1` 除了 Redis 7 单机、集群、带密码实例与 Redis 6，还起一组能力矩阵：Redis 5、Valkey 8 / 9、
-KeyDB、Dragonfly（端口与镜像以脚本里的 `$Matrix` 为准），供 `tests/redis_capabilities.rs` 用。
+`e2e.ps1` 除了 Redis 7 单机、集群、带密码实例与 Redis 6，还起一组能力矩阵：Redis 5 / 8、Valkey 8 / 9、
+KeyDB、Dragonfly（端口与镜像以脚本里的 `$Matrix` 为准），供 `tests/redis_capabilities.rs` 与
+`tests/redis_hash_save.rs`（Hash 字段 TTL 在各实现上的保存路径）用。
 身份字段与能力结论只能对着真实服务端定，见 [backend/capabilities](backend/capabilities.md)。
 其中的 Redis 5 也是老语法的基线：`tests/redis_stream_write.rs` 凡是两个版本都该成立的用例在 Redis 7 与
 Redis 5 上各跑一次——只在新版本上测，会把只有新版本才认的语法（如 `XTRIM MAXLEN = N`）当成通用的放出去。

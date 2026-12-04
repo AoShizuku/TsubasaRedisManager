@@ -52,6 +52,25 @@ fn state_of(opened: &ConnectionOpened, id: CapabilityId) -> CapabilityState {
     opened.capabilities[&id].state
 }
 
+/// redis:7-alpine 是 7.4：除了 Redis 8 才有的 HSETEX，其余全部支持。
+fn assert_redis_7_4_baseline(opened: &ConnectionOpened) {
+    for (id, capability) in &opened.capabilities {
+        let expected = if *id == CapabilityId::HashSetEx {
+            CapabilityState::Unsupported
+        } else {
+            CapabilityState::Supported
+        };
+        assert_eq!(capability.state, expected, "{id:?}: {}", capability.reason);
+    }
+    // 7.4 没有这条命令，COMMAND INFO 先于 since 表给出结论
+    let set_ex = &opened.capabilities[&CapabilityId::HashSetEx];
+    assert!(
+        set_ex.reason.starts_with("`HSETEX` 不存在"),
+        "{}",
+        set_ex.reason
+    );
+}
+
 async fn open(state: &AppState, port_var: &str) -> ConnectionOpened {
     open_connection(state, config(port_var))
         .await
@@ -119,20 +138,13 @@ async fn force_capability(state: &AppState, id: &str, which: CapabilityId, to: C
 #[tokio::test]
 #[serial]
 #[ignore = "requires the e2e.ps1 server matrix"]
-async fn redis_7_baseline_is_fully_supported() {
+async fn redis_7_baseline_is_supported_except_hsetex() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_PORT").await;
 
     assert_eq!(opened.server.flavor, ServerFlavor::Redis);
     assert_eq!(opened.server.version, opened.server.compat_version);
-    for (id, capability) in &opened.capabilities {
-        assert_eq!(
-            capability.state,
-            CapabilityState::Supported,
-            "{id:?}: {}",
-            capability.reason
-        );
-    }
+    assert_redis_7_4_baseline(&opened);
     close_connection(&state, &opened.connection_id)
         .await
         .unwrap();
@@ -141,13 +153,28 @@ async fn redis_7_baseline_is_fully_supported() {
 #[tokio::test]
 #[serial]
 #[ignore = "requires the e2e.ps1 server matrix"]
-async fn redis_cluster_probes_one_node_and_is_fully_supported() {
+async fn redis_cluster_probes_one_node_like_a_standalone_redis_7() {
     let state = AppState::default();
     let mut cluster = config("PHASE2_CLUSTER_PORT");
     cluster.cluster = Some(true);
     let opened = open_connection(&state, cluster).await.unwrap();
 
     assert_eq!(opened.server.flavor, ServerFlavor::Redis);
+    assert_redis_7_4_baseline(&opened);
+    close_connection(&state, &opened.connection_id)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn redis_8_is_fully_supported() {
+    let state = AppState::default();
+    let opened = open(&state, "TEST_REDIS_8_PORT").await;
+
+    assert_eq!(opened.server.flavor, ServerFlavor::Redis);
+    assert!(opened.server.version.as_deref().unwrap().starts_with("8."));
     for (id, capability) in &opened.capabilities {
         assert_eq!(
             capability.state,
@@ -186,6 +213,14 @@ async fn valkey_is_judged_by_its_own_version() {
             state_of(&opened, CapabilityId::XtrimMinId),
             CapabilityState::Supported
         );
+        // 字段 TTL 与 HSETEX 都是 Valkey 9 加的；按 redis_version 7.2.4 判两个版本都会判成没有
+        let hash = if major == "9." {
+            CapabilityState::Supported
+        } else {
+            CapabilityState::Unsupported
+        };
+        assert_eq!(state_of(&opened, CapabilityId::HashFieldTtl), hash);
+        assert_eq!(state_of(&opened, CapabilityId::HashSetEx), hash);
         assert_save_keeps_ttl(&state, &opened.connection_id).await;
         close_connection(&state, &opened.connection_id)
             .await
@@ -211,6 +246,15 @@ async fn keydb_is_recognised_and_unregistered_arguments_stay_unknown() {
     let trim = &opened.capabilities[&CapabilityId::XtrimMinId];
     assert_eq!(trim.state, CapabilityState::Unknown);
     assert!(trim.usable);
+    // 没有这两条命令：COMMAND INFO 把结论推到不支持，不必等 since 表
+    assert_eq!(
+        state_of(&opened, CapabilityId::HashFieldTtl),
+        CapabilityState::Unsupported
+    );
+    assert_eq!(
+        state_of(&opened, CapabilityId::HashSetEx),
+        CapabilityState::Unsupported
+    );
     // 未知时按 supported 发 KEEPTTL —— KeyDB 6.3 实际支持它
     assert_save_keeps_ttl(&state, &opened.connection_id).await;
     close_connection(&state, &opened.connection_id)
@@ -243,6 +287,18 @@ async fn dragonfly_is_recognised_by_its_own_version_field() {
     let trim = &opened.capabilities[&CapabilityId::XtrimMinId];
     assert_eq!(trim.state, CapabilityState::Unknown, "{}", trim.reason);
     assert!(trim.usable);
+    // 有 HEXPIRE、HTTL，却没有 HPERSIST：按 HPERSIST 判，字段 TTL 不可用
+    let field_ttl = &opened.capabilities[&CapabilityId::HashFieldTtl];
+    assert_eq!(field_ttl.state, CapabilityState::Unsupported);
+    assert!(
+        field_ttl.reason.contains("HPERSIST"),
+        "{}",
+        field_ttl.reason
+    );
+    // HSETEX 在 COMMAND INFO 里，没登记 since：unknown，照常尝试（实测 KEEPTTL 生效）
+    let set_ex = &opened.capabilities[&CapabilityId::HashSetEx];
+    assert_eq!(set_ex.state, CapabilityState::Unknown, "{}", set_ex.reason);
+    assert!(set_ex.usable);
     assert_save_keeps_ttl(&state, &opened.connection_id).await;
     close_connection(&state, &opened.connection_id)
         .await
@@ -274,6 +330,14 @@ async fn redis_5_saves_through_the_script_and_keeps_the_ttl() {
     let trim = &opened.capabilities[&CapabilityId::XtrimMinId];
     assert_eq!(trim.state, CapabilityState::Unsupported);
     assert!(!trim.usable);
+    assert_eq!(
+        state_of(&opened, CapabilityId::HashFieldTtl),
+        CapabilityState::Unsupported
+    );
+    assert_eq!(
+        state_of(&opened, CapabilityId::HashSetEx),
+        CapabilityState::Unsupported
+    );
     assert_save_keeps_ttl(&state, &opened.connection_id).await;
 
     // 没有 TTL 的 key 保存后仍然没有 TTL —— 脚本只在 ttl > 0 时补 PEXPIRE
@@ -394,6 +458,14 @@ async fn redis_6_has_keepttl_but_no_expire_conditions() {
     assert_eq!(
         state_of(&opened, CapabilityId::XtrimMinId),
         CapabilityState::Supported
+    );
+    assert_eq!(
+        state_of(&opened, CapabilityId::HashFieldTtl),
+        CapabilityState::Unsupported
+    );
+    assert_eq!(
+        state_of(&opened, CapabilityId::HashSetEx),
+        CapabilityState::Unsupported
     );
     assert_save_keeps_ttl(&state, id).await;
 

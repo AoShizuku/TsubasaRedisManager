@@ -1,6 +1,6 @@
 # 服务端能力
 
-覆盖：`src-tauri/src/services/capabilities.rs`、`src-tauri/src/services/connection.rs`（`probe_server`）、`src-tauri/src/state.rs`（`RedisSessionRuntime.capabilities`、`capability_sink`）、`src-tauri/src/error.rs`（`PermissionDenied`、`CapabilityUnsupported`、`AppError::classify`）、`src-tauri/src/services/values.rs`（`set_string_value`、`stream_trim`）、`src/lib/capabilities.ts`、`src/stores/sessions.ts`（`applyCapabilityChange`）、`src/api/events.ts`（`onCapabilityChange`）、`src-tauri/tests/redis_capabilities.rs`
+覆盖：`src-tauri/src/services/capabilities.rs`、`src-tauri/src/services/connection.rs`（`probe_server`）、`src-tauri/src/state.rs`（`RedisSessionRuntime.capabilities`、`capability_sink`）、`src-tauri/src/error.rs`（`PermissionDenied`、`CapabilityUnsupported`、`AppError::classify`）、`src-tauri/src/services/values.rs`（`set_string_value`、`set_hash_field`、`rename_hash_field`、`stream_trim`）、`src/lib/capabilities.ts`、`src/stores/sessions.ts`（`applyCapabilityChange`）、`src/api/events.ts`（`onCapabilityChange`）、`src-tauri/tests/redis_capabilities.rs`、`src-tauri/tests/redis_hash_save.rs`
 
 一条规矩：**能力不足要在界面上说，不要等用户点下去才报错。** 要说得出，就得先知道服务端会什么。
 这里定的是：能力从哪里来、几种状态、未知时怎么办、权限算不算能力。
@@ -79,6 +79,10 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
 - `scripting` 未知时允许：新建、克隆、List 按下标删除都靠脚本，被拒时 `EVAL` 会大声报错。
 - `xtrimMinId` 未知时允许：不认 `MINID` 的服务端对整条 `XTRIM` 报语法错误，不会把阈值当成别的东西静默删错
   （并且会触发运行时降级）。
+- `hashFieldTtl` 未知时禁用：`usable` 只决定字段 TTL 的操作给不给用，挡住的代价只是少一组操作。
+  Hash 保存不看它的 `usable` 而看 `state`，见「Hash 保存」。
+- `hashSetEx` 未知时允许：不认 `HSETEX` 的服务端报 unknown command 或语法错误，不会静默清掉字段 TTL
+  （并且会触发运行时降级）。
 
 ## 探测
 
@@ -108,6 +112,7 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
 | `scripting` | `create_key`、`delete_list_item`、克隆的 `prepare`（源与目标） | `KeyWriteDialog` 横幅与提交按钮；`ListViewer` 删除按钮 |
 | `setKeepTtl` | `set_string_value`，见下一节 | `StringViewer` 保存按钮（仅在它与 `scripting` 都不可用时置灰） |
 | `xtrimMinId` | `stream_trim`（仅 `MinId`） | `StreamTrimDialog`「删除早于」选项置灰，提示用 `reason` |
+| `hashSetEx` / `hashFieldTtl` | `set_hash_field`、`rename_hash_field`，见「Hash 保存」 | 无：不可用时换路径，只有无路可走时由后端拒绝 |
 
 前端的判断走 `lib/capabilities.ts` 的 `capabilityBlockedReason`。
 
@@ -125,6 +130,46 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
 `DELETE_LIST_ITEM_SCRIPT` 不拆成 `LSET` + `LREM` 的理由。如果 `scripting` 也不可用，明确拒绝保存并说明原因——
 **绝不退回裸 `SET` 悄悄清掉 TTL。**
 
+## Hash 保存
+
+Redis 7.4 / Valkey 9 起 Hash 字段可以各有 TTL，覆盖字段值的 `HSET` 会把该字段的 TTL 清掉（Dragonfly 同样）。
+保存（`set_hash_field`，新增字段也走它）只更新值、原样保留该字段的过期时间，按 `hashSetEx` 与 `hashFieldTtl` 走：
+
+| 条件 | 做法 |
+|---|---|
+| `hashSetEx.usable` | `HSETEX key KEEPTTL FIELDS 1 field value`，结果包 `guard` |
+| 否则 `hashFieldTtl.state` 为 `unsupported` | 裸 `HSET`：服务端不可能有字段 TTL |
+| 否则 `scripting.usable` | `SET_HASH_FIELD_KEEP_TTL_SCRIPT`：读到期时刻 → `HSET` → 写回，原子执行 |
+| 都不满足 | 拒绝保存并说明原因，**绝不退回裸 `HSET`** |
+
+判 `hashFieldTtl` 的 **`state` 而不是 `usable`**：它未知时禁用，可未知的服务端上字段可能真有 TTL，
+只有确定不支持时裸 `HSET` 才不会清掉什么。路径的选择是纯函数（`hash_save_path`、`hash_rename_path`），有单元测试。
+`HashViewer` 不预先置灰编辑按钮：拒不拒绝取决于 `hashFieldTtl` 的 `state`，而界面只认 `usable`，在前端再判一遍就是
+第二份实现；被拒时界面原样显示后端的文案。
+
+**判据是 `HPERSIST` 而不是 `HEXPIRE`**：Dragonfly 有 `HEXPIRE`、`HTTL`、`HPEXPIRETIME`、`HSETEX`，却没有
+`HPERSIST`、`HPEXPIRE`、`HPTTL`、`HPEXPIREAT`，按 `HEXPIRE` 判会把整套字段 TTL 操作误判为可用。代价是 Dragonfly 上
+`hashFieldTtl` 是 unsupported，而它的字段其实可以有 TTL：它的保存靠 `hashSetEx`（未知时照常尝试，实测 `KEEPTTL` 生效），
+改名靠脚本，这两条都不看 `hashFieldTtl`；只有 `HSETEX` 在 Dragonfly 上被降级、或脚本不可用时，才会按 unsupported
+走裸 `HSET` 而清掉字段 TTL。判据用 `Argument` 而不是 `Command`，是为了 `COMMAND` 被 ACL 拒绝时还能按版本号得出结论。
+
+**改名**（`rename_hash_field`）是一个命令：删掉旧字段、写入新字段与新值，新字段继承旧字段的**绝对**到期时刻——
+改名不续命。前端分两条发 `HDEL` 与 `HSET` 会丢 TTL，第二条失败还会丢字段。`HSETEX KEEPTTL` 只能保留同一个字段
+自己的 TTL，所以改名不走它：`scripting.usable` 时走 `RENAME_HASH_FIELD_SCRIPT`；否则 `hashFieldTtl` 为 unsupported
+时发 `HSET` 新 + `HDEL` 旧（不原子），再否则拒绝。新旧同名就是保存。两种写法都先写新字段再删旧字段：旧字段是唯一一个
+字段时，先删会连 key 一起删掉，key 的 TTL 也就没了。
+
+两段脚本共用开头（`hash_field_expiry_prelude!`），有三处要按原样保留：
+
+- **读到期时刻用 `redis.pcall('HPEXPIRETIME', …)`，只把「不认识这条命令」当成「没有字段 TTL」。** Redis 脚本内回
+  `Unknown Redis command called from script`，Dragonfly 回 ``unknown command `…` ``，按这两段子串认，不单独认 `unknown`
+  （用户名叫 unknown 的权限拒绝里也有这个词）。**其他错误原样抛出**，不能吞掉后照样 `HSET`：ACL 禁了读 TTL 却放行
+  `HSET` 的用户，就会被静默清掉 TTL。权限拒绝照常映射成 `PermissionDenied`（`HPEXPIRETIME`），见「权限错误」。
+- **写回用 `HPEXPIREAT` 绝对时刻**，精确到毫秒。动数据之前先在原字段上按原值重设一次确认它可用：脚本没有回滚，
+  写到一半才报错会留下一个没有 TTL 的字段。
+- **Dragonfly 没有 `HPEXPIREAT`**，退到 `HTTL` 读剩余秒数、`HEXPIRE` 写回。它的字段 TTL 本来就是秒级，
+  改名后的到期时刻可能差一秒以内。
+
 ## 运行时降级
 
 受能力保护的命令如果被服务端以「不认识」拒绝，说明建连时的判断错了（判据写错、集群节点不一致、
@@ -135,7 +180,7 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
    前端 `applyCapabilityChange` 更新会话，界面随之置灰或换路径。
 
 **不自动重试，也不自动切换到降级路径重做一遍**——用户点的是保存，换一种方式悄悄执行不是他确认过的东西。
-下一次操作才按降级后的状态走（STRING 保存因此改走脚本）。
+下一次操作才按降级后的状态走（STRING 保存因此改走脚本；Hash 保存在 `hashSetEx` 被否定后同样改走脚本）。
 
 只认「不认识」这一类回复（`looks_unsupported`）：命令级能力只认 `unknown command`；参数级另认
 `syntax error` 与 `wrong number of arguments`。脚本里的业务错误、权限拒绝、`WRONGTYPE` 都不算——
@@ -168,7 +213,7 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
 2. `REGISTRY` 加一项：判据、功能名、未知时策略（按「会不会静默做错事」定）；`Argument` 的 `since`
    只填有把握的 flavor；
 3. 在功能入口 `require`、在受保护的命令上 `guard`，界面按 `usable` 置灰；
-4. `tests/redis_capabilities.rs` 补该项在矩阵上的结论。e2e 矩阵（Redis 5 / 6 / 7 / 集群、Valkey 8 / 9、
+4. `tests/redis_capabilities.rs` 补该项在矩阵上的结论。e2e 矩阵（Redis 5 / 6 / 7 / 8 / 集群、Valkey 8 / 9、
    KeyDB、Dragonfly）由 `scripts/dev/e2e.ps1` 起。
 
 ## 不做
@@ -179,7 +224,7 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
 - **跨会话缓存能力**，见「探测」。
 - **逐个探测集群所有 master**，见「探测」。
 - **被拒后自动重试或换路径重做**，见「运行时降级」。
-- **预先登记没有用户的能力。** Hash 字段 TTL（`HEXPIRE`）随它的功能一起登记，见 [backlog](../backlog.md)
-  「Redis 8 新类型与能力」。
+- **预先登记没有用户的能力。** 没有用户的条目没人验证，迟早写错；能力随第一个用到它的功能一起登记，
+  见「注册表」。
 - **给实测过的实现补 `since`。** Dragonfly 实测支持 `EXPIRE NX` 与 `KEEPTTL`，KeyDB 6.3 实测支持 `KEEPTTL`，
   但最低版本不知道，所以它们在 `since` 里留空、得 unknown。

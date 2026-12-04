@@ -392,6 +392,26 @@ pub async fn redis_set_hash_field(
 }
 
 #[tauri::command]
+pub async fn redis_rename_hash_field(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    old_field_base64: String,
+    new_field_base64: String,
+    value_base64: String,
+) -> AppResult<()> {
+    values::rename_hash_field(
+        state.inner(),
+        &connection_id,
+        &key,
+        &old_field_base64,
+        &new_field_base64,
+        &value_base64,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn redis_delete_hash_fields(
     state: State<'_, AppState>,
     connection_id: String,

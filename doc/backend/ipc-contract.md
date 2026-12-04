@@ -22,6 +22,9 @@
 - `redis_set_key_ttl` 用一个 `mode`（`TtlMode`）收敛 `PERSIST` / `EXPIRE` / `EXPIREAT`
   是可以的：它们是同一个用户动作（编辑 TTL）的三种表达。
 - 「帮你算出该 `HSET` 哪些、该 `HDEL` 哪些」的 `save_hash(entries)` 不做：那是业务逻辑，属于前端。
+- Hash 字段改名是一个用户动作，所以是一个命令 `redis_rename_hash_field`，不是前端先 `HDEL` 再 `HSET`：
+  分两条发会丢掉字段 TTL，第二条失败还会丢字段。它与 `redis_set_hash_field` 都按能力选写法、保留字段的过期时间，
+  见 [capabilities](capabilities.md)「Hash 保存」。
 - 一个命令内部可以发多批 pipeline。`redis_get_key_meta` 要两批——`TYPE` 决定了下一批
   用哪个大小命令——但对前端仍是一次调用。
 - 「可能没有」用 `Option` 表达，不让前端 try/catch。pipeline 开了 `ignore_errors`，

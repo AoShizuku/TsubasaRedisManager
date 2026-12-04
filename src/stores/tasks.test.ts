@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import * as redis from '@/api/redis'
 import { onTaskProgress } from '@/api/events'
+import { textValue } from '@/lib/redisText'
 import type { TaskProgressEvent, TaskStatus, TaskStatusSnapshot } from '@/types/ipc'
 import { useTasksStore } from './tasks'
 
@@ -41,7 +42,7 @@ function taskEvent(taskId: string, status: TaskStatus, keys: string[] = []): Tas
     failed: 0,
     total: null,
     estimatedProgress: null,
-    items: keys.map((key) => ({ type: 'key' as const, key, keyType: 'string', ttl: null })),
+    items: keys.map((key) => ({ type: 'key' as const, key: textValue(key), keyType: 'string', ttl: null })),
     message: null,
   }
 }

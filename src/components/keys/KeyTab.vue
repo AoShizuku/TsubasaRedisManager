@@ -18,6 +18,14 @@ import { useKeyMeta } from './useKeyMeta'
 import { deleteKeys, renameKey } from '@/api/redis'
 import { formatBytes, formatCount } from '@/lib/format'
 import { keyTypeMeta } from '@/lib/keyTypes'
+import {
+  isBinaryKey,
+  keyIdBase64,
+  keyIdText,
+  keyLabel,
+  textKeyId,
+  type KeyId,
+} from '@/lib/redisKey'
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
 import { useTabsStore } from '@/stores/tabs'
@@ -31,7 +39,10 @@ const settings = useSettingsStore()
 const tabs = useTabsStore()
 const ui = useUiStore()
 
-const keyName = computed(() => props.tab.key ?? '')
+const keyName = computed(() => props.tab.key ?? ('' as KeyId))
+/** 显示用（doc/frontend/key-tree.md「二进制 key」）：身份不是显示文本 */
+const label = computed(() => keyLabel(keyName.value))
+const binary = computed(() => isBinaryKey(keyName.value))
 const session = computed(() => sessions.sessions.get(props.tab.sessionId))
 const readonly = computed(() => !!session.value?.readonly)
 
@@ -155,10 +166,14 @@ async function onChangedInPlace() {
 const scope = computed(() => tabs.scopeLabel(props.tab.sessionId))
 const unit = computed(() => keyTypeMeta(meta.type.value).unit)
 
-async function copyKey() {
+/**
+ * 复制的是显示文本（`keyLabel`）。二进制 key 另有「复制为 base64」：
+ * 转义写法贴到别处不能还原字节。
+ */
+async function copyKey(as: 'label' | 'base64' = 'label') {
   try {
-    await navigator.clipboard.writeText(keyName.value)
-    ui.notify('ok', '已复制 Key 名')
+    await navigator.clipboard.writeText(as === 'base64' ? keyIdBase64(keyName.value) : label.value)
+    ui.notify('ok', as === 'base64' ? '已复制为 base64' : '已复制 Key 名')
   } catch (error) {
     ui.notifyError(error, '复制失败')
   }
@@ -167,14 +182,19 @@ async function copyKey() {
 const renaming = ref(false)
 const newName = ref('')
 
+/**
+ * 新名字是文本输入框。源是二进制 key 时**不预填**：预填 `keyLabel` 会把 `\xff`
+ * 当成四个字面字符写进去。改名成二进制名不做（见 doc/frontend/key-tree.md「不做」）。
+ */
 function startRename() {
-  newName.value = keyName.value
+  newName.value = keyIdText(keyName.value) ?? ''
   renaming.value = true
 }
 
 async function commitRename() {
-  const target = newName.value.trim()
-  if (!target || target === keyName.value) {
+  const input = newName.value.trim()
+  const target = textKeyId(input)
+  if (!input || target === keyName.value) {
     renaming.value = false
     return
   }
@@ -196,7 +216,7 @@ async function remove() {
     const ok = await ui.confirm({
       title: '删除 Key',
       body: '删除后无法恢复。',
-      detail: keyName.value,
+      detail: binary.value ? `${label.value}（二进制）` : label.value,
       confirmText: '删除',
       danger: true,
     })
@@ -219,7 +239,7 @@ async function remove() {
     <div class="emptystate">
       <Icon name="clock" :size="20" />
       <h3>该 Key 已不存在</h3>
-      <p class="mono selectable">{{ keyName }}</p>
+      <p class="mono selectable">{{ label }}<span v-if="binary" class="key-bin">二进制</span></p>
       <p>它可能已经过期，或者被其他客户端删除了。</p>
       <div style="margin-top: 16px; display: flex; gap: 8px">
         <Btn icon="refresh" @click="reload">重新检查</Btn>
@@ -238,12 +258,16 @@ async function remove() {
               class="input mono"
               style="width: 320px"
               autofocus
+              :placeholder="binary ? '新的 Key 名（文本）' : undefined"
               @keydown.enter="commitRename"
               @keydown.esc="renaming = false"
               @blur="renaming = false"
             />
           </template>
-          <span v-else class="kname">{{ keyName }}</span>
+          <template v-else>
+            <span class="kname">{{ label }}</span>
+            <span v-if="binary" class="key-bin">二进制</span>
+          </template>
           <TypeChip :type="meta.type.value" />
           <!-- HLL 是 string 的子形态：类型徽标保持 STRING（类型色三处出现的规则
                不新增颜色），子形态用中性 tag 说明 -->
@@ -280,11 +304,12 @@ async function remove() {
           <Btn variant="ghost" icon="pencil" icon-only :disabled="readonly" @click="startRename" />
         </Tip>
         <Tip text="复制 Key 名">
-          <Btn variant="ghost" icon="copy" icon-only @click="copyKey" />
+          <Btn variant="ghost" icon="copy" icon-only @click="copyKey()" />
         </Tip>
         <Menu align="end">
           <template #trigger><Btn variant="ghost" icon="more" icon-only title="更多操作" /></template>
           <MenuItem icon="copy" @select="ui.openCloneKey(tab.sessionId, keyName)">克隆 Key…</MenuItem>
+          <MenuItem v-if="binary" icon="copy" @select="copyKey('base64')">复制为 base64</MenuItem>
         </Menu>
         <span class="vsep" />
         <Tip :text="readonly ? '该连接为只读模式' : '删除'">

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { keyLabel, type KeyId } from '@/lib/redisKey'
 import { computed, ref, watch } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Pop from '@/components/ui/Pop.vue'
@@ -19,7 +20,7 @@ import { useUiStore } from '@/stores/ui'
  */
 const props = defineProps<{
   sessionId: string
-  keyName: string
+  keyName: KeyId
   /** 展示用的字段名（`textOf`），只进命令预览 */
   field: string
   /** 原始字节，发给后端的是它 */
@@ -50,7 +51,7 @@ watch(open, (isOpen) => {
 
 const preview = computed(
   () =>
-    hashFieldTtlCommandFor(draft.value.mode, props.keyName, [props.field], seconds.value, absoluteMs.value)
+    hashFieldTtlCommandFor(draft.value.mode, keyLabel(props.keyName), [props.field], seconds.value, absoluteMs.value)
       .preview,
 )
 

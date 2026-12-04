@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { keyLabel, isBinaryKey, type KeyId } from '@/lib/redisKey'
 import { computed, onMounted, ref } from 'vue'
 import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
@@ -24,7 +25,7 @@ import type { StreamRefPolicy, StreamTrimStrategy } from '@/types/ipc'
  */
 const props = defineProps<{
   sessionId: string
-  keyName: string
+  keyName: KeyId
   /** 已加载范围内最早的 ID，作 MINID 的参照；没有就不显示 */
   earliestLoadedId: string | null
   /** 消费组警告（有待确认消息，或消费组读取失败）；保留引用时（含不能选策略时）醒目显示 */
@@ -146,7 +147,8 @@ async function submit() {
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
-              <span class="keywrite-key mono selectable">{{ keyName }}</span>
+              <span class="keywrite-key mono selectable">{{ keyLabel(keyName) }}</span>
+              <span v-if="isBinaryKey(keyName)" class="key-bin">二进制</span>
             </div>
           </div>
           <div class="field">

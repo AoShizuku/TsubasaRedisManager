@@ -438,17 +438,21 @@ async fn redis_cluster_scan_reads_keys_from_all_masters() {
             assert_eq!(
                 entry.key_type.as_deref(),
                 Some("string"),
-                "cluster scan should carry the type for {}",
+                "cluster scan should carry the type for {:?}",
                 entry.key
             );
             assert_eq!(
                 entry.ttl,
                 Some(-1),
-                "cluster scan should carry the ttl for {}",
+                "cluster scan should carry the ttl for {:?}",
                 entry.key
             );
         }
-        found.extend(page.keys.into_iter().map(|entry| entry.key));
+        found.extend(
+            page.keys
+                .into_iter()
+                .map(|entry| entry.key.text.expect("fixture keys are UTF-8")),
+        );
         if page.completed {
             completed = true;
             break;

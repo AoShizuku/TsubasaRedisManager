@@ -14,6 +14,7 @@ import { capabilityBlockedReason } from '@/lib/capabilities'
 import { CREATE_TYPES, MAX_INITIAL_ROWS, initialValue, keyExpiry, newByteDraft, newInitialRow, type CreateType, type InitialRow } from '@/lib/keyCreation'
 import { newTtlDraft, useTtlDraft } from '@/lib/ttl'
 import { formatDateTime, formatBytes } from '@/lib/format'
+import { isBinaryKey, keyId, keyIdText, keyLabel, textKeyId, type KeyId } from '@/lib/redisKey'
 import { useConnectionsStore } from '@/stores/connections'
 import { useClonesStore, cloneRunning } from '@/stores/clones'
 import { useTasksStore } from '@/stores/tasks'
@@ -62,7 +63,7 @@ const conflict = ref(false)
 const uncertain = ref(false)
 const written = ref(false)
 const sourceType = ref<string | null>(null)
-const submitted = ref<{ sessionId: string; key: string } | null>(null)
+const submitted = ref<{ sessionId: string; key: KeyId } | null>(null)
 const { resultAt } = useTtlDraft(draft)
 const destination = computed(() => {
   const origin = source.value
@@ -80,6 +81,15 @@ const scriptingBlocked = computed(() =>
   ?? (cloning.value ? capabilityBlockedReason(source.value?.capabilities, 'scripting') : null),
 )
 const canSubmit = computed(() => !!source.value && !busy.value && !running.value && !written.value && !uncertain.value && !destination.value?.readonly && !scriptingBlocked.value)
+/**
+ * 克隆目标名的预填。目标名是文本输入框：源是二进制 key 时**不预填** ——
+ * 预填 `keyLabel` 会把 `\xff` 当成四个字面字符写进去（doc/frontend/key-write-dialog.md「克隆的目标与过期时间」）。
+ */
+function suggestedName(key: KeyId, sameDb: boolean): string {
+  const text = keyIdText(key)
+  if (text === null) return ''
+  return sameDb ? `${text}_copy` : text
+}
 /** hash 与 stream 的一行是「字段 + 值」，zset 是「成员 + score」，其余类型只有一个成员格 */
 const rowShape = computed(() => type.value === 'hash' || type.value === 'stream' ? 'pair' : type.value === 'zset' ? 'scored' : 'member')
 /** 克隆且勾了「保留到期时刻」时不用自己选 TTL */
@@ -93,7 +103,7 @@ watch(target, async next => {
   closeOnSuccess.value = null
   connectionKey.value = source.value?.connectionKey ?? ''
   db.value = source.value?.db ?? 0
-  name.value = next.mode === 'clone' ? `${next.key}_copy` : next.prefix
+  name.value = next.mode === 'clone' ? suggestedName(next.key, true) : next.prefix
   type.value = 'string'
   string.value = newByteDraft()
   rows.value = [newInitialRow()]
@@ -112,8 +122,9 @@ watch(target, async next => {
       const session = sessions.sessions.get(previous.targetConnectionId)
       connectionKey.value = session?.connectionKey ?? ''
       db.value = session?.db ?? 0
-      name.value = previous.targetKey
-      submitted.value = { sessionId: previous.targetConnectionId, key: previous.targetKey }
+      const previousTarget = keyId(previous.targetKey)
+      name.value = keyIdText(previousTarget) ?? ''
+      submitted.value = { sessionId: previous.targetConnectionId, key: previousTarget }
       applyJob()
     }
   }
@@ -136,8 +147,8 @@ watch(connectionKey, (value, previous) => {
 watch([connectionKey, db], ([key, value], [oldKey, previous]) => {
   const origin = target.value
   if (origin?.mode !== 'clone' || restoringForm || running.value) return
-  const oldSuggestion = oldKey === source.value?.connectionKey && previous === source.value?.db ? `${origin.key}_copy` : origin.key
-  if (name.value === oldSuggestion) name.value = key === source.value?.connectionKey && value === source.value?.db ? `${origin.key}_copy` : origin.key
+  const oldSuggestion = suggestedName(origin.key, oldKey === source.value?.connectionKey && previous === source.value?.db)
+  if (name.value === oldSuggestion) name.value = suggestedName(origin.key, key === source.value?.connectionKey && value === source.value?.db)
 })
 watch([name, db, connectionKey], () => { if (!restoringForm && !uncertain.value && !written.value && !running.value) { error.value = ''; conflict.value = false; taskId.value = null } })
 
@@ -201,7 +212,7 @@ async function submit() {
   error.value = ''
   conflict.value = false
   const origin = target.value
-  const key = name.value // 不 trim：空格与空字符串都是合法 Key 名。
+  const key = textKeyId(name.value) // 不 trim：空格与空字符串都是合法 Key 名。
   let writing = false
   try {
     const expiry = keyExpiry(draft.value, origin.mode === 'clone' && preserve.value)
@@ -260,7 +271,8 @@ async function submit() {
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
-              <span class="keywrite-key mono selectable">{{ target.key }}</span>
+              <span class="keywrite-key mono selectable">{{ keyLabel(target.key) }}</span>
+              <span v-if="isBinaryKey(target.key)" class="key-bin">二进制</span>
               <TypeChip v-if="sourceType" :type="sourceType" />
             </div>
             <p class="field-hint">复制执行时服务端的完整数据，未保存的编辑内容不会包含在副本中。</p>

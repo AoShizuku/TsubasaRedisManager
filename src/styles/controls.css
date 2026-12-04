@@ -100,6 +100,11 @@ textarea.input { height: auto; padding: 7px 9px; line-height: 1.6; resize: verti
 .tag-warn { color: var(--warn); background: var(--warn-weak); border-color: #f0dcbc; }
 .tag-accent { color: var(--accent); background: var(--accent-weak); border-color: var(--accent-bd); }
 
+/* 二进制 key 名后面的小标（doc/frontend/key-tree.md「二进制 key」）。是界面文案不是数据，
+   用界面字体；次要文字色而不是红色 —— 这不是危险。 */
+.key-bin { margin-left: 6px; font-family: var(--ff-ui-user); font-size: var(--fs-10); font-weight: 500;
+           letter-spacing: 0; color: var(--fg-3); flex: none; }
+
 .kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px;
        padding: 0 5px; font-size: var(--fs-10); font-weight: 500; color: var(--fg-2); background: #fff;
        border: 1px solid var(--bd-strong); border-bottom-width: 2px; border-radius: var(--r-4); flex: none; }

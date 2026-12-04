@@ -285,7 +285,11 @@ export interface CommandResult {
 /* ── Key 扫描与详情 ───────────────────────────────────── */
 
 export interface KeyEntry {
-  key: string
+  /**
+   * key 是任意字节：合法 UTF-8 给 `text`，否则给 `base64`；`totalBytes` 恒为 null。
+   * 进了前端先换成身份 `keyId(key)`（`lib/redisKey.ts`），不要直接拿它比较或显示。
+   */
+  key: RedisText
   /** SCAN 不带类型，由后端在同一次往返里 pipeline 一批 TYPE 补上。 */
   keyType: string | null
   /** 只在 scanKeys 传了 withTtl 时才有；-1 = 永不过期。 */
@@ -307,7 +311,7 @@ export interface KeyListResult {
  * 前端照实显示为空即可，不用再逐条 try/catch。
  */
 export interface KeyMeta {
-  key: string
+  key: RedisText
   /** null = key 不存在（TYPE 返回 none） */
   keyType: string | null
   /** -1 = 永不过期，-2 = key 不存在，其余为剩余秒数 */
@@ -649,7 +653,7 @@ export type TaskEventItem =
   | { type: 'clone'; snapshot: CloneTaskSnapshot }
   | {
       type: 'key'
-      key: string
+      key: RedisText
       /**
        * SCAN 不带类型，扫描任务逐页 pipeline 一批 TYPE 补上 —— 与 KeyEntry
        * 同一契约（树的类型点依赖它，见 doc/backend/tasks.md「事件项带 keyType」）。
@@ -659,7 +663,7 @@ export type TaskEventItem =
       /** 只在任务选项开了 withTtl 时才有；-1 = 永不过期。 */
       ttl: number | null
     }
-  | { type: 'memory'; key: string; size: number }
+  | { type: 'memory'; key: RedisText; size: number }
   | {
       type: 'monitor'
       timestamp: string
@@ -931,8 +935,8 @@ export interface CloneTaskSnapshot {
   targetConnectionId: string
   sourceName: string
   targetName: string
-  sourceKey: string
-  targetKey: string
+  sourceKey: RedisText
+  targetKey: RedisText
   phase: ClonePhase
   bytes: number | null
   keyType: string | null

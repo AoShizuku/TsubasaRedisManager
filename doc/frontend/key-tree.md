@@ -1,6 +1,6 @@
 # Key 树
 
-覆盖：`src/lib/keyTree.ts`、`src/styles/tree.css`、`src/stores/sessions.ts`（展开态 `expandedPaths`；搜索：`startSearch`、`cancelSearch`、`probeExactKey`、`setSearchTasksPaused`；前缀扫描与权威：`scanPrefix`、`canScanPrefix`、`isCountExact`、`authoritativePrefixes`；失效标记：`markStale`、`isStale`）、`src/components/sidebar/sidebarRows.ts`、`src/components/sidebar/KeyTree.vue`（行网格、分段命中、计数徽标、TTL 标记、失效行、搜索态行、「在此搜索」「扫描此前缀」入口）、`src/components/sidebar/Sidebar.vue`（模式切换与紧凑开关、漏斗弹层、搜索框、前缀作用域 chip、窗口隐藏暂停）、`src/stores/settings.ts`（`compactPaths`、`indentGuides`、`treeTtl`、`defaultTreeMode`）、`src/lib/format.ts`（`formatPartialCount`、`formatApproxPercent`）
+覆盖：`src/lib/keyTree.ts`、`src/lib/redisKey.ts`、`src/styles/tree.css`、`src/styles/controls.css`（`.key-bin`）、`src/stores/sessions.ts`（展开态 `expandedPaths`；搜索：`startSearch`、`cancelSearch`、`probeExactKey`、`setSearchTasksPaused`；前缀扫描与权威：`scanPrefix`、`canScanPrefix`、`isCountExact`、`authoritativePrefixes`；失效标记：`markStale`、`isStale`；`forgetPrefix`）、`src/components/sidebar/sidebarRows.ts`、`src/components/sidebar/KeyTree.vue`（行网格、分段命中、计数徽标、TTL 标记、失效行、搜索态行、「在此搜索」「扫描此前缀」入口）、`src/components/sidebar/Sidebar.vue`（模式切换与紧凑开关、漏斗弹层、搜索框、前缀作用域 chip、窗口隐藏暂停）、`src/stores/settings.ts`（`compactPaths`、`indentGuides`、`treeTtl`、`defaultTreeMode`）、`src/lib/format.ts`（`formatPartialCount`、`formatApproxPercent`）
 
 侧栏是整个应用唯一的导航区：`连接 → DB → namespace → key` 在同一棵树里，不做二级抽屉。
 它也是性能压力最大的地方，虚拟化与数据层的约束见 [architecture](../architecture.md)「性能敏感区」。
@@ -326,7 +326,60 @@ SCAN 是对整个 keyspace 的无序采样：每个文件夹的内容随全库�
 搜索框里的词，那里他要的就是 glob。这条边界要守住，否则 `cache:*` 会被转义成一个永远匹配不到东西的字面串。
 
 转义之后，「前缀 + 分隔符 + `*`」的语义恰好是「以这个字面前缀开头」。批量删除完成后按字面前缀
-`startsWith` 裁树，正是依赖这一点，见 [batch](batch.md)「删完裁树」。
+裁树（`keyHasPrefix`，按字节比，二进制 key 同样认），正是依赖这一点，见 [batch](batch.md)「删完裁树」。
+
+## 二进制 key
+
+Redis 的 key 是任意字节，IPC 上读侧是 `RedisText`（[ipc-contract](../backend/ipc-contract.md)「写入参数是字节」）。
+前端的规则都在 `src/lib/redisKey.ts`。
+
+### 身份：`KeyId`
+
+前端拿 key 做身份的地方很多：标签页去重（`findKeyTab`）、树节点的 `path` 与展开 / 选中集合、会话的 `keys`、
+搜索去重、失效标灰。对象放不进 `Set`、也没法 `===`，Key 树又要对十万级的 key 建树，每个文本 key 都过一遍
+`TextEncoder` 加 base64 不划算，所以 key 进了前端就换成一个便宜的单射 `keyId`：
+
+| key | 身份 |
+|---|---|
+| 文本，且不以 `\0` 开头 | 原文（绝大多数 key，零开销） |
+| 文本，以 `\0` 开头 | `\0t` + 原文 |
+| 二进制 | `\0b` + base64 |
+
+以 `\0` 开头的身份只可能是 `\0t…` 或 `\0b…`，所以不会撞车；而且可逆（`keyFromId`），身份本身带着全部字节，
+标签页、树、对话框之间传它就够了。
+
+- **身份不是显示文本，也不是命令参数。** 显示用 `keyLabel`，发命令时 `src/api/redis.ts` 用 `keyIdBase64` 换成 `keyBase64`。
+- `KeyId` 是品牌类型：用户输入、文本前缀要当身份用必须过 `textKeyId`。挡的是一个恰好以 `\0b` 开头的输入被当成二进制 key 解码。
+- 身份与 `RedisText` 的转换只在边界做：扫描结果、任务事件、元信息、克隆快照进来时 `keyId`。
+
+### 显示：`keyLabel`
+
+- 合法 UTF-8 的片段原样显示，非法字节与控制字符写成 `\xNN`，`\` 写成 `\\` 免得与转义混淆。
+  不照搬 redis-cli 把所有非 ASCII 都转义的写法：`订单:\xff` 比 `\xe8\xae\xa2\xe5\x8d\x95:\xff` 好认。
+- 只有需要转义的 key（二进制，或含控制字符）才这么写；普通文本 key 原样显示，`C:\temp` 不会变成 `C:\\temp`。
+- 二进制 key 在名字后面带「二进制」小标（`.key-bin`）：次要文字色，不用红色（这不是危险）；它是界面文案，用界面字体。
+  key 名本身是数据，等宽字体照旧（[visual-language](visual-language.md)）。恰好长成 `\xff` 的文本 key 靠这个小标分得开。
+- 树的叶子名、标签页标题、元信息头、确认框、Key 浏览器与内存分析的行一律用它。
+
+### 切段：文件夹永远是文本
+
+二进制 key 同样按分隔符的字节切段，但**一旦某段不是合法 UTF-8，从这一段起剩下的部分整体成为一片叶子**（`splitKey`）：
+`user:\xff\xfe:1` 落在 `user` 文件夹下，叶子名是 `\xff\xfe:1`；前缀本身就是二进制的 key 落在根上。
+
+这样文件夹前缀永远是文本：从前缀拼 MATCH 模式与 `escapeGlob`、文件夹内搜索、前缀权威都不用认字节。
+代价只是极少数二进制前缀的 key 不折叠。
+
+- 节点的 `path` 是身份：叶子是 key 的 `KeyId`，文件夹是 `textKeyId(前缀)`。所以一个以 `\0b` 开头的文本文件夹撞不上
+  二进制 key，既是 key 又是前缀的文本节点仍只有一个。子节点按 `path` 索引，不按段名。
+- 前缀类操作（拼模式、在此新建、在此搜索、复制前缀）先用 `keyIdText(path)` 解出前缀文本；右键落在二进制叶子上时
+  解出 `null`，这些操作一律不做，绝不退化成空前缀 = 整个 DB。
+
+### 能做的与不能做的
+
+- 打开、查看与编辑值、改 TTL、删除、批量删除与批量 TTL、导出、克隆到一个文本名、改名成文本名。
+- 克隆与改名的目标名是文本输入框；源是二进制 key 时**不预填**：预填 `keyLabel` 会把 `\xff` 当成四个字面字符写进去。
+- 「复制 Key 名」复制 `keyLabel`；二进制 key 的菜单多一项「复制为 base64」，转义写法贴到别处不能还原字节。
+- 精确命中比的是输入框文本，二进制 key 不会被精确命中。这是对的：没人能把它敲出来。
 
 ## 不做
 
@@ -366,3 +419,9 @@ SCAN 是对整个 keyspace 的无序采样：每个文件夹的内容随全库�
   确实错位，但前缀扫描是对齐它的**叠加层**，不替换全局扫描。
 - **搜索结果暂无类型点。** 类型点是三处类型色之一，搜索结果正是用户盯着看的部分。所以扫描任务的事件项自带类型，
   见 [backend/tasks](../backend/tasks.md)「事件项带 keyType」。
+- **二进制文件夹。** 要支持，模式参数也得改成字节，牵涉面翻倍，收益只是极少数 key 能多折叠一层。见「切段：文件夹永远是文本」。
+- **新建二进制 key、改名或克隆成二进制名。** 这要一套转义输入语法，而这套语法会改变含 `\` 的文本 key 的含义
+  （`a\x41` 是四个字符还是两个？），得单独设计。真有需要可以先从 CLI 做。
+- **CLI 里输入二进制 key。** `cli::parse_cli` 用的是 `shell_words`，不认 redis-cli 的 `"\xff"` 写法；要支持就得改 CLI 的引号规则。
+- **Monitor 与订阅里的二进制参数。** 它们走 `open_dedicated_client` 的另一条路径，与 key 名的形状无关。
+- **每个文本 key 的身份都用 base64。** 十万级建树时每个 key 多一次编码，换来的只是省掉 `keyId` 的三条规则。

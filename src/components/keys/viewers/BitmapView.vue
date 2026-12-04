@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { keyLabel, type KeyId } from '@/lib/redisKey'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import Btn from '@/components/ui/Btn.vue'
@@ -39,7 +40,9 @@ import { useUiStore } from '@/stores/ui'
  * 在这里都能看也能改。单击只选中，翻转走按钮或 Space；网格只画值里存在的位，
  * 扩展只能从跳转框显式发起。见 doc/frontend/bitmap-mode.md。
  */
-const props = defineProps<{ sessionId: string; keyName: string; readonly: boolean }>()
+const props = defineProps<{ sessionId: string; keyName: KeyId; readonly: boolean }>()
+/** 命令回显与确认框里的 key 名：显示文本，不是身份 */
+const keyText = computed(() => keyLabel(props.keyName))
 const emit = defineEmits<{
   /** 写成功了：KeyTab 转正、刷新元信息，但不重挂 —— 窗口与选中位是用户正在看的东西 */
   changedInPlace: []
@@ -292,7 +295,7 @@ const busy = ref(false)
 async function writeBit(offset: number, value: Bit, shown: Bit): Promise<Bit> {
   const old = await setBit(props.sessionId, props.keyName, offset, value)
   fullCount.value = null
-  const cmd = `SETBIT ${props.keyName} ${offset} ${value}`
+  const cmd = `SETBIT ${keyText.value} ${offset} ${value}`
   if (old !== shown) {
     await loadWindow(win.value)
     note.value = { cmd, text: `→ 原值 ${old}，与显示的不一致：这一位被别处改过，已重读当前窗口`, error: true }
@@ -311,7 +314,7 @@ async function flip() {
   busy.value = true
   try {
     const old = await writeBit(current.offset, next, current.value)
-    ui.notify('ok', '已写入', `SETBIT ${props.keyName} ${current.offset} ${next}`, {
+    ui.notify('ok', '已写入', `SETBIT ${keyText.value} ${current.offset} ${next}`, {
       label: '撤销',
       run: () => void undo(current.offset, old, next),
     })
@@ -326,7 +329,7 @@ async function flip() {
 async function undo(offset: number, old: Bit, written: Bit) {
   try {
     await writeBit(offset, old, written)
-    ui.notify('ok', '已撤销', `SETBIT ${props.keyName} ${offset} ${old}`)
+    ui.notify('ok', '已撤销', `SETBIT ${keyText.value} ${offset} ${old}`)
   } catch (error) {
     ui.notifyError(error, '撤销失败')
   }
@@ -371,7 +374,7 @@ async function extend() {
         `offset ${formatCount(extension.offset)} 在当前值（${formatBytes(strlen.value)}）之外。` +
         `SETBIT 会把值补零扩展到 ${formatBytes(extension.newLength)}：服务端一次分配这么多内存，` +
         '执行期间阻塞其他命令。扩展之后撤销只能清掉这一位，不能把值缩回去。',
-      detail: props.keyName,
+      detail: keyText.value,
       confirmText: '扩展并写入',
       danger: true,
     })
@@ -379,7 +382,7 @@ async function extend() {
   }
   busy.value = true
   const before = strlen.value
-  const cmd = `SETBIT ${props.keyName} ${extension.offset} 1`
+  const cmd = `SETBIT ${keyText.value} ${extension.offset} 1`
   try {
     await setBit(props.sessionId, props.keyName, extension.offset, 1)
     fullCount.value = null
@@ -461,7 +464,7 @@ async function goWindow(delta: number) {
   if (!(await loadWindow(target))) return
   cursor.value = bytes.value.length ? winStart.value * 8 : null
   if (scroller.value) scroller.value.scrollTop = 0
-  note.value = { cmd: `GETRANGE ${props.keyName} ${winStart.value} ${winEnd.value - 1}`, text: '' }
+  note.value = { cmd: `GETRANGE ${keyText.value} ${winStart.value} ${winEnd.value - 1}`, text: '' }
 }
 
 /* ── 全量计数 ─────────────────────────────────────────── */
@@ -490,7 +493,7 @@ async function countAll() {
       const total = await bitcount(props.sessionId, props.keyName)
       if (disposed) return
       fullCount.value = { ones: total, chunked: false, incomplete: false }
-      note.value = { cmd: `BITCOUNT ${props.keyName}`, text: `→ ${formatCount(total)}` }
+      note.value = { cmd: `BITCOUNT ${keyText.value}`, text: `→ ${formatCount(total)}` }
     } catch (error) {
       note.value = { text: toFault(error).text, error: true }
     } finally {
@@ -699,7 +702,7 @@ onBeforeUnmount(() => {
           <br />
           当前值 <b>{{ detail.value }}</b>
           <span class="bd-dim">
-            · 等价于 <span class="mono">GETBIT {{ keyName }} {{ detail.offset }}</span>
+            · 等价于 <span class="mono">GETBIT {{ keyText }} {{ detail.offset }}</span>
           </span>
         </div>
         <div class="bd-strip">

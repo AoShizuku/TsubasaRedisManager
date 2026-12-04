@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { KeyId } from '@/lib/redisKey'
 import { computed, ref, shallowRef, watch } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
@@ -65,7 +66,7 @@ import type {
  */
 const props = defineProps<{
   sessionId: string
-  keyName: string
+  keyName: KeyId
   /** 会话只读：勾选照常可用，确认、认领与组管理置灰 */
   readonly: boolean
   groupsState: GroupsState

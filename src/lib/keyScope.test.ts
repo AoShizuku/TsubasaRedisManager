@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { scopeAffected, scopeReady, scopeTaskArgs } from './keyScope'
+import { textKeyId } from './redisKey'
 
 describe('scopeReady', () => {
   it('显式列表至少要勾一个', () => {
@@ -26,11 +27,11 @@ describe('scopeAffected', () => {
 
 describe('scopeTaskArgs', () => {
   it('只发选中的那一种作用范围', () => {
-    expect(scopeTaskArgs('keys', ['a', 'b'], 'cache:*')).toEqual({
+    expect(scopeTaskArgs('keys', [textKeyId('a'), textKeyId('b')], 'cache:*')).toEqual({
       keysBase64: ['YQ==', 'Yg=='],
       patterns: [],
     })
-    expect(scopeTaskArgs('pattern', ['a'], 'cache:*')).toEqual({ keysBase64: [], patterns: ['cache:*'] })
+    expect(scopeTaskArgs('pattern', [textKeyId('a')], 'cache:*')).toEqual({ keysBase64: [], patterns: ['cache:*'] })
   })
 
   it('模式只 trim、不补 *', () => {

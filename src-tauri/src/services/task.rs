@@ -2676,23 +2676,19 @@ async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
             if emitted >= max_results {
                 break;
             }
-            // 过渡：结果项的 key 还是文本，交不出去的二进制 key 先跳过。
-            let Ok(key) = String::from_utf8(key) else {
-                continue;
-            };
 
             if emit_cancelled_if_requested(&app, &state, &task_id, &cancel).await {
                 return;
             }
 
-            let size = memory_usage_for_connection(&state, &connection_id, key.as_bytes()).await;
+            let size = memory_usage_for_connection(&state, &connection_id, &key).await;
 
             processed += 1;
             match size {
                 Ok(size) => {
                     succeeded += 1;
                     if let Some(item) =
-                        memory_result_item_for_success(key, size, min_size, emitted, max_results)
+                        memory_result_item_for_success(&key, size, min_size, emitted, max_results)
                     {
                         emitted += 1;
                         items.push(item);
@@ -2705,7 +2701,7 @@ async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
                     }
                     failed += 1;
                     if let Some(item) =
-                        memory_result_item_for_error(key, min_size, emitted, max_results)
+                        memory_result_item_for_error(&key, min_size, emitted, max_results)
                     {
                         emitted += 1;
                         items.push(item);
@@ -3663,7 +3659,7 @@ pub fn should_include_memory_result(size: u64, min_size: Option<u64>) -> bool {
 }
 
 fn memory_result_item_for_success(
-    key: String,
+    key: &[u8],
     size: u64,
     min_size: Option<u64>,
     emitted: usize,
@@ -3672,11 +3668,14 @@ fn memory_result_item_for_success(
     if emitted >= max_results || !should_include_memory_result(size, min_size) {
         return None;
     }
-    Some(TaskEventItem::Memory { key, size })
+    Some(TaskEventItem::Memory {
+        key: redis_values::text_from_bytes(key),
+        size,
+    })
 }
 
 fn memory_result_item_for_error(
-    key: String,
+    key: &[u8],
     min_size: Option<u64>,
     emitted: usize,
     max_results: usize,
@@ -3684,7 +3683,10 @@ fn memory_result_item_for_error(
     if emitted >= max_results || min_size.unwrap_or(0) > 0 {
         return None;
     }
-    Some(TaskEventItem::Memory { key, size: 0 })
+    Some(TaskEventItem::Memory {
+        key: redis_values::text_from_bytes(key),
+        size: 0,
+    })
 }
 
 fn parse_monitor_line(raw: &str) -> TaskEventItem {
@@ -4284,6 +4286,7 @@ mod tests {
         SubscriptionKind, SubscriptionTaskOptions, TaskEventItem, TaskStatus, TaskStatusSnapshot,
         TtlCondition, TtlMode,
     };
+    use crate::services::redis_values::text_from_bytes;
     use crate::state::AppState;
     use std::sync::{
         atomic::{AtomicBool, Ordering},
@@ -4960,12 +4963,12 @@ mod tests {
     #[test]
     fn serializes_scan_key_items_with_camel_case_payloads() {
         let annotated = TaskEventItem::Key {
-            key: "user:1".into(),
+            key: text_from_bytes(b"user:1"),
             key_type: Some("string".into()),
             ttl: Some(120),
         };
         let bare = TaskEventItem::Key {
-            key: "user:2".into(),
+            key: text_from_bytes(b"user:2"),
             key_type: None,
             ttl: None,
         };
@@ -5212,7 +5215,7 @@ mod tests {
         let event = progress_event(
             &snapshot,
             vec![TaskEventItem::Memory {
-                key: "user:1".into(),
+                key: text_from_bytes(b"user:1"),
                 size: 42,
             }],
             Some("scanning".into()),
@@ -5234,7 +5237,7 @@ mod tests {
         assert_eq!(
             event.items,
             vec![TaskEventItem::Memory {
-                key: "user:1".into(),
+                key: text_from_bytes(b"user:1"),
                 size: 42
             }]
         );
@@ -5302,7 +5305,7 @@ mod tests {
         let event = progress_event_for_keys(
             &snapshot,
             vec![KeyEntry {
-                key: "key:1".into(),
+                key: text_from_bytes(b"key:1"),
                 key_type: Some("string".into()),
                 ttl: None,
             }],
@@ -5331,13 +5334,13 @@ mod tests {
             &snapshot,
             vec![
                 KeyEntry {
-                    key: "user:1".into(),
+                    key: text_from_bytes(b"user:1"),
                     key_type: Some("hash".into()),
                     ttl: Some(120),
                 },
                 // SCAN 与 TYPE 之间被删掉的 key：类型缺失但仍要上报
                 KeyEntry {
-                    key: "user:2".into(),
+                    key: text_from_bytes(b"user:2"),
                     key_type: None,
                     ttl: None,
                 },
@@ -5349,12 +5352,12 @@ mod tests {
             event.items,
             vec![
                 TaskEventItem::Key {
-                    key: "user:1".into(),
+                    key: text_from_bytes(b"user:1"),
                     key_type: Some("hash".into()),
                     ttl: Some(120),
                 },
                 TaskEventItem::Key {
-                    key: "user:2".into(),
+                    key: text_from_bytes(b"user:2"),
                     key_type: None,
                     ttl: None,
                 },
@@ -5386,7 +5389,7 @@ mod tests {
                 estimated_progress: None,
             },
             vec![KeyEntry {
-                key: "key:1".into(),
+                key: text_from_bytes(b"key:1"),
                 key_type: Some("string".into()),
                 ttl: None,
             }],
@@ -5485,18 +5488,18 @@ mod tests {
     #[test]
     fn builds_memory_success_items_only_when_filter_and_limit_allow() {
         assert_eq!(
-            memory_result_item_for_success("user:1".into(), 2048, Some(1024), 0, 10),
+            memory_result_item_for_success(b"user:1", 2048, Some(1024), 0, 10),
             Some(TaskEventItem::Memory {
-                key: "user:1".into(),
+                key: text_from_bytes(b"user:1"),
                 size: 2048
             })
         );
         assert_eq!(
-            memory_result_item_for_success("user:1".into(), 512, Some(1024), 0, 10),
+            memory_result_item_for_success(b"user:1", 512, Some(1024), 0, 10),
             None
         );
         assert_eq!(
-            memory_result_item_for_success("user:1".into(), 2048, None, 10, 10),
+            memory_result_item_for_success(b"user:1", 2048, None, 10, 10),
             None
         );
     }
@@ -5504,27 +5507,24 @@ mod tests {
     #[test]
     fn builds_zero_size_memory_items_for_errors_without_positive_min_size() {
         assert_eq!(
-            memory_result_item_for_error("user:1".into(), None, 0, 10),
+            memory_result_item_for_error(b"user:1", None, 0, 10),
             Some(TaskEventItem::Memory {
-                key: "user:1".into(),
+                key: text_from_bytes(b"user:1"),
                 size: 0
             })
         );
         assert_eq!(
-            memory_result_item_for_error("user:1".into(), Some(0), 0, 10),
+            memory_result_item_for_error(b"user:1", Some(0), 0, 10),
             Some(TaskEventItem::Memory {
-                key: "user:1".into(),
+                key: text_from_bytes(b"user:1"),
                 size: 0
             })
         );
         assert_eq!(
-            memory_result_item_for_error("user:1".into(), Some(1), 0, 10),
+            memory_result_item_for_error(b"user:1", Some(1), 0, 10),
             None
         );
-        assert_eq!(
-            memory_result_item_for_error("user:1".into(), None, 10, 10),
-            None
-        );
+        assert_eq!(memory_result_item_for_error(b"user:1", None, 10, 10), None);
     }
 
     #[test]
@@ -6015,7 +6015,7 @@ mod tests {
         let event = progress_event(
             &snapshot,
             vec![TaskEventItem::Memory {
-                key: "user:1".into(),
+                key: text_from_bytes(b"user:1"),
                 size: 2048,
             }],
             None,
@@ -6028,7 +6028,7 @@ mod tests {
         assert_eq!(
             event.items,
             vec![TaskEventItem::Memory {
-                key: "user:1".into(),
+                key: text_from_bytes(b"user:1"),
                 size: 2048
             }]
         );

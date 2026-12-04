@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { toFault } from '@/api/invoke'
 import type { KeyScope } from '@/lib/keyScope'
+import type { KeyId } from '@/lib/redisKey'
 
 export type ToastKind = 'ok' | 'warn' | 'danger' | 'info'
 
@@ -41,7 +42,7 @@ export type SettingsSection =
 export interface BatchTtlTarget {
   sessionId: string
   /** 勾选来的 key；从树进来时为空 */
-  keys: string[]
+  keys: KeyId[]
   /** 预填的匹配模式 */
   pattern: string
   /** 打开时先选中哪一种作用范围 */
@@ -58,7 +59,7 @@ export interface BatchTtlTarget {
 export interface BatchDeleteTarget {
   sessionId: string
   /** 勾选来的 key；从树进来时为空 */
-  keys: string[]
+  keys: KeyId[]
   /** 预填的匹配模式 */
   pattern: string
   /** 打开时先选中哪一种作用范围 */
@@ -79,7 +80,7 @@ export interface BatchDeleteTarget {
 export interface ExportTarget {
   sessionId: string
   /** 显式列表；从 namespace / DB 进来时为空 */
-  keys: string[]
+  keys: KeyId[]
   /** 预填的匹配模式 */
   pattern: string
   /** 打开时先选中哪一种作用范围 */
@@ -95,7 +96,7 @@ let toastId = 0
 
 export type KeyWriteTarget =
   | { mode: 'create'; sessionId: string; prefix: string }
-  | { mode: 'clone'; sessionId: string; key: string; taskId?: string }
+  | { mode: 'clone'; sessionId: string; key: KeyId; taskId?: string }
 
 /** 对话框、通知这类跨组件的界面状态。 */
 export const useUiStore = defineStore('ui', () => {
@@ -103,7 +104,7 @@ export const useUiStore = defineStore('ui', () => {
   function openCreateKey(sessionId: string, prefix = '') {
     keyWriteDialog.value = { mode: 'create', sessionId, prefix }
   }
-  function openCloneKey(sessionId: string, key: string, taskId?: string) {
+  function openCloneKey(sessionId: string, key: KeyId, taskId?: string) {
     keyWriteDialog.value = { mode: 'clone', sessionId, key, taskId }
   }
   const toasts = ref<Toast[]>([])

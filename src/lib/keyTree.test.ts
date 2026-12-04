@@ -1,16 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ancestorPaths,
   buildKeyTree,
   flattenTree,
   isPrefixCovered,
   matchPatternFor,
   scopedSearchPattern,
   searchBoxBrowserPattern,
+  type LoadedKey,
 } from './keyTree'
-import type { KeyEntry } from '@/types/ipc'
+import { keyId, keyIdText, textKeyId, type KeyId } from './redisKey'
+import { base64FromBytes } from './redisText'
 
-function entry(key: string): KeyEntry {
-  return { key, keyType: 'string', ttl: null }
+function entry(key: string): LoadedKey {
+  return { key: textKeyId(key), keyType: 'string', ttl: null }
 }
 
 describe('matchPatternFor', () => {
@@ -178,5 +181,67 @@ describe('isPrefixCovered', () => {
   it('多字符分隔符按整串剥段', () => {
     expect(isPrefixCovered(new Set(['a']), 'a::b::c', '::')).toBe(true)
     expect(isPrefixCovered(new Set(['a:']), 'a::b', '::')).toBe(false)
+  })
+})
+
+function binaryEntry(...bytes: number[]): LoadedKey {
+  const key = keyId({ text: null, base64: base64FromBytes(new Uint8Array(bytes)), totalBytes: null })
+  return { key, keyType: 'string', ttl: null }
+}
+
+function ascii(text: string): number[] {
+  return Array.from(new TextEncoder().encode(text))
+}
+
+function rowsOf(entries: LoadedKey[], expanded: string[] = []) {
+  const tree = buildKeyTree(entries, ':')
+  return flattenTree(tree, { expanded: new Set(expanded), compact: false, separator: ':' })
+}
+
+describe('二进制 key 的切段', () => {
+  it('从第一个非法段起整体成为叶子，落在文本文件夹下', () => {
+    const leaf = binaryEntry(...ascii('user:'), 0xff, 0xfe, ...ascii(':1'))
+    const rows = rowsOf([leaf, entry('user:2')], ['user'])
+    expect(rows.map((row) => [row.depth, row.segments[0].text, row.kind, row.binary])).toEqual([
+      [0, 'user', 'ns', false],
+      [1, '\\xff\\xfe:1', 'key', true],
+      [1, '2', 'key', false],
+    ])
+    // 叶子的 path 是 key 的身份，打开、选中、标灰都用它
+    expect(rows[1].path).toBe(leaf.key)
+  })
+
+  it('前缀本身是二进制的 key 落在根上', () => {
+    const rows = rowsOf([binaryEntry(0xff, 0xfe, ...ascii(':bin'))])
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ depth: 0, kind: 'key', binary: true, hasChildren: false })
+    expect(rows[0].segments[0].text).toBe('\\xff\\xfe:bin')
+  })
+
+  it('文件夹的 path 走同一个转义，解得出文本前缀', () => {
+    const rows = rowsOf([entry('\0lead:x')], [textKeyId('\0lead')])
+    expect(rows[0].path).toBe('\0t\0lead')
+    expect(keyIdText(rows[0].path)).toBe('\0lead')
+    expect(rows[1].path).toBe(textKeyId('\0lead:x'))
+  })
+
+  it('以 \\0b 开头的文本文件夹撞不上二进制 key', () => {
+    const binary = binaryEntry(0xff)
+    const lookalike = entry(`${binary.key}:child`)
+    const rows = rowsOf([binary, lookalike], [textKeyId(binary.key)])
+    const paths = rows.map((row) => row.path)
+    expect(new Set(paths).size).toBe(paths.length)
+    expect(rows.find((row) => row.binary)?.path).toBe(binary.key)
+  })
+
+  it('既是 key 又是前缀的文本节点只有一个', () => {
+    const rows = rowsOf([entry('user'), entry('user:1')])
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ kind: 'key', hasChildren: true })
+  })
+
+  it('ancestorPaths 只给文本文件夹', () => {
+    expect(ancestorPaths(binaryEntry(...ascii('a:b:'), 0xff).key, ':')).toEqual(['a', 'a:b'])
+    expect(ancestorPaths(textKeyId('a:b:c'), ':')).toEqual(['a', 'a:b'] as KeyId[])
   })
 })

@@ -11,6 +11,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useTabsStore } from '@/stores/tabs'
 import { useTasksStore } from '@/stores/tasks'
 import { useUiStore } from '@/stores/ui'
+import { keyId, keyLabel } from '@/lib/redisKey'
 
 const sessions = useSessionsStore()
 const tasks = useTasksStore()
@@ -140,8 +141,8 @@ function openMemoryBrowser() {
     <span class="spacer" />
     <Menu v-if="clones.jobs.size" side="top" align="end">
       <template #trigger><button class="sb">克隆任务</button></template>
-      <MenuItem v-for="job in [...clones.jobs.values()].reverse()" :key="job.taskId" icon="copy" @select="ui.openCloneKey(job.sourceConnectionId, job.sourceKey, job.taskId)">
-        {{ job.targetName }} · {{ job.targetKey }} · {{ job.message }}
+      <MenuItem v-for="job in [...clones.jobs.values()].reverse()" :key="job.taskId" icon="copy" @select="ui.openCloneKey(job.sourceConnectionId, keyId(job.sourceKey), job.taskId)">
+        {{ job.targetName }} · {{ keyLabel(keyId(job.targetKey)) }} · {{ job.message }}
       </MenuItem>
     </Menu>
 

@@ -210,7 +210,9 @@ pub struct KeyListResult {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyEntry {
-    pub key: String,
+    /// key 是任意字节：合法 UTF-8 给 `text`，否则给 `base64`；`total_bytes` 恒为空。
+    /// 见 `doc/backend/ipc-contract.md`「写入参数是字节」。
+    pub key: RedisText,
     /// SCAN 本身不带类型，由后端在同一次往返里补一批 `TYPE`。
     /// key 在 SCAN 与 TYPE 之间被删掉时为 `None`。
     pub key_type: Option<String>,
@@ -230,7 +232,7 @@ pub struct KeyEntry {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyMeta {
-    pub key: String,
+    pub key: RedisText,
     /// key 不存在时为 `None`（`TYPE` 返回 `none`）。
     pub key_type: Option<String>,
     /// `-1` 永不过期，`-2` key 不存在，其余为剩余秒数。
@@ -346,11 +348,11 @@ pub struct TaskProgressEvent {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum TaskEventItem {
     Clone {
-        snapshot: CloneTaskSnapshot,
+        snapshot: Box<CloneTaskSnapshot>,
     },
     #[serde(rename_all = "camelCase")]
     Key {
-        key: String,
+        key: RedisText,
         /// SCAN 本身不带类型，扫描任务逐页 pipeline 一批 `TYPE` 补上 ——
         /// 与取值路径 `redis_scan_keys` 的 `KeyEntry` 同一契约（树的类型点
         /// 依赖它，见 `doc/backend/tasks.md`「事件项带 keyType」）。
@@ -360,7 +362,7 @@ pub enum TaskEventItem {
         ttl: Option<i64>,
     },
     Memory {
-        key: String,
+        key: RedisText,
         size: u64,
     },
     Monitor {
@@ -407,8 +409,8 @@ pub struct CloneTaskSnapshot {
     pub target_connection_id: String,
     pub source_name: String,
     pub target_name: String,
-    pub source_key: String,
-    pub target_key: String,
+    pub source_key: RedisText,
+    pub target_key: RedisText,
     pub phase: ClonePhase,
     pub bytes: Option<u64>,
     pub key_type: Option<String>,

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as redis from '@/api/redis'
+import { textKeyId } from '@/lib/redisKey'
+import { textValue } from '@/lib/redisText'
 import type { KeyMeta } from '@/types/ipc'
 import { useKeyMeta } from './useKeyMeta'
 
@@ -17,7 +19,7 @@ function deferred<T>() {
 }
 
 function meta(ttl: number): KeyMeta {
-  return { key: 'k', keyType: 'string', ttl, size: 1, encoding: null, memory: null, slot: null, hll: null }
+  return { key: textValue('k'), keyType: 'string', ttl, size: 1, encoding: null, memory: null, slot: null, hll: null }
 }
 
 describe('useKeyMeta.refresh 的乱序响应', () => {
@@ -30,7 +32,7 @@ describe('useKeyMeta.refresh 的乱序响应', () => {
     const second = deferred<KeyMeta>()
     vi.mocked(redis.getKeyMeta).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
 
-    const state = useKeyMeta('s', 'k')
+    const state = useKeyMeta('s', textKeyId('k'))
     const a = state.refresh()
     const b = state.refresh()
 
@@ -49,7 +51,7 @@ describe('useKeyMeta.refresh 的乱序响应', () => {
     const first = deferred<KeyMeta>()
     vi.mocked(redis.getKeyMeta).mockReturnValueOnce(first.promise).mockResolvedValueOnce(meta(-2))
 
-    const state = useKeyMeta('s', 'k')
+    const state = useKeyMeta('s', textKeyId('k'))
     const a = state.refresh()
     await state.refresh()
     expect(state.missing.value).toBe(true)

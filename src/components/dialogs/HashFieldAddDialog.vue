@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { KeyId } from '@/lib/redisKey'
 import { computed, ref } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Dlg from '@/components/ui/Dlg.vue'
@@ -23,7 +24,7 @@ import type { HashFieldInitialTtl } from '@/types/ipc'
  *
  * 由父组件 `v-if` 挂载；关窗只发 `close`，成功发 `added`，刷新归父组件。
  */
-const props = defineProps<{ sessionId: string; keyName: string }>()
+const props = defineProps<{ sessionId: string; keyName: KeyId }>()
 const emit = defineEmits<{ close: []; added: [] }>()
 
 const sessions = useSessionsStore()

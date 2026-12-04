@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { keyIdBase64, type KeyId } from '@/lib/redisKey'
 import { computed, onMounted, ref, shallowRef } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
@@ -13,7 +14,7 @@ import { toFault } from '@/api/invoke'
 import { deleteStreamEntries, deleteStreamEntriesByPolicy, getStreamEntries, getStreamGroups } from '@/api/redis'
 import { capabilityBlockedReason } from '@/lib/capabilities'
 import { formatBytes, formatCount } from '@/lib/format'
-import { base64FromText, base64Of, bytesOf, textOf } from '@/lib/redisText'
+import { base64Of, bytesOf, textOf } from '@/lib/redisText'
 import { STREAM_KEY_MISSING, type GroupsState } from '@/lib/streamGroups'
 import {
   countOutcomes,
@@ -34,7 +35,7 @@ import type { RedisText, StreamDeleteOutcome, StreamEntry, StreamPage, ValueRef 
  * 的原因之一，见 doc/backend/ipc-contract.md「不做」。
  * 区间端点、XREVRANGE 的参数反序都由后端处理。
  */
-const props = defineProps<{ sessionId: string; keyName: string; readonly: boolean }>()
+const props = defineProps<{ sessionId: string; keyName: KeyId; readonly: boolean }>()
 const emit = defineEmits<{
   /** 视图需要整体重挂（加载过的页作废）。XTRIM 发：裁掉的是哪一段，表里算不出来。 */
   changed: []
@@ -290,7 +291,7 @@ const drawerTarget = computed<ValueRef | null>(() => {
   if (!entry || index === null || !field) return null
   return {
     kind: 'streamField',
-    keyBase64: base64FromText(props.keyName),
+    keyBase64: keyIdBase64(props.keyName),
     id: entry.id,
     index,
     fieldBase64: base64Of(field.field),

@@ -9,6 +9,7 @@ use crate::services::key_write::{
     fault, map_error, same_server, KeyExpiry, KeyWriteResult, MAX_DUMP_BYTES, RESTORE_SCRIPT,
     SNAPSHOT_SCRIPT,
 };
+use crate::services::redis_values::text_from_bytes;
 use crate::services::{connection, task};
 use crate::state::AppState;
 use std::future::Future;
@@ -86,7 +87,9 @@ impl Run {
         {
             app(task::progress_event(
                 &snapshot,
-                vec![TaskEventItem::Clone { snapshot: detail }],
+                vec![TaskEventItem::Clone {
+                    snapshot: Box::new(detail),
+                }],
                 Some(message.into()),
             ));
         }
@@ -385,8 +388,8 @@ pub async fn start_clone_task(
             target_connection_id: target_id.into(),
             source_name,
             target_name,
-            source_key: String::from_utf8_lossy(source_key).into_owned(),
-            target_key: String::from_utf8_lossy(target_key).into_owned(),
+            source_key: text_from_bytes(source_key),
+            target_key: text_from_bytes(target_key),
             phase: ClonePhase::Queued,
             bytes: None,
             key_type: None,

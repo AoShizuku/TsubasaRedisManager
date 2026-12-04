@@ -1,4 +1,4 @@
-import { base64FromText } from '@/lib/redisText'
+import { keyIdBase64, type KeyId } from '@/lib/redisKey'
 
 /**
  * 作用范围：勾选来的显式列表，或一个匹配模式。批量 TTL、批量删除、导出共用这一套表达，
@@ -29,11 +29,11 @@ export function scopeAffected(
  */
 export function scopeTaskArgs(
   scope: KeyScope,
-  keys: readonly string[],
+  keys: readonly KeyId[],
   pattern: string,
 ): { keysBase64: string[]; patterns: string[] } {
   return {
-    keysBase64: scope === 'keys' ? keys.map(base64FromText) : [],
+    keysBase64: scope === 'keys' ? keys.map((key) => keyIdBase64(key)) : [],
     patterns: scope === 'pattern' ? [pattern.trim()] : [],
   }
 }

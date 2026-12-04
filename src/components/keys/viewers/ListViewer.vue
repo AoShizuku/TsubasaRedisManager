@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { keyIdBase64, type KeyId } from '@/lib/redisKey'
 import { computed, onMounted, ref } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import VirtualTable, { type Column } from '@/components/ui/VirtualTable.vue'
@@ -15,7 +16,7 @@ import type { RedisText, ValueRef } from '@/types/ipc'
 
 const props = defineProps<{
   sessionId: string
-  keyName: string
+  keyName: KeyId
   total: number | null
   readonly: boolean
 }>()
@@ -62,7 +63,7 @@ const selectedRow = computed(() =>
    整个列表里的绝对下标（页是从 0 累加上来的），LINDEX 直接吃它 */
 const drawerTarget = computed<ValueRef | null>(() =>
   selectedRow.value
-    ? { kind: 'listIndex', keyBase64: base64FromText(props.keyName), index: selectedRow.value.index }
+    ? { kind: 'listIndex', keyBase64: keyIdBase64(props.keyName), index: selectedRow.value.index }
     : null,
 )
 

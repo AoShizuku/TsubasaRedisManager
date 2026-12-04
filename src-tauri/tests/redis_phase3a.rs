@@ -140,7 +140,7 @@ async fn scan_and_annotate_all_matching_keys(
                     "estimate should settle at 1.0 on the final page, got {last_estimate}"
                 ));
             }
-            found.sort_by(|a, b| a.key.cmp(&b.key));
+            found.sort_by(|a, b| a.key.text.cmp(&b.key.text));
             found.dedup_by(|a, b| a.key == b.key);
             return Ok(found);
         }
@@ -189,14 +189,17 @@ async fn search_keys_task_page_loop_annotates_types_and_ttl_from_local_redis() {
 
     let entries = scan_result.expect("annotated scan should complete for the phase3a pattern");
     assert_eq!(
-        entries.iter().map(|entry| &entry.key).collect::<Vec<_>>(),
-        vec![&expiring_key, &persistent_key]
+        entries
+            .iter()
+            .map(|entry| entry.key.text.as_ref())
+            .collect::<Vec<_>>(),
+        vec![Some(&expiring_key), Some(&persistent_key)]
     );
     for entry in &entries {
         assert_eq!(
             entry.key_type.as_deref(),
             Some("string"),
-            "seeded keys are strings, so should the annotation be for {}",
+            "seeded keys are strings, so should the annotation be for {:?}",
             entry.key
         );
     }

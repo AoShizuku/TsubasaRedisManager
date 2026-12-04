@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { getKeyMeta } from '@/api/redis'
 import { toFault, type AppFault } from '@/api/invoke'
+import type { KeyId } from '@/lib/redisKey'
 import type { HllMeta } from '@/types/ipc'
 
 /**
@@ -14,7 +15,7 @@ import type { HllMeta } from '@/types/ipc'
  * rename-command 挡掉、槽位只有集群才有。后端已经用 Option 表达了这一点，
  * 这里照实显示为空即可。
  */
-export function useKeyMeta(sessionId: string, key: string) {
+export function useKeyMeta(sessionId: string, key: KeyId) {
   const type = ref<string | null>(null)
   const ttl = ref<number | null>(null)
   const size = ref<number | null>(null)

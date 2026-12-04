@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { KeyId } from '@/lib/redisKey'
 import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
@@ -22,7 +23,7 @@ import type { HllInspect, RedisText } from '@/types/ipc'
  * 刻意不提供原始字节编辑：裸编辑保存即损坏，这正是本查看器要堵住的路径。
  * 真要改字节，CLI（GET / SET）是正当入口。见 doc/frontend/hll-viewer.md「不提供原始字节编辑」。
  */
-const props = defineProps<{ sessionId: string; keyName: string; readonly: boolean }>()
+const props = defineProps<{ sessionId: string; keyName: KeyId; readonly: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
 
 const ui = useUiStore()

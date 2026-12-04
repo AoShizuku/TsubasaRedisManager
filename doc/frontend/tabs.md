@@ -124,7 +124,8 @@ SCAN 本身按连接 + DB 隔离，同时开 `prod-east / db0` 和 `staging / db
 - 作用域取短形式（`shortScope`）：只开着一个连接时 `db0` 已经无歧义，省下宽度；开着多个连接时带上连接名；
   集群只有连接名。悬停提示给完整形式（`scopeLabel`）。
 - 截断时先压作用域、保住类型词：`CLI · analytics-se…` 可读，`Key 浏览…` 不可读。标签宽度上限以 `layout.css` 的 `.tab` 为准。
-- key 标签页的标题就是 key 名（等宽），作用域在悬停提示里。
+- key 标签页的标题就是 key 名（等宽，`keyLabel`），作用域在悬停提示里；二进制 key 的悬停提示注明「二进制」。
+  标签页记的是 key 的身份 `KeyId`，不是显示文本，见 [key-tree](key-tree.md)「二进制 key」。
 
 ## 新标签页继承当前作用域
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { keyLabel, isBinaryKey, type KeyId } from '@/lib/redisKey'
 import { computed, ref } from 'vue'
 import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
@@ -20,7 +21,7 @@ import type { StreamGroup } from '@/types/ipc'
  */
 const props = defineProps<{
   sessionId: string
-  keyName: string
+  keyName: KeyId
   /** 打开时的组表，只用来提前提示重名；服务端照样会拒 */
   groups: StreamGroup[]
 }>()
@@ -83,7 +84,8 @@ async function submit() {
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
-              <span class="keywrite-key mono selectable">{{ keyName }}</span>
+              <span class="keywrite-key mono selectable">{{ keyLabel(keyName) }}</span>
+              <span v-if="isBinaryKey(keyName)" class="key-bin">二进制</span>
             </div>
           </div>
           <div class="field">

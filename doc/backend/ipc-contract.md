@@ -56,14 +56,28 @@ Redis 的值是任意字节，JSON 字符串装不下非 UTF-8。hash 字段名�
 Stream 的消费组名、消费者名也同理：读侧是 `RedisText`，发回服务端时是 `groupBase64` / `consumerBase64`，
 见「Stream 消费组读取」。
 
-key 名参数同理：单 key 是 `keyBase64`（改名的新名字 `newKeyBase64`，克隆是 `sourceKeyBase64` /
-`targetKeyBase64`），列表是 `keysBase64`，`ValueRef` 各变体里也是 `keyBase64`。命令边界统一用
-`redis_values::decode_key` 解码，非法 base64 报 `redis.invalid_key`、什么都不发；服务层收字节。
-模式参数（`pattern`、`patterns`）不在此列，仍是文本。
+key 名也是同一类东西——要原样发回服务端的标识符，所以照搬同一条规矩，没有例外：
 
-读侧还有一个例外：返回给前端的 key 名（`KeyEntry.key`、`KeyMeta.key`、任务事件里的 key）仍是 `String`。
-扫描本身按字节读（`connection::parse_scan_response`），批量任务全程按字节处理；但侧栏扫描、搜索与内存分析
-要把 key 交给前端，交不出去的非 UTF-8 key 名被跳过，不让同一页的其他 key 跟着失败。
+| 方向 | 形状 |
+|---|---|
+| 读侧（`KeyEntry.key`、`KeyMeta.key`、任务事件 `key` / `memory` 的 key、克隆快照的源与目标） | `RedisText`，`totalBytes` 恒为空 |
+| 单 key 参数 | `keyBase64`；改名的新名字 `newKeyBase64`，克隆是 `sourceKeyBase64` / `targetKeyBase64`；`ValueRef` 各变体里也是 `keyBase64` |
+| 列表参数 | `keysBase64`（`redis_delete_keys`，批量删除、批量 TTL、导出的任务选项） |
+| 模式参数（`pattern`、`patterns`） | 不在此列，仍是文本 |
+
+- 命令边界统一用 `redis_values::decode_key` 解码，非法 base64 报 `redis.invalid_key`、什么都不发；
+  服务层收字节（公开函数收 `impl AsRef<[u8]>`，内部收 `&[u8]`）。
+- 扫描按字节读（`connection::parse_scan_response`），没有 UTF-8 检查：一个二进制 key 不能让同一页的其他 key
+  跟着消失，批量任务也不能因为扫到它就失败。
+- 回给前端的 key 一律 `text_from_bytes` 构造。错误文案与日志里出现 key 时只做有损显示，不拿它发命令。
+- 前端拿 key 做身份、做显示的规则在 `src/lib/redisKey.ts`，见 [frontend/key-tree](../frontend/key-tree.md)「二进制 key」。
+
+参数一律 base64 而不是 `string | { base64 }` 的非标签联合：后者让 UTF-8 的 key 在 IPC 上一个字节都不变，
+但它是第四种形状，读契约的人要多记一条只适用于 key 的规矩；模板字符串 `` `${key}` `` 遇到对象也不报错，
+只会悄悄变成 `[object Object]`。参数名就叫 `keyBase64`，把一个显示用的字符串传过去时名字本身就在提醒。
+
+代价是 IPC 变大一点：一个 `KeyEntry` 的 key 从 `"user:1"` 变成 `{"text":"user:1","base64":null,"totalBytes":null}`，
+一页 1000 个 key 多出约 40 KB JSON。扫描是分页的，可以接受。
 
 ## RedisText
 
@@ -504,3 +518,6 @@ e2e：`tests/redis_bitmap.rs`——位序（`SETBIT k 0 1` 之后是 `0x80`）�
   大 union，返回的 cursor 每种类型含义还不一样。补全它只会得到一个谁都不想用的命令，
   所以拆成按类型的取值命令。
 - **算 diff 的保存命令**，见「一个用户动作一个命令」。
+- **key 名参数用非标签联合 `string | { base64 }`**，见「写入参数是字节」。
+- **给 `RedisText` 的空字段加 `skip_serializing_if` 省体积。** 前端有 `=== null` 的判断，拿到 `undefined`
+  会悄悄漂移；为一页几十 KB 不冒这个险。

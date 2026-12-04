@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { keyLabel, isBinaryKey, type KeyId } from '@/lib/redisKey'
 import { computed, ref } from 'vue'
 import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
@@ -17,7 +18,7 @@ import { useSessionsStore } from '@/stores/sessions'
  * 骨架与新建 Key 对话框相同（doc/frontend/key-write-dialog.md）：失败写在对话框里、不关窗，
  * 后端已翻译的「ID 过小」错误原样显示。只读会话由父组件不给入口，这里不判。
  */
-const props = defineProps<{ sessionId: string; keyName: string }>()
+const props = defineProps<{ sessionId: string; keyName: KeyId }>()
 const emit = defineEmits<{ close: []; added: [id: string] }>()
 
 const sessions = useSessionsStore()
@@ -58,7 +59,8 @@ async function submit() {
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
-              <span class="keywrite-key mono selectable">{{ keyName }}</span>
+              <span class="keywrite-key mono selectable">{{ keyLabel(keyName) }}</span>
+              <span v-if="isBinaryKey(keyName)" class="key-bin">二进制</span>
             </div>
           </div>
           <div class="field">

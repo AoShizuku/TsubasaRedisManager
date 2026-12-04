@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { keyLabel, isBinaryKey, type KeyId } from '@/lib/redisKey'
 import { computed, ref } from 'vue'
 import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
@@ -20,7 +21,7 @@ import type { RedisText, StreamNackMode, StreamPendingEntry } from '@/types/ipc'
  */
 const props = defineProps<{
   sessionId: string
-  keyName: string
+  keyName: KeyId
   groupName: RedisText
   /** 勾选的行，按表里的顺序 */
   entries: StreamPendingEntry[]
@@ -82,7 +83,8 @@ async function submit() {
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
-              <span class="keywrite-key mono selectable">{{ keyName }}</span>
+              <span class="keywrite-key mono selectable">{{ keyLabel(keyName) }}</span>
+              <span v-if="isBinaryKey(keyName)" class="key-bin">二进制</span>
             </div>
           </div>
           <div class="field">

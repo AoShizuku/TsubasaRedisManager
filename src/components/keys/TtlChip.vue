@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { keyLabel, type KeyId } from '@/lib/redisKey'
 import { computed, ref, watch } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
@@ -17,7 +18,7 @@ import { useUiStore } from '@/stores/ui'
  */
 const props = defineProps<{
   sessionId: string
-  keyName: string
+  keyName: KeyId
   ttl: number | null
   readonly: boolean
 }>()
@@ -53,7 +54,7 @@ watch(open, (isOpen) => {
 })
 
 const preview = computed(
-  () => ttlCommandFor(draft.value.mode, props.keyName, seconds.value, absoluteMs.value).preview,
+  () => ttlCommandFor(draft.value.mode, keyLabel(props.keyName), seconds.value, absoluteMs.value).preview,
 )
 
 async function apply(close: () => void) {

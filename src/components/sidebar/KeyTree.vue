@@ -7,6 +7,7 @@ import CtxMenu from '@/components/ui/CtxMenu.vue'
 import MenuItem from '@/components/ui/MenuItem.vue'
 import Tip from '@/components/ui/Tip.vue'
 import { collapseRow, expandRow, matchPatternFor } from '@/lib/keyTree'
+import { isBinaryKey, keyIdBase64, keyIdText, keyLabel, type KeyId } from '@/lib/redisKey'
 import { formatApproxPercent, formatCount, formatPartialCount, formatTtl } from '@/lib/format'
 import { useConnectionsStore } from '@/stores/connections'
 import { useSessionsStore } from '@/stores/sessions'
@@ -21,7 +22,7 @@ const settings = useSettingsStore()
 const tabs = useTabsStore()
 const ui = useUiStore()
 
-const emit = defineEmits<{ deleteKey: [sessionId: string, key: string] }>()
+const emit = defineEmits<{ deleteKey: [sessionId: string, key: KeyId] }>()
 
 async function createInDb(row: Extract<SidebarRow, { kind: 'db' }>) {
   try {
@@ -30,7 +31,8 @@ async function createInDb(row: Extract<SidebarRow, { kind: 'db' }>) {
   } catch (error) { ui.notifyError(error, '打开数据库失败') }
 }
 
-function createInPrefix(sessionId: string, prefix: string) {
+function createInPrefix(sessionId: string, prefix: string | null) {
+  if (prefix === null) return
   const separator = sessions.sessions.get(sessionId)?.separator ?? ':'
   ui.openCreateKey(sessionId, prefix + separator)
 }
@@ -113,16 +115,27 @@ function rowStyle(item: { start: number; size: number }, indent: number) {
 }
 
 /** 右键落在哪一段上。整行只挂一个菜单，段落信息在捕获阶段先记下来。 */
-const ctxSegment = ref<{ path: string; text: string } | null>(null)
+const ctxSegment = ref<{ path: KeyId; text: string } | null>(null)
 
 function captureSegment(event: MouseEvent, row: Extract<SidebarRow, { kind: 'node' }>) {
   const target = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-seg-path]')
   const segments = row.row.segments
   const last = segments[segments.length - 1]
   ctxSegment.value = {
-    path: target?.dataset.segPath ?? last.path,
+    // data-seg-path 写进去的就是段的 path
+    path: (target?.dataset.segPath as KeyId | undefined) ?? last.path,
     text: target?.dataset.segText ?? last.text,
   }
+}
+
+/**
+ * 右键落点的前缀文本，前缀类操作（拼模式、在此新建、在此搜索、复制前缀）拿它。
+ * path 是身份，文件夹的身份解得出文本；落在二进制 key 的叶子上为 null —— 那不是前缀，
+ * 这些操作一律不做（菜单本来也不给），绝不退化成空前缀 = 整个 DB。
+ */
+function ctxPrefix(): string | null {
+  const path = ctxSegment.value?.path
+  return path === undefined ? '' : keyIdText(path)
 }
 
 /* ── 交互 ─────────────────────────────────────────────── */
@@ -139,7 +152,7 @@ function toggleNode(row: Extract<SidebarRow, { kind: 'node' }>) {
  * 双击时第一次点击已经开出预览页了，dblclick 再把同一个标签转正 ——
  * 不需要延时去区分单双击。
  */
-function openKey(sessionId: string, key: string, keyType: string | null, preview = true) {
+function openKey(sessionId: string, key: KeyId, keyType: string | null, preview = true) {
   sessions.selected = { sessionId, path: key }
   sessions.activeSessionId = sessionId
   tabs.open({ kind: 'key', sessionId, key, keyType, preview })
@@ -205,7 +218,8 @@ async function activate(row: SidebarRow) {
  * 右键 namespace 段 → 带着前缀进 Key 浏览器。
  * 树负责定位，表格负责分析，两者用同一个前缀串起来。
  */
-function openBrowserFor(sessionId: string, prefix: string) {
+function openBrowserFor(sessionId: string, prefix: string | null) {
+  if (prefix === null) return
   const session = sessions.sessions.get(sessionId)
   tabs.open({
     kind: 'browser',
@@ -238,7 +252,8 @@ function openSearchInBrowser(sessionId: string) {
  * 分段命中（右键 `cache` 段拿 `cache:*`）表达的正是"一个范围"，
  * 比多选更贴合树的语义。见 doc/frontend/batch.md「两个入口」。
  */
-function openBatchTtlFor(sessionId: string, prefix: string) {
+function openBatchTtlFor(sessionId: string, prefix: string | null) {
+  if (prefix === null) return
   const session = sessions.sessions.get(sessionId)
   ui.openBatchTtl({
     sessionId,
@@ -256,7 +271,7 @@ function openBatchTtlFor(sessionId: string, prefix: string) {
  * 版本号刷新 —— 它是显式加载的快照 —— 所以什么都不做的话，删完 `cache:page:*`
  * 树上原封不动，点进去每个 key 都报不存在，看起来就是坏了。
  */
-function openBatchDeleteFor(sessionId: string, prefix: string) {
+function openBatchDeleteFor(sessionId: string, prefix: string | null) {
   // 空前缀在别处是良性的默认值（`matchPatternFor('')` = `*` = 整个 DB，
   // 「在 Key 浏览器中打开」拿它只是看一眼），在这里是清空这个 DB，
   // 而且 `forgetPrefix('')` 会把整棵树的已加载 key 一起裁掉。
@@ -279,7 +294,8 @@ function openBatchDeleteFor(sessionId: string, prefix: string) {
    key 给只含它自己的显式列表，DB 给 `*`。导出是读操作，只读会话照常可用。
    导入的范围在读文件之前未知，只挂在 DB 行上。 */
 
-function exportPrefix(sessionId: string, prefix: string) {
+function exportPrefix(sessionId: string, prefix: string | null) {
+  if (prefix === null) return
   const session = sessions.sessions.get(sessionId)
   ui.openExport({
     sessionId,
@@ -289,7 +305,7 @@ function exportPrefix(sessionId: string, prefix: string) {
   })
 }
 
-function exportKey(sessionId: string, key: string) {
+function exportKey(sessionId: string, key: KeyId) {
   ui.openExport({ sessionId, keys: [key], pattern: '', scope: 'keys' })
 }
 
@@ -338,7 +354,8 @@ async function removeConnection(connectionKey: string, name: string) {
   }
 }
 
-async function copyText(text: string) {
+async function copyText(text: string | null) {
+  if (text === null) return
   try {
     await navigator.clipboard.writeText(text)
     ui.notify('ok', '已复制')
@@ -395,7 +412,7 @@ function scanPrefixHint(sessionId: string, prefix: string | null | undefined): s
 
 /** 右键「在此搜索」：作用域 chip 与搜索框都在侧栏顶部，先把该会话切成
     活动会话，动作的反馈才看得见。 */
-function searchHere(sessionId: string, prefix: string) {
+function searchHere(sessionId: string, prefix: string | null) {
   if (!prefix) return
   sessions.activeSessionId = sessionId
   void sessions.searchInPrefix(sessionId, prefix)
@@ -633,6 +650,7 @@ watch(
                     segment.text
                   }}</span>
                 </template>
+                <span v-if="row.row.binary" class="key-bin">二进制</span>
               </span>
 
               <!-- TTL 标记。刻意做成和计数不同的视觉：原型里它们同槽位同字重，
@@ -665,23 +683,27 @@ watch(
             </div>
           </template>
 
-          <div class="menu-cap clip">{{ ctxSegment?.path }}</div>
+          <div class="menu-cap clip">{{ ctxSegment ? keyLabel(ctxSegment.path) : '' }}</div>
 
           <template v-if="row.row.kind === 'key'">
             <!-- 右键「打开」是明确意图，直接给驻留页，不进预览 -->
             <MenuItem icon="key" @select="openKey(row.sessionId, row.row.path, typeFor(row), false)">
               打开
             </MenuItem>
-            <MenuItem icon="copy" @select="copyText(row.row.path)">复制 Key 名</MenuItem>
+            <!-- 复制的是显示文本；转义写法贴到别处不能还原字节，二进制 key 另给 base64 -->
+            <MenuItem icon="copy" @select="copyText(keyLabel(row.row.path))">复制 Key 名</MenuItem>
+            <MenuItem v-if="row.row.binary" icon="copy" @select="copyText(keyIdBase64(row.row.path))">
+              复制为 base64
+            </MenuItem>
             <MenuItem icon="copy" @select="ui.openCloneKey(row.sessionId, row.row.path)">克隆 Key…</MenuItem>
             <MenuItem icon="download" @select="exportKey(row.sessionId, row.row.path)">导出…</MenuItem>
             <!-- 既是 key 又是前缀的节点，或右键落在合并行的中间段（那一段是
                  命名空间）：前缀那套操作也得留着。 -->
             <template v-if="row.row.hasChildren || ctxSegment?.path !== row.row.path">
               <div class="menu-sep" />
-              <MenuItem icon="plus" :disabled="isReadonly(row.sessionId)" @select="createInPrefix(row.sessionId, ctxSegment?.path ?? '')">在此前缀下新建 Key…</MenuItem>
+              <MenuItem icon="plus" :disabled="isReadonly(row.sessionId)" @select="createInPrefix(row.sessionId, ctxPrefix())">在此前缀下新建 Key…</MenuItem>
               <!-- doc/frontend/key-tree.md「文件夹内搜索与前缀权威」的两个入口，与 namespace 菜单同一组文案 -->
-              <MenuItem icon="search" @select="searchHere(row.sessionId, ctxSegment?.path ?? '')">
+              <MenuItem icon="search" @select="searchHere(row.sessionId, ctxPrefix())">
                 在此搜索
               </MenuItem>
               <MenuItem
@@ -692,11 +714,11 @@ watch(
               >
                 扫描此前缀
               </MenuItem>
-              <MenuItem icon="list-tree" @select="openBrowserFor(row.sessionId, ctxSegment?.path ?? '')">
+              <MenuItem icon="list-tree" @select="openBrowserFor(row.sessionId, ctxPrefix())">
                 在 Key 浏览器中打开
               </MenuItem>
               <!-- 上面那个「导出…」只导这一个 key；这一项导整个前缀，文案得分开 -->
-              <MenuItem icon="download" @select="exportPrefix(row.sessionId, ctxSegment?.path ?? '')">
+              <MenuItem icon="download" @select="exportPrefix(row.sessionId, ctxPrefix())">
                 导出此前缀…
               </MenuItem>
               <!-- `user` 与 `user:1` 同时存在时，这一行是从树里删掉 `user:*`
@@ -707,7 +729,7 @@ watch(
                 danger
                 :disabled="isReadonly(row.sessionId)"
                 :title="isReadonly(row.sessionId) ? '该连接为只读模式' : undefined"
-                @select="openBatchDeleteFor(row.sessionId, ctxSegment?.path ?? '')"
+                @select="openBatchDeleteFor(row.sessionId, ctxPrefix())"
               >
                 批量删除…
               </MenuItem>
@@ -719,11 +741,11 @@ watch(
           </template>
 
           <template v-else>
-            <MenuItem icon="plus" :disabled="isReadonly(row.sessionId)" @select="createInPrefix(row.sessionId, ctxSegment?.path ?? '')">在此前缀下新建 Key…</MenuItem>
+            <MenuItem icon="plus" :disabled="isReadonly(row.sessionId)" @select="createInPrefix(row.sessionId, ctxPrefix())">在此前缀下新建 Key…</MenuItem>
             <!-- doc/frontend/key-tree.md「文件夹内搜索与前缀权威」的两个入口。「在此搜索」走搜索管线，随时可用；
                  「扫描此前缀」是浏览态的叠加层，搜索态下禁用 ——
                  不允许两条管线同时往一个会话灌 key。 -->
-            <MenuItem icon="search" @select="searchHere(row.sessionId, ctxSegment?.path ?? '')">
+            <MenuItem icon="search" @select="searchHere(row.sessionId, ctxPrefix())">
               在此搜索
             </MenuItem>
             <MenuItem
@@ -735,11 +757,11 @@ watch(
               扫描此前缀
             </MenuItem>
             <div class="menu-sep" />
-            <MenuItem icon="list-tree" @select="openBrowserFor(row.sessionId, ctxSegment?.path ?? '')">
+            <MenuItem icon="list-tree" @select="openBrowserFor(row.sessionId, ctxPrefix())">
               在 Key 浏览器中打开
             </MenuItem>
-            <MenuItem icon="copy" @select="copyText(ctxSegment?.path ?? '')">复制前缀</MenuItem>
-            <MenuItem icon="download" @select="exportPrefix(row.sessionId, ctxSegment?.path ?? '')">
+            <MenuItem icon="copy" @select="copyText(ctxPrefix())">复制前缀</MenuItem>
+            <MenuItem icon="download" @select="exportPrefix(row.sessionId, ctxPrefix())">
               导出…
             </MenuItem>
             <div class="menu-sep" />
@@ -749,7 +771,7 @@ watch(
               icon="clock"
               :disabled="isReadonly(row.sessionId)"
               :title="isReadonly(row.sessionId) ? '该连接为只读模式' : undefined"
-              @select="openBatchTtlFor(row.sessionId, ctxSegment?.path ?? '')"
+              @select="openBatchTtlFor(row.sessionId, ctxPrefix())"
             >
               批量设置 TTL…
             </MenuItem>
@@ -761,7 +783,7 @@ watch(
               danger
               :disabled="isReadonly(row.sessionId)"
               :title="isReadonly(row.sessionId) ? '该连接为只读模式' : undefined"
-              @select="openBatchDeleteFor(row.sessionId, ctxSegment?.path ?? '')"
+              @select="openBatchDeleteFor(row.sessionId, ctxPrefix())"
             >
               批量删除…
             </MenuItem>
@@ -782,12 +804,12 @@ watch(
         >
           <span class="tw" />
           <TypeDot :type="row.keyType" />
-          <span class="tname"><span class="tseg">{{ row.key }}</span></span>
+          <span class="tname"><span class="tseg">{{ keyLabel(row.key) }}</span><span v-if="isBinaryKey(row.key)" class="key-bin">二进制</span></span>
           <span class="texact">精确命中</span>
         </div>
           </template>
           <MenuItem icon="key" @select="openKey(row.sessionId, row.key, row.keyType, false)">打开</MenuItem>
-          <MenuItem icon="copy" @select="copyText(row.key)">复制 Key 名</MenuItem>
+          <MenuItem icon="copy" @select="copyText(keyLabel(row.key))">复制 Key 名</MenuItem>
           <MenuItem icon="copy" @select="ui.openCloneKey(row.sessionId, row.key)">克隆 Key…</MenuItem>
         </CtxMenu>
 

@@ -15,6 +15,9 @@ import type {
   TaskStatus,
   TaskStatusSnapshot,
 } from '@/types/ipc'
+import type { LoadedKey } from '@/lib/keyTree'
+import { keyId, textKeyId } from '@/lib/redisKey'
+import { textValue } from '@/lib/redisText'
 import { useSessionsStore } from './sessions'
 import { useSettingsStore } from './settings'
 import { useTasksStore } from './tasks'
@@ -144,7 +147,7 @@ function deferred<T>() {
 }
 
 function entry(key: string): KeyEntry {
-  return { key, keyType: 'string', ttl: null }
+  return { key: textValue(key), keyType: 'string', ttl: null }
 }
 
 /** 让在途 promise 的 then/catch 链走完（微任务不够，隔一个宏任务最稳）。 */
@@ -248,7 +251,7 @@ function taskEvent(taskId: string, keys: string[], status: TaskStatus = 'progres
     failed: 0,
     total: null,
     estimatedProgress: null,
-    items: keys.map((key) => ({ type: 'key' as const, key, keyType: 'string', ttl: null })),
+    items: keys.map((key) => ({ type: 'key' as const, key: textValue(key), keyType: 'string', ttl: null })),
     message: null,
   }
 }
@@ -276,10 +279,10 @@ function runningSnapshot(taskId: string): TaskStatusSnapshot {
 
 /** getKeyMeta 的未命中形状：keyType 为 null 即 key 不存在。 */
 function missMeta(key: string): KeyMeta {
-  return { key, keyType: null, ttl: -2, size: null, encoding: null, memory: null, slot: null, hll: null }
+  return { key: textValue(key), keyType: null, ttl: -2, size: null, encoding: null, memory: null, slot: null, hll: null }
 }
 
-function keyNames(session: { keys: KeyEntry[] }): string[] {
+function keyNames(session: { keys: LoadedKey[] }): string[] {
   return session.keys.map((entry) => entry.key)
 }
 
@@ -694,7 +697,7 @@ describe('前缀作用域与前缀权威', () => {
   it('前缀扫描：浏览态叠加层，按 key 名去重并入，完成后该前缀及子前缀权威', async () => {
     const { store, session } = await openPartial()
     vi.mocked(redis.startLoadAllKeys).mockResolvedValueOnce({ taskId: 'task-p' })
-    await store.scanPrefix(SESSION_ID, 'user')
+    await store.scanPrefix(SESSION_ID, textKeyId('user'))
 
     expect(vi.mocked(redis.startLoadAllKeys).mock.calls[0][1].pattern).toBe('user:*')
     // 树不进搜索态 —— 这是浏览态的叠加层，不是搜索
@@ -723,7 +726,7 @@ describe('前缀作用域与前缀权威', () => {
 
     const starting = deferred<TaskStarted>()
     vi.mocked(redis.startLoadAllKeys).mockReturnValueOnce(starting.promise)
-    const scanning = store.scanPrefix(SESSION_ID, 'user')
+    const scanning = store.scanPrefix(SESSION_ID, textKeyId('user'))
     store.setSearchTasksPaused(true)
     expect(redis.setTaskPaused).not.toHaveBeenCalled()
     starting.resolve({ taskId: 'task-p' })
@@ -740,7 +743,7 @@ describe('前缀作用域与前缀权威', () => {
   it('窗口隐藏同步清账前缀扫描的合帧缓冲', async () => {
     const { store, session } = await openPartial()
     vi.mocked(redis.startLoadAllKeys).mockResolvedValueOnce({ taskId: 'task-p' })
-    await store.scanPrefix(SESSION_ID, 'user')
+    await store.scanPrefix(SESSION_ID, textKeyId('user'))
     emitTask(taskEvent('task-p', ['user:2']))
     // 不等合帧宏任务，理由同搜索路径
     store.setSearchTasksPaused(true)
@@ -751,7 +754,7 @@ describe('前缀作用域与前缀权威', () => {
   it('浏览续扫与前缀叠加层去重：续扫批次里已并入的 key 不重复落账', async () => {
     const { store, session } = await openPartial()
     vi.mocked(redis.startLoadAllKeys).mockResolvedValueOnce({ taskId: 'task-p' })
-    await store.scanPrefix(SESSION_ID, 'user')
+    await store.scanPrefix(SESSION_ID, textKeyId('user'))
     emitTask(taskEvent('task-p', ['user:2']))
     emitTask(taskEvent('task-p', [], 'completed'))
     await flush()
@@ -774,7 +777,7 @@ describe('前缀作用域与前缀权威', () => {
     const { store, session } = await openPartial()
     const starting = deferred<TaskStarted>()
     vi.mocked(redis.startLoadAllKeys).mockReturnValueOnce(starting.promise)
-    const scanning = store.scanPrefix(SESSION_ID, 'user')
+    const scanning = store.scanPrefix(SESSION_ID, textKeyId('user'))
     emitTask(taskEvent('task-p', ['user:2']))
     emitTask(taskEvent('task-p', [], 'completed'))
     starting.resolve({ taskId: 'task-p' })
@@ -805,7 +808,7 @@ describe('前缀作用域与前缀权威', () => {
   it('rescan 作废权威集', async () => {
     const { store } = await openPartial()
     vi.mocked(redis.startLoadAllKeys).mockResolvedValueOnce({ taskId: 'task-p' })
-    await store.scanPrefix(SESSION_ID, 'user')
+    await store.scanPrefix(SESSION_ID, textKeyId('user'))
     emitTask(taskEvent('task-p', [], 'completed'))
     await flush()
     expect(store.isCountExact(SESSION_ID, 'user')).toBe(true)
@@ -818,7 +821,7 @@ describe('前缀作用域与前缀权威', () => {
   it('前缀扫描被取消：进行中标记清干净、不置权威，已并入的结果保留', async () => {
     const { store, session } = await openPartial()
     vi.mocked(redis.startLoadAllKeys).mockResolvedValueOnce({ taskId: 'task-p' })
-    await store.scanPrefix(SESSION_ID, 'user')
+    await store.scanPrefix(SESSION_ID, textKeyId('user'))
     emitTask(taskEvent('task-p', ['user:9'], 'cancelled'))
     await flush()
 
@@ -831,7 +834,7 @@ describe('前缀作用域与前缀权威', () => {
     const { store } = await openPartial()
     vi.mocked(redis.startSearchKeys).mockResolvedValueOnce({ taskId: 'task-s' })
     await store.startSearch(SESSION_ID, 'foo')
-    await store.scanPrefix(SESSION_ID, 'user')
+    await store.scanPrefix(SESSION_ID, textKeyId('user'))
 
     expect(redis.startLoadAllKeys).not.toHaveBeenCalled()
   })
@@ -839,7 +842,7 @@ describe('前缀作用域与前缀权威', () => {
   it('进搜索态拆掉在途的前缀扫描 —— 两条管线不许同时灌一个会话', async () => {
     const { store } = await openPartial()
     vi.mocked(redis.startLoadAllKeys).mockResolvedValueOnce({ taskId: 'task-p' })
-    await store.scanPrefix(SESSION_ID, 'user')
+    await store.scanPrefix(SESSION_ID, textKeyId('user'))
     vi.mocked(redis.startSearchKeys).mockResolvedValueOnce({ taskId: 'task-s' })
     await store.startSearch(SESSION_ID, 'foo')
 
@@ -852,7 +855,7 @@ describe('前缀作用域与前缀权威', () => {
     settings.state.treeNodeLimit = 3
     const { store, session } = await openPartial()
     vi.mocked(redis.startLoadAllKeys).mockResolvedValueOnce({ taskId: 'task-p' })
-    await store.scanPrefix(SESSION_ID, 'user')
+    await store.scanPrefix(SESSION_ID, textKeyId('user'))
 
     emitTask(taskEvent('task-p', ['user:2', 'user:3', 'user:4', 'user:5']))
     await flush()
@@ -933,62 +936,76 @@ describe('失效的 key 标灰（markStale）', () => {
 
   it('标灰不摘行；重新检查发现它又在了就恢复', async () => {
     const { store, session } = await openWith(['user:1', 'user:2'])
-    store.markStale(SESSION_ID, 'user:1', true)
+    store.markStale(SESSION_ID, textKeyId('user:1'), true)
 
-    expect(store.isStale(SESSION_ID, 'user:1')).toBe(true)
-    expect(store.isStale(SESSION_ID, 'user:2')).toBe(false)
+    expect(store.isStale(SESSION_ID, textKeyId('user:1'))).toBe(true)
+    expect(store.isStale(SESSION_ID, textKeyId('user:2'))).toBe(false)
     // 摘掉会让光标下的行凭空消失 —— 行留着，只是标灰
     expect(keyNames(session)).toEqual(['user:1', 'user:2'])
 
-    store.markStale(SESSION_ID, 'user:1', false)
-    expect(store.isStale(SESSION_ID, 'user:1')).toBe(false)
+    store.markStale(SESSION_ID, textKeyId('user:1'), false)
+    expect(store.isStale(SESSION_ID, textKeyId('user:1'))).toBe(false)
   })
 
   it('会话已经关掉时忽略 —— 标签页的刷新可能晚于 closeSession 回来', () => {
     const store = useSessionsStore()
-    store.markStale('gone', 'user:1', true)
-    expect(store.isStale('gone', 'user:1')).toBe(false)
+    store.markStale('gone', textKeyId('user:1'), true)
+    expect(store.isStale('gone', textKeyId('user:1'))).toBe(false)
   })
 
   it('rememberKey / forgetKey / forgetPrefix 都把对应的失效标记一起清掉', async () => {
     const { store } = await openWith(['user:1', 'user:2', 'order:1'])
-    store.markStale(SESSION_ID, 'user:1', true)
-    store.markStale(SESSION_ID, 'user:2', true)
-    store.markStale(SESSION_ID, 'order:1', true)
+    store.markStale(SESSION_ID, textKeyId('user:1'), true)
+    store.markStale(SESSION_ID, textKeyId('user:2'), true)
+    store.markStale(SESSION_ID, textKeyId('order:1'), true)
 
     // 重新创建了同名 key
-    store.rememberKey(SESSION_ID, 'order:1', 'string')
-    expect(store.isStale(SESSION_ID, 'order:1')).toBe(false)
+    store.rememberKey(SESSION_ID, textKeyId('order:1'), 'string')
+    expect(store.isStale(SESSION_ID, textKeyId('order:1'))).toBe(false)
 
-    store.forgetKey(SESSION_ID, 'user:1')
-    expect(store.isStale(SESSION_ID, 'user:1')).toBe(false)
+    store.forgetKey(SESSION_ID, textKeyId('user:1'))
+    expect(store.isStale(SESSION_ID, textKeyId('user:1'))).toBe(false)
 
     store.forgetPrefix(SESSION_ID, 'user:')
-    expect(store.isStale(SESSION_ID, 'user:2')).toBe(false)
+    expect(store.isStale(SESSION_ID, textKeyId('user:2'))).toBe(false)
+  })
+
+  it('forgetPrefix 按字节比：前缀下的二进制 key 一起摘掉', async () => {
+    const { store, session } = await openWith(['user:1', 'order:1'])
+    // `user:\xff` 与 `use\xff`：前者在 `user:` 下，后者不在
+    const inside = keyId({ text: null, base64: btoa('user:\xff'), totalBytes: null })
+    const outside = keyId({ text: null, base64: btoa('use\xff'), totalBytes: null })
+    store.rememberKey(SESSION_ID, inside, 'string')
+    store.rememberKey(SESSION_ID, outside, 'string')
+    store.markStale(SESSION_ID, inside, true)
+
+    store.forgetPrefix(SESSION_ID, 'user:')
+    expect(keyNames(session).sort()).toEqual([outside, 'order:1'].sort())
+    expect(store.isStale(SESSION_ID, inside)).toBe(false)
   })
 
   it('重新扫描：keys 整体重来，失效集合一起清空', async () => {
     const { store } = await openWith(['user:1'])
-    store.markStale(SESSION_ID, 'user:1', true)
+    store.markStale(SESSION_ID, textKeyId('user:1'), true)
 
     vi.mocked(redis.scanKeys).mockResolvedValueOnce({ keys: [], cursor: '0', completed: true })
     await store.rescan(SESSION_ID)
-    expect(store.isStale(SESSION_ID, 'user:1')).toBe(false)
+    expect(store.isStale(SESSION_ID, textKeyId('user:1'))).toBe(false)
   })
 
   it('前缀扫描扫到了失效行：它还在（或被重建了），恢复', async () => {
     const { store, session } = await openWith(['user:1', 'user:2'])
-    store.markStale(SESSION_ID, 'user:1', true)
-    store.markStale(SESSION_ID, 'user:2', true)
+    store.markStale(SESSION_ID, textKeyId('user:1'), true)
+    store.markStale(SESSION_ID, textKeyId('user:2'), true)
 
     vi.mocked(redis.startLoadAllKeys).mockResolvedValueOnce({ taskId: 'task-p' })
-    await store.scanPrefix(SESSION_ID, 'user')
+    await store.scanPrefix(SESSION_ID, textKeyId('user'))
     emitTask(taskEvent('task-p', ['user:1', 'user:3']))
     await flush()
 
     // user:1 已在树里，去重不并入，但标记要摘；没扫到的 user:2 维持原判
     expect(keyNames(session)).toEqual(['user:1', 'user:2', 'user:3'])
-    expect(store.isStale(SESSION_ID, 'user:1')).toBe(false)
-    expect(store.isStale(SESSION_ID, 'user:2')).toBe(true)
+    expect(store.isStale(SESSION_ID, textKeyId('user:1'))).toBe(false)
+    expect(store.isStale(SESSION_ID, textKeyId('user:2'))).toBe(true)
   })
 })

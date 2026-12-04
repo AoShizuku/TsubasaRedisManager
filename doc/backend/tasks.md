@@ -1,6 +1,6 @@
 # 任务
 
-覆盖：`src-tauri/src/services/task.rs`（批量删除、批量 TTL、试算；位图计数：`start_bitcount_task`、`count_bits_in_chunks`；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`start_import_keys_task`、`import_keys_from_file`、`classify_restore_error`、`start_import_commands_task`、`import_commands_from_file`、`TransferCounts`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`ImportKeysTaskOptions`、`TaskEventItem::Key`、`TaskEventItem::BitCount`、`estimated_progress`）、`src-tauri/tests/redis_import_export.rs`、`src-tauri/tests/redis_bitmap.rs`、`src/components/shell/StatusBar.vue`（`TASK_TYPE_LABEL`、近似进度）
+覆盖：`src-tauri/src/services/task.rs`（批量删除、批量 TTL、试算；位图计数：`start_bitcount_task`、`count_bits_in_chunks`；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`start_import_keys_task`、`import_keys_from_file`、`classify_restore_error`、`start_import_commands_task`、`import_commands_from_file`、`TransferCounts`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`ImportKeysTaskOptions`、`TaskEventItem::Key`、`TaskEventItem::BitCount`、`estimated_progress`）、`src-tauri/tests/redis_import_export.rs`、`src-tauri/tests/redis_bitmap.rs`、`src-tauri/tests/redis_binary_keys.rs`、`src/components/shell/StatusBar.vue`（`TASK_TYPE_LABEL`、近似进度）
 
 长耗时、可取消、带进度的操作是**任务**：`redis_start_*` 注册一个任务、立即返回 `task_id`，
 之后的进度与结局都走 `redis://task-progress` 事件，快照是 `TaskStatusSnapshot`。
@@ -267,6 +267,13 @@ e2e：`tests/redis_import_export.rs` 的 `command_import_rejects_select_and_keep
 （`withTtl` 时 `TTL` 同批），事件项 `TaskEventItem::Key` 带 `keyType`。集群下每批 key 来自同一个主节点，
 注解 pipeline 整批打回那个节点，见 [cluster](cluster.md)「Pipeline 必须说明落点」。
 单格被 ACL 挡掉降级成空，不影响别的 key；整批失败说明连接层坏了，任务判失败。
+
+### key 是原始字节
+
+扫回来的 key 全程是原始字节（`KeyBatch.keys`），批量删除、批量 TTL、导出发回服务端的就是扫到的那串字节，
+显式列表的 `keysBase64` 解码后也一样；事件项里的 key（`TaskEventItem::Key`、`TaskEventItem::Memory`）是
+`RedisText`。一个非 UTF-8 的 key 不会让一页或一个任务失败——清理一批脏 key 正是最需要这些任务的时候。
+形状见 [ipc-contract](ipc-contract.md)「写入参数是字节」；e2e：`tests/redis_binary_keys.rs`。
 
 e2e：`tests/redis_phase3a.rs` 的 `search_keys_task_page_loop_annotates_types_and_ttl_from_local_redis`。
 

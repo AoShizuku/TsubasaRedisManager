@@ -14,14 +14,14 @@ use serial_test::serial;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use tsubasa_redis_manager_lib::models::{ConnectionConfig, TtlMode};
+use tsubasa_redis_manager_lib::models::{ConnectionConfig, RedisText, TtlMode};
 use tsubasa_redis_manager_lib::services::connection::{
-    close_connection, get_key_meta, open_connection,
+    close_connection, get_key_meta, open_connection, scan_keys,
 };
 use tsubasa_redis_manager_lib::services::task::{
     apply_ttl_for_connection, delete_chunk_for_connection, export_keys_to_file,
-    import_keys_from_file, scan_one_page_with_nodes, ExportScope, TransferCounts, TransferEnd,
-    TtlSpec,
+    import_keys_from_file, scan_and_annotate_one_page, scan_one_page_with_nodes, ExportScope,
+    TransferCounts, TransferEnd, TtlSpec,
 };
 use tsubasa_redis_manager_lib::services::values::{
     delete_keys, get_string_value, key_exists, rename_key, set_key_ttl, set_string_value,
@@ -207,6 +207,19 @@ fn base64_encode(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
+/// 读侧交回的 key 名 → 原始字节。合法 UTF-8 给 `text`，否则给 `base64`，恰好一个非空。
+fn key_bytes(key: &RedisText) -> Vec<u8> {
+    use base64::Engine;
+    assert!(key.total_bytes.is_none(), "key names are never truncated");
+    match (&key.text, &key.base64) {
+        (Some(text), None) => text.as_bytes().to_vec(),
+        (None, Some(base64)) => base64::engine::general_purpose::STANDARD
+            .decode(base64)
+            .expect("base64"),
+        other => panic!("exactly one of text / base64 must be set, got {other:?}"),
+    }
+}
+
 fn completed(end: TransferEnd) -> TransferCounts {
     match end {
         TransferEnd::Completed { counts, .. } => counts,
@@ -243,6 +256,59 @@ async fn batch_paths_carry_binary_keys_verbatim() {
         if scanned != keys {
             return Err(format!(
                 "scan should see every key verbatim, got {scanned:?}"
+            ));
+        }
+
+        // 侧栏的取值路径：一页里有二进制 key，其余 key 照样在，二进制的那几个以 base64 交回
+        let mut sidebar = Vec::new();
+        let mut cursor = "0".to_string();
+        loop {
+            let page = scan_keys(&state, &id, &cursor, Some(pattern.clone()), Some(500), true)
+                .await
+                .map_err(|err| format!("sidebar scan failed: {err}"))?;
+            for entry in &page.keys {
+                if entry.key_type.as_deref() != Some("string") || entry.ttl != Some(-1) {
+                    return Err(format!("every entry should be annotated, got {entry:?}"));
+                }
+            }
+            sidebar.extend(page.keys.iter().map(|entry| key_bytes(&entry.key)));
+            if page.completed {
+                break;
+            }
+            cursor = page.cursor;
+        }
+        sidebar.sort();
+        if sidebar != keys {
+            return Err(format!(
+                "the sidebar scan should list every key, got {sidebar:?}"
+            ));
+        }
+
+        // 搜索任务的页循环（`run_scan_task` 逐页调的就是它）
+        let mut searched = Vec::new();
+        let mut cursor = "0".to_string();
+        {
+            let runtime = {
+                let sessions = state.sessions.lock().await;
+                sessions.get(&id).expect("session").runtime.clone()
+            };
+            let mut executor = runtime.executor.lock().await;
+            loop {
+                let (next, entries) =
+                    scan_and_annotate_one_page(&mut executor, &cursor, Some(&pattern), 500, false)
+                        .await
+                        .map_err(|err| format!("search page failed: {err}"))?;
+                searched.extend(entries.iter().map(|entry| key_bytes(&entry.key)));
+                if next == "0" {
+                    break;
+                }
+                cursor = next;
+            }
+        }
+        searched.sort();
+        if searched != keys {
+            return Err(format!(
+                "the search task should list every key, got {searched:?}"
             ));
         }
 
@@ -469,7 +535,10 @@ async fn single_key_commands_reach_the_binary_key() {
         let meta = get_key_meta(&state, &id, &key)
             .await
             .map_err(|err| format!("meta failed: {err}"))?;
-        if meta.key_type.as_deref() != Some("string") || !(590..=600).contains(&meta.ttl) {
+        if key_bytes(&meta.key) != key
+            || meta.key_type.as_deref() != Some("string")
+            || !(590..=600).contains(&meta.ttl)
+        {
             return Err(format!("meta should describe the binary key, got {meta:?}"));
         }
 

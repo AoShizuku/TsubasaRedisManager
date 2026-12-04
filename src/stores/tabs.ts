@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
+import type { KeyId } from '@/lib/redisKey'
 import { useSessionsStore } from './sessions'
 
 /**
@@ -15,8 +16,8 @@ export interface Tab {
   id: string
   kind: TabKind
   sessionId: string
-  /** key 标签页专用 */
-  key?: string
+  /** key 标签页专用。身份而不是显示文本：标题用 `keyLabel(key)` */
+  key?: KeyId
   keyType?: string | null
   /**
    * STRING 查看器的模式（位图 / 文本）。记在标签页上而不是组件里：只有活动标签页挂着，
@@ -176,7 +177,7 @@ export const useTabsStore = defineStore('tabs', () => {
   }
 
   /** key 被删除或过期后，对应标签页要么关掉要么标记为已失效。 */
-  function findKeyTab(sessionId: string, key: string): Tab | undefined {
+  function findKeyTab(sessionId: string, key: KeyId): Tab | undefined {
     return tabs.value.find(
       (tab) => tab.kind === 'key' && tab.sessionId === sessionId && tab.key === key,
     )

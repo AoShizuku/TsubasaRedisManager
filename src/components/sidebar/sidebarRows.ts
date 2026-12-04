@@ -1,5 +1,6 @@
 import { computed, type ComputedRef } from 'vue'
 import { flattenTree, type TreeRow } from '@/lib/keyTree'
+import type { KeyId } from '@/lib/redisKey'
 import { useConnectionsStore } from '@/stores/connections'
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
@@ -58,7 +59,7 @@ export type SidebarRow =
       id: string
       depth: number
       sessionId: string
-      key: string
+      key: KeyId
       keyType: string | null
     }
   /**

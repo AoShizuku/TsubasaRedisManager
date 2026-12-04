@@ -14,6 +14,7 @@ import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
 import { useTabsStore } from '@/stores/tabs'
 import { useUiStore } from '@/stores/ui'
+import { isBinaryKey, keyLabel, type KeyId } from '@/lib/redisKey'
 
 const connections = useConnectionsStore()
 const sessions = useSessionsStore()
@@ -103,7 +104,7 @@ const modeOptions = [
   { value: 'list', label: '列表', icon: 'list' as const },
 ]
 
-async function onDeleteKey(sessionId: string, key: string) {
+async function onDeleteKey(sessionId: string, key: KeyId) {
   const session = sessions.sessions.get(sessionId)
   if (session?.readonly) {
     ui.notify('warn', '该连接为只读模式，无法删除')
@@ -113,7 +114,7 @@ async function onDeleteKey(sessionId: string, key: string) {
     const ok = await ui.confirm({
       title: '删除 Key',
       body: '删除后无法恢复。',
-      detail: key,
+      detail: isBinaryKey(key) ? `${keyLabel(key)}（二进制）` : keyLabel(key),
       confirmText: '删除',
       danger: true,
     })

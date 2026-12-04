@@ -1,5 +1,6 @@
 import { reactive, ref } from 'vue'
 import { getKeyMeta } from '@/api/redis'
+import type { KeyId } from '@/lib/redisKey'
 
 export interface KeyAnalysis {
   type: string | null
@@ -25,14 +26,14 @@ const CONCURRENCY = 8
  * "排序只作用于已加载部分"必须写出来的原因。
  */
 export function useKeyAnalysis(sessionId: string) {
-  const data = reactive(new Map<string, KeyAnalysis>())
+  const data = reactive(new Map<KeyId, KeyAnalysis>())
   const running = ref(false)
   const done = ref(0)
   const total = ref(0)
 
   let cancelled = false
 
-  async function run(keys: readonly string[]) {
+  async function run(keys: readonly KeyId[]) {
     const todo = keys.filter((key) => !data.has(key))
     if (!todo.length) return
 

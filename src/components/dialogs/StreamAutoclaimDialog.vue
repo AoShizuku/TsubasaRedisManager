@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { keyLabel, isBinaryKey, type KeyId } from '@/lib/redisKey'
 import { computed, ref, watch } from 'vue'
 import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
@@ -27,7 +28,7 @@ import type { RedisText, StreamConsumer } from '@/types/ipc'
  */
 const props = defineProps<{
   sessionId: string
-  keyName: string
+  keyName: KeyId
   groupName: RedisText
   consumers: StreamConsumer[]
   /** 消费者列表的读取状态，见 StreamConsumerPicker */
@@ -127,7 +128,8 @@ async function submit() {
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
-              <span class="keywrite-key mono selectable">{{ keyName }}</span>
+              <span class="keywrite-key mono selectable">{{ keyLabel(keyName) }}</span>
+              <span v-if="isBinaryKey(keyName)" class="key-bin">二进制</span>
             </div>
           </div>
           <div class="field">

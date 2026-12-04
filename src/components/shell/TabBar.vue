@@ -9,6 +9,7 @@ import { useSessionsStore } from '@/stores/sessions'
 import { useTabsStore, type TabKind } from '@/stores/tabs'
 import { useUiStore } from '@/stores/ui'
 import type { IconName } from '@/lib/icons'
+import { isBinaryKey, keyLabel } from '@/lib/redisKey'
 
 /**
  * 标签栏。`+` 下拉是全部非 key 标签页的**唯一主入口** ——
@@ -80,7 +81,7 @@ function openImport() {
             :class="{ 'is-active': tab.id === tabs.activeId, 'is-preview': tab.preview }"
             :title="
               tab.kind === 'key'
-                ? `${tab.key}\n${tabs.scopeLabel(tab.sessionId)}${tab.preview ? '\n预览页 · 双击固定' : ''}`
+                ? `${keyLabel(tab.key!)}${isBinaryKey(tab.key!) ? '（二进制）' : ''}\n${tabs.scopeLabel(tab.sessionId)}${tab.preview ? '\n预览页 · 双击固定' : ''}`
                 : `${tabs.kindLabel(tab)} · ${tabs.scopeLabel(tab.sessionId)}`
             "
             @click="tabs.activate(tab.id)"
@@ -92,7 +93,7 @@ function openImport() {
 
             <!-- key 标签显示 key 名；其余显示 `类型 · 作用域`。
                  截断时先压作用域、保住类型词：`CLI · analytics-se…` 可读，`Key 浏览…` 不可读。 -->
-            <span v-if="tab.kind === 'key'" class="tab-name">{{ tab.key }}</span>
+            <span v-if="tab.kind === 'key'" class="tab-name">{{ keyLabel(tab.key!) }}</span>
             <template v-else>
               <span class="tab-kind">{{ tabs.kindLabel(tab) }}</span>
               <span class="tab-scope">· {{ tabs.shortScope(tab.sessionId) }}</span>

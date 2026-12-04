@@ -173,16 +173,6 @@ Hash 查看器的批量设置只作用于勾选的已加载字段（[frontend/tt
 - **Slow Log + `HOTKEYS`（8.6）+ 集群 `CLUSTER SLOT-STATS`**——比持续开 MONITOR 更适合日常诊断
   （[HOTKEYS](https://redis.io/docs/latest/commands/hotkeys/)、[SLOT-STATS](https://redis.io/docs/latest/commands/cluster-slot-stats/)）。
 
-## 会话与连接
-
-### 非 UTF-8 的 key 名在侧栏看不到
-
-*库里的二进制 key 名在侧栏、搜索与内存分析里被跳过，打不开也操作不了；批量任务能处理到它们。*
-
-IPC 上 key 名是 `String`，交不出去的 key 只能跳过。
-要做的是 key 名也改成字节表示（同 `RedisText` 的思路），牵涉所有以 key 为参数的命令。
-设计见 [proposals/binary-key-names](proposals/binary-key-names.md)。
-
 ## 其他
 
 - **订阅标签页静默丢消息**：环形上限以外的消息被丢弃，但不像 Monitor 那样显示丢了多少

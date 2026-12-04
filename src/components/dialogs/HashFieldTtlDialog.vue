@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { keyLabel, isBinaryKey, type KeyId } from '@/lib/redisKey'
 import { computed, ref } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Dlg from '@/components/ui/Dlg.vue'
@@ -31,7 +32,7 @@ import type { HashFieldTtlOutcome } from '@/types/ipc'
  */
 const props = defineProps<{
   sessionId: string
-  keyName: string
+  keyName: KeyId
   /** 勾中的字段：`label` 只进命令预览，`base64` 是发给后端的原始字节 */
   fields: ReadonlyArray<{ label: string; base64: string }>
 }>()
@@ -92,7 +93,7 @@ const preview = computed(
   () =>
     hashFieldTtlCommandFor(
       draft.value.mode,
-      props.keyName,
+      keyLabel(props.keyName),
       props.fields.map((field) => field.label),
       seconds.value,
       absoluteMs.value,
@@ -142,7 +143,8 @@ async function submit() {
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
-              <span class="keywrite-key mono selectable">{{ keyName }}</span>
+              <span class="keywrite-key mono selectable">{{ keyLabel(keyName) }}</span>
+              <span v-if="isBinaryKey(keyName)" class="key-bin">二进制</span>
             </div>
           </div>
           <div class="field">

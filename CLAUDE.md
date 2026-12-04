@@ -72,6 +72,9 @@ npm test             # 前端 vitest
 - `src/types/ipc.ts` 是 Rust `models.rs` 与 `values.rs` 的手工镜像，**改后端就要改这里**，没有生成器。
 - **参数形状按每种类型真实的分页语义设计**：Hash/Set 游标、List/ZSet 下标区间、Stream ID 区间，不做统一抽象。
 - **值一律用 `RedisText`**（`text` 与 `base64` 恰好一个非空）；写入参数一律是 base64 字节。
+- **key 名同样是字节**：参数是 `keyBase64` / `keysBase64`，读侧是 `RedisText`。前端一进来就换成身份 `KeyId`
+  （`lib/redisKey.ts`），比较、去重、传参都用它；显示一律 `keyLabel`，用户输入先过 `textKeyId`。
+  见 [key-tree](doc/frontend/key-tree.md)「二进制 key」。
 - **截断由后端做并带回 `totalBytes`；`totalBytes` 非空时编辑器必须只读** —— 保存截断值会静默丢数据。
   见 [ipc-contract](doc/backend/ipc-contract.md)「截断契约」。
 - **只读属于会话，不属于连接配置。** 前端只认 `ConnectionOpened.readonly`；改完配置要作废该连接

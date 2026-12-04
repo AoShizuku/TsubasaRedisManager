@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { KeyId } from '@/lib/redisKey'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
@@ -37,7 +38,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
 import type { RedisText } from '@/types/ipc'
 
-const props = defineProps<{ sessionId: string; keyName: string; readonly: boolean }>()
+const props = defineProps<{ sessionId: string; keyName: KeyId; readonly: boolean }>()
 const emit = defineEmits<{ changed: []; changedInPlace: [] }>()
 
 const sessions = useSessionsStore()

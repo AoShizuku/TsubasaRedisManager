@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { KeyId } from '@/lib/redisKey'
 import { computed, onMounted, ref } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import VirtualTable, { type Column } from '@/components/ui/VirtualTable.vue'
@@ -12,7 +13,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
 import type { RedisText } from '@/types/ipc'
 
-const props = defineProps<{ sessionId: string; keyName: string; readonly: boolean }>()
+const props = defineProps<{ sessionId: string; keyName: KeyId; readonly: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
 
 const settings = useSettingsStore()

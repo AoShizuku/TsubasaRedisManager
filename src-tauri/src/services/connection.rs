@@ -514,11 +514,6 @@ pub(crate) async fn annotate_keys(
     with_ttl: bool,
     node: Option<(String, u16)>,
 ) -> AppResult<Vec<KeyEntry>> {
-    // 过渡：`KeyEntry.key` 还是文本，交不出去的二进制 key 先跳过，而不是让整页失败。
-    let keys: Vec<String> = keys
-        .into_iter()
-        .filter_map(|key| String::from_utf8(key).ok())
-        .collect();
     if keys.is_empty() {
         return Ok(Vec::new());
     }
@@ -539,7 +534,7 @@ pub(crate) async fn annotate_keys(
             port: *port,
         },
         // 单机下 target 被忽略，借第一个 key 只是为了满足类型
-        None => PipelineTarget::Key(keys[0].as_bytes()),
+        None => PipelineTarget::Key(&keys[0]),
     };
     let replies = executor.query_pipeline_raw(pipeline, target).await?;
 
@@ -556,7 +551,7 @@ pub(crate) async fn annotate_keys(
             } else {
                 None
             },
-            key,
+            key: redis_values::text_from_bytes(&key),
         })
         .collect())
 }
@@ -720,7 +715,7 @@ pub async fn get_key_meta(
     // key 不在了就到此为止：后面几条对着一个不存在的 key 发没有意义。
     let Some(key_type) = key_type else {
         return Ok(KeyMeta {
-            key: String::from_utf8_lossy(key).into_owned(),
+            key: redis_values::text_from_bytes(key),
             key_type: None,
             ttl: -2,
             size: None,
@@ -781,7 +776,7 @@ pub async fn get_key_meta(
     };
 
     Ok(KeyMeta {
-        key: String::from_utf8_lossy(key).into_owned(),
+        key: redis_values::text_from_bytes(key),
         key_type: Some(key_type),
         ttl,
         size,

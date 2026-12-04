@@ -1,4 +1,4 @@
-import type { KeyEntry } from '@/types/ipc'
+import { splitKey, textKeyId, type KeyId } from './redisKey'
 
 /**
  * Key 树的数据层。
@@ -7,22 +7,55 @@ import type { KeyEntry } from '@/types/ipc'
  * 见 doc/frontend/key-tree.md「紧凑路径」。
  */
 
-export interface KeyNode {
-  /** 完整前缀（namespace 不含尾分隔符）或完整 key。折叠态、选中态一律用它做标识。 */
-  path: string
-  /** 本层的段名 */
-  name: string
-  isKey: boolean
+/** 已加载的一个 key：`KeyEntry` 换成前端身份之后的样子。 */
+export interface LoadedKey {
+  key: KeyId
   keyType: string | null
   /** 只在扫描时要了 TTL 才有；-1 = 永不过期 */
   ttl: number | null
-  children: Map<string, KeyNode>
+}
+
+export interface KeyNode {
+  /**
+   * 完整前缀（namespace 不含尾分隔符）或完整 key 的身份（`KeyId`）。折叠态、选中态一律用它做标识。
+   * 文件夹前缀永远是文本，它的 path 是 `textKeyId(前缀)` —— 与同名文本 key 的身份相同，
+   * 所以既是 key 又是前缀的节点只有一个；要拿前缀文本去拼模式时用 `keyIdText(path)`。
+   */
+  path: KeyId
+  /** 本层的段名。二进制 key 的叶子是 `splitKey` 给的显示文本。 */
+  name: string
+  isKey: boolean
+  /** 二进制 key 的叶子：名字后面带「二进制」小标 */
+  binary: boolean
+  keyType: string | null
+  /** 只在扫描时要了 TTL 才有；-1 = 永不过期 */
+  ttl: number | null
+  /** 按子节点的 path 索引：段名不够 —— 二进制叶子的显示名可能与某个文本段同名 */
+  children: Map<KeyId, KeyNode>
   /** 已加载的子孙 key 数。SCAN 未完成时这是部分值。 */
   keyCount: number
 }
 
-function makeNode(path: string, name: string): KeyNode {
-  return { path, name, isKey: false, keyType: null, ttl: null, children: new Map(), keyCount: 0 }
+function makeNode(path: KeyId, name: string): KeyNode {
+  return {
+    path,
+    name,
+    isKey: false,
+    binary: false,
+    keyType: null,
+    ttl: null,
+    children: new Map(),
+    keyCount: 0,
+  }
+}
+
+function childOf(node: KeyNode, path: KeyId, name: string): KeyNode {
+  let child = node.children.get(path)
+  if (!child) {
+    child = makeNode(path, name)
+    node.children.set(path, child)
+  }
+  return child
 }
 
 /**
@@ -31,34 +64,29 @@ function makeNode(path: string, name: string): KeyNode {
  * 分隔符为空时不折叠，每个 key 直接挂在根下 —— 有些库根本不用命名空间约定，
  * 强行按单字符切会切出一堆无意义的层级。
  */
-export function buildKeyTree(entries: readonly KeyEntry[], separator: string): KeyNode {
-  const root = makeNode('', '')
+export function buildKeyTree(entries: readonly LoadedKey[], separator: string): KeyNode {
+  const root = makeNode('' as KeyId, '')
 
   for (const entry of entries) {
-    const segments = separator ? entry.key.split(separator) : [entry.key]
+    // 二进制 key 从第一个非法段起整体成为叶子（`splitKey`），文件夹永远是文本
+    const { segments, binaryTail } = splitKey(entry.key, separator)
+    const folders = binaryTail === null ? segments.length - 1 : segments.length
     let node = root
     let prefix = ''
 
-    for (let i = 0; i < segments.length; i += 1) {
-      const segment = segments[i]
-      prefix = i === 0 ? segment : `${prefix}${separator}${segment}`
-      const isLast = i === segments.length - 1
-
-      let child = node.children.get(segment)
-      if (!child) {
-        child = makeNode(prefix, segment)
-        node.children.set(segment, child)
-      }
+    for (let i = 0; i < folders; i += 1) {
+      prefix = i === 0 ? segments[i] : `${prefix}${separator}${segments[i]}`
       // 计数落在祖先上，节点自己不统计自己
       node.keyCount += 1
-
-      if (isLast) {
-        child.isKey = true
-        child.keyType = entry.keyType
-        child.ttl = entry.ttl
-      }
-      node = child
+      node = childOf(node, textKeyId(prefix), segments[i])
     }
+
+    node.keyCount += 1
+    const leaf = childOf(node, entry.key, binaryTail ?? segments[segments.length - 1])
+    leaf.isKey = true
+    leaf.binary = binaryTail !== null
+    leaf.keyType = entry.keyType
+    leaf.ttl = entry.ttl
   }
 
   return root
@@ -66,8 +94,8 @@ export function buildKeyTree(entries: readonly KeyEntry[], separator: string): K
 
 export interface TreeSegment {
   text: string
-  /** 该段对应的完整前缀。右键这一段时用它拼 MATCH：`cache:page:*` */
-  path: string
+  /** 该段对应的完整前缀（或叶子的 key 身份）。右键这一段时由它拼 MATCH：`cache:page:*` */
+  path: KeyId
 }
 
 export type TreeRowKind = 'ns' | 'key'
@@ -75,9 +103,11 @@ export type TreeRowKind = 'ns' | 'key'
 export interface TreeRow {
   /** 虚拟列表的稳定 key，等于该行最深节点的完整路径 */
   id: string
-  path: string
+  path: KeyId
   depth: number
   kind: TreeRowKind
+  /** 二进制 key 的叶子 */
+  binary: boolean
   keyType: string | null
   /** 只在扫描时要了 TTL 才有；-1 = 永不过期 */
   ttl: number | null
@@ -91,7 +121,7 @@ export interface TreeRow {
    * 展开这一行时必须把它们一起标记为展开，否则等 SCAN 又送来新 key
    * 让合并行裂开时，已经展开的子树会突然藏起来。
    */
-  mergedPaths: string[]
+  mergedPaths: KeyId[]
 }
 
 export interface FlattenOptions {
@@ -104,7 +134,7 @@ export interface FlattenOptions {
 /** 文件夹在前、key 在后，各自按自然序。数字段按数值比较，避免 1002 排在 999 前面。 */
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 
-function sortChildren(children: Map<string, KeyNode>): KeyNode[] {
+function sortChildren(children: Map<KeyId, KeyNode>): KeyNode[] {
   const list = Array.from(children.values())
   list.sort((a, b) => {
     const aFolder = a.children.size > 0
@@ -124,7 +154,7 @@ function sortChildren(children: Map<string, KeyNode>): KeyNode[] {
  */
 function collapseChain(start: KeyNode, separator: string) {
   const segments: TreeSegment[] = [{ text: start.name, path: start.path }]
-  const mergedPaths: string[] = []
+  const mergedPaths: KeyId[] = []
   let node = start
 
   while (separator && !node.isKey && node.children.size === 1) {
@@ -158,6 +188,7 @@ export function flattenTree(root: KeyNode, options: FlattenOptions): TreeRow[] {
         // 一个节点可以既是 key 又是前缀（`user` 与 `user:1` 同时存在）。
         // 这种行同时给出类型色点和展开箭头：点名字打开 key，点箭头展开子树。
         kind: node.isKey ? 'key' : 'ns',
+        binary: node.binary,
         keyType: node.keyType,
         ttl: node.ttl,
         segments: collapsed.segments,
@@ -267,15 +298,16 @@ export function isPrefixCovered(
   return false
 }
 
-/** 展开到指定 key 所需的全部祖先前缀，用于"在树中定位"。 */
-export function ancestorPaths(key: string, separator: string): string[] {
+/** 展开到指定 key 所需的全部祖先前缀（文件夹的 path），用于"在树中定位"。 */
+export function ancestorPaths(key: KeyId, separator: string): KeyId[] {
   if (!separator) return []
-  const segments = key.split(separator)
-  const paths: string[] = []
+  const { segments, binaryTail } = splitKey(key, separator)
+  const folders = binaryTail === null ? segments.length - 1 : segments.length
+  const paths: KeyId[] = []
   let prefix = ''
-  for (let i = 0; i < segments.length - 1; i += 1) {
+  for (let i = 0; i < folders; i += 1) {
     prefix = i === 0 ? segments[i] : `${prefix}${separator}${segments[i]}`
-    paths.push(prefix)
+    paths.push(textKeyId(prefix))
   }
   return paths
 }

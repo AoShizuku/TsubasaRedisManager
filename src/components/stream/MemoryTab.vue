@@ -9,6 +9,7 @@ import { formatBytes, formatCount } from '@/lib/format'
 import { useSettingsStore } from '@/stores/settings'
 import { useTabsStore, type Tab } from '@/stores/tabs'
 import { useTasksStore } from '@/stores/tasks'
+import { isBinaryKey, keyId, keyLabel, type KeyId } from '@/lib/redisKey'
 
 /**
  * 内存分析走后端任务管线。
@@ -23,13 +24,19 @@ const tabs = useTabsStore()
 const tasks = useTasksStore()
 
 interface Entry {
-  key: string
+  key: KeyId
+  /** 显示用，映射时算一次：表格是虚拟化热路径 */
+  label: string
   size: number
 }
 
 const stream = useTaskStream<Entry>({
   limit: 20000,
-  map: (item) => (item.type === 'memory' ? { key: item.key, size: item.size } : null),
+  map: (item) => {
+    if (item.type !== 'memory') return null
+    const key = keyId(item.key)
+    return { key, label: keyLabel(key), size: item.size }
+  },
 })
 
 const pattern = ref(props.tab.pattern ?? '*')
@@ -105,7 +112,9 @@ async function run() {
     :row-key="(row) => row.key"
     :selected-key="null"
   >
-    <template #key="{ row }"><span class="k">{{ row.key }}</span></template>
+    <template #key="{ row }">
+      <span class="k">{{ row.label }}</span><span v-if="isBinaryKey(row.key)" class="key-bin">二进制</span>
+    </template>
     <template #size="{ row }"><span class="v num">{{ formatBytes(row.size) }}</span></template>
   </VirtualTable>
 

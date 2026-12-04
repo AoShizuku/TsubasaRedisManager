@@ -11,11 +11,12 @@ import { useKeyAnalysis } from './useKeyAnalysis'
 import { scanKeys } from '@/api/redis'
 import { formatBytes, formatCount, formatTtl } from '@/lib/format'
 import { keyTypeMeta } from '@/lib/keyTypes'
+import type { LoadedKey } from '@/lib/keyTree'
+import { isBinaryKey, keyId, keyLabel, type KeyId } from '@/lib/redisKey'
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
 import { useTabsStore, type Tab } from '@/stores/tabs'
 import { useUiStore } from '@/stores/ui'
-import type { KeyEntry } from '@/types/ipc'
 
 /**
  * Key 浏览器：可排序的分析表，放在主区而不是侧栏 —— 268px 塞不下
@@ -33,8 +34,8 @@ const ui = useUiStore()
 const analysis = useKeyAnalysis(props.tab.sessionId)
 
 const pattern = ref(props.tab.pattern ?? '*')
-/* 存整个 KeyEntry 而不是裸 key：类型与 TTL 现在随 SCAN 一起回来 */
-const keys = ref<KeyEntry[]>([])
+/* 存整个条目而不是裸 key：类型与 TTL 现在随 SCAN 一起回来。key 进来就换成身份 */
+const keys = ref<LoadedKey[]>([])
 const cursor = ref('0')
 const complete = ref(false)
 const scanning = ref(false)
@@ -63,7 +64,9 @@ const columns = computed<Column[]>(() => {
 })
 
 interface Row {
-  key: string
+  key: KeyId
+  /** 显示与按名排序用（`keyLabel`），身份是 `key` */
+  label: string
   type: string | null
   ttl: number | null
   memory: number | null
@@ -75,6 +78,7 @@ const rows = computed<Row[]>(() => {
     const info = analysis.data.get(entry.key)
     return {
       key: entry.key,
+      label: keyLabel(entry.key),
       type: info?.type ?? entry.keyType,
       ttl: info?.ttl ?? entry.ttl,
       memory: info?.memory ?? null,
@@ -93,13 +97,13 @@ const rows = computed<Row[]>(() => {
       case 'memory':
         return direction * ((a.memory ?? -1) - (b.memory ?? -1))
       default:
-        return direction * a.key.localeCompare(b.key)
+        return direction * a.label.localeCompare(b.label)
     }
   })
   return list
 })
 
-function keyNames(): string[] {
+function keyNames(): KeyId[] {
   return keys.value.map((entry) => entry.key)
 }
 
@@ -128,7 +132,9 @@ async function scanMore() {
       pattern.value || null,
       settings.state.scanCount,
     )
-    keys.value.push(...result.keys)
+    keys.value.push(
+      ...result.keys.map((entry) => ({ key: keyId(entry.key), keyType: entry.keyType, ttl: entry.ttl })),
+    )
     cursor.value = result.cursor
     complete.value = result.completed
     if (settings.state.analysisMode) void analysis.run(keyNames())
@@ -199,7 +205,8 @@ function openKey(row: Row, preview = true) {
  * 这张表是「查」的地方，查出来要能就地处理 —— 按 TTL 排序找出一批快过期的
  * key，然后续命，否则用户还得把 key 名抄到别处去。见 doc/frontend/batch.md「两个入口」。
  */
-const selectedKeys = computed(() => Array.from(selected.value))
+// 表格的勾选集合存的是 rowKey，也就是每行的 key 身份
+const selectedKeys = computed(() => Array.from(selected.value) as KeyId[])
 const readonly = computed(() => !!session.value?.readonly)
 
 function openBatchTtl() {
@@ -321,7 +328,9 @@ function openExport() {
     @contextmenu.capture="contextRow = null"
     @row-context-menu="contextRow = $event"
   >
-    <template #key="{ row }"><span class="k">{{ row.key }}</span></template>
+    <template #key="{ row }">
+      <span class="k">{{ row.label }}</span><span v-if="isBinaryKey(row.key)" class="key-bin">二进制</span>
+    </template>
     <template #type="{ row }">
       <span style="display: inline-flex; align-items: center; gap: 6px">
         <TypeDot :type="row.type" />

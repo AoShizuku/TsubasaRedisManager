@@ -1,5 +1,5 @@
 import { call } from './invoke'
-import { base64FromText } from '@/lib/redisText'
+import { keyIdBase64, type KeyId } from '@/lib/redisKey'
 import type {
   BitposResult,
   CloneTaskSnapshot,
@@ -81,16 +81,16 @@ export function executeCli(connectionId: string, commandLine: string): Promise<C
 
 /* ── Key ──────────────────────────────────────────────── */
 
-export function createKey(connectionId: string, key: string, value: CreateKeyValue, expiry: KeyExpiry): Promise<KeyWriteResult> {
-  return call('redis_create_key', { connectionId, keyBase64: base64FromText(key), value, expiry })
+export function createKey(connectionId: string, key: KeyId, value: CreateKeyValue, expiry: KeyExpiry): Promise<KeyWriteResult> {
+  return call('redis_create_key', { connectionId, keyBase64: keyIdBase64(key), value, expiry })
 }
 
-export function keyExists(connectionId: string, key: string): Promise<boolean> {
-  return call('redis_key_exists', { connectionId, keyBase64: base64FromText(key) })
+export function keyExists(connectionId: string, key: KeyId): Promise<boolean> {
+  return call('redis_key_exists', { connectionId, keyBase64: keyIdBase64(key) })
 }
 
-export function startCloneKey(sourceConnectionId: string, targetConnectionId: string, sourceKey: string, targetKey: string, expiry: KeyExpiry): Promise<TaskStarted> {
-  return call('redis_start_clone_key', { sourceConnectionId, targetConnectionId, sourceKeyBase64: base64FromText(sourceKey), targetKeyBase64: base64FromText(targetKey), expiry })
+export function startCloneKey(sourceConnectionId: string, targetConnectionId: string, sourceKey: KeyId, targetKey: KeyId, expiry: KeyExpiry): Promise<TaskStarted> {
+  return call('redis_start_clone_key', { sourceConnectionId, targetConnectionId, sourceKeyBase64: keyIdBase64(sourceKey), targetKeyBase64: keyIdBase64(targetKey), expiry })
 }
 
 export function getCloneTask(taskId: string): Promise<CloneTaskSnapshot> {
@@ -119,28 +119,28 @@ export function scanKeys(
 }
 
 /** Key 元信息头的全部字段，后端两批 pipeline 一次返回。 */
-export function getKeyMeta(connectionId: string, key: string): Promise<KeyMeta> {
-  return call('redis_get_key_meta', { connectionId, keyBase64: base64FromText(key) })
+export function getKeyMeta(connectionId: string, key: KeyId): Promise<KeyMeta> {
+  return call('redis_get_key_meta', { connectionId, keyBase64: keyIdBase64(key) })
 }
 
 /* ── 按类型取值 ───────────────────────────────────────
    每个类型一组命令，参数就是它真实的分页语义。
    RESP2/RESP3 的形状差异、集群路由都由后端吸收，这里不用管。 */
 
-export function getStringValue(connectionId: string, key: string): Promise<RedisText> {
-  return call('redis_get_string_value', { connectionId, keyBase64: base64FromText(key) })
+export function getStringValue(connectionId: string, key: KeyId): Promise<RedisText> {
+  return call('redis_get_string_value', { connectionId, keyBase64: keyIdBase64(key) })
 }
 
 export function getHashEntries(
   connectionId: string,
-  key: string,
+  key: KeyId,
   cursor: string,
   pattern?: string | null,
   count?: number | null,
 ): Promise<HashPage> {
   return call('redis_get_hash_entries', {
     connectionId,
-    keyBase64: base64FromText(key),
+    keyBase64: keyIdBase64(key),
     cursor,
     pattern: pattern ?? null,
     count: count ?? null,
@@ -149,14 +149,14 @@ export function getHashEntries(
 
 export function getSetMembers(
   connectionId: string,
-  key: string,
+  key: KeyId,
   cursor: string,
   pattern?: string | null,
   count?: number | null,
 ): Promise<MemberPage> {
   return call('redis_get_set_members', {
     connectionId,
-    keyBase64: base64FromText(key),
+    keyBase64: keyIdBase64(key),
     cursor,
     pattern: pattern ?? null,
     count: count ?? null,
@@ -166,27 +166,27 @@ export function getSetMembers(
 /** 按下标分页 —— List 的插入顺序 SCAN 家族给不了。 */
 export function getListRange(
   connectionId: string,
-  key: string,
+  key: KeyId,
   start: number,
   stop: number,
 ): Promise<ListPage> {
-  return call('redis_get_list_range', { connectionId, keyBase64: base64FromText(key), start, stop })
+  return call('redis_get_list_range', { connectionId, keyBase64: keyIdBase64(key), start, stop })
 }
 
 /** 按下标分页 —— ZSet 的分数序同理。 */
 export function getZSetRange(
   connectionId: string,
-  key: string,
+  key: KeyId,
   start: number,
   stop: number,
   rev = false,
 ): Promise<ZSetPage> {
-  return call('redis_get_zset_range', { connectionId, keyBase64: base64FromText(key), start, stop, rev })
+  return call('redis_get_zset_range', { connectionId, keyBase64: keyIdBase64(key), start, stop, rev })
 }
 
 export function getStreamEntries(
   connectionId: string,
-  key: string,
+  key: KeyId,
   start: string,
   end: string,
   count?: number | null,
@@ -194,7 +194,7 @@ export function getStreamEntries(
 ): Promise<StreamPage> {
   return call('redis_get_stream_entries', {
     connectionId,
-    keyBase64: base64FromText(key),
+    keyBase64: keyIdBase64(key),
     start,
     end,
     count: count ?? null,
@@ -206,26 +206,26 @@ export function getStreamEntries(
  * `XINFO GROUPS`。组不存在或 key 已删时报 `redis.stream_no_group` / `redis.stream_key_missing`，
  * 下面三个读组详情的命令同样如此。只读会话也能读。
  */
-export function getStreamGroups(connectionId: string, key: string): Promise<StreamGroup[]> {
-  return call('redis_get_stream_groups', { connectionId, keyBase64: base64FromText(key) })
+export function getStreamGroups(connectionId: string, key: KeyId): Promise<StreamGroup[]> {
+  return call('redis_get_stream_groups', { connectionId, keyBase64: keyIdBase64(key) })
 }
 
 /** `XINFO CONSUMERS`。`groupBase64` 是 `base64Of(group.name)`。 */
 export function getStreamConsumers(
   connectionId: string,
-  key: string,
+  key: KeyId,
   groupBase64: string,
 ): Promise<StreamConsumer[]> {
-  return call('redis_get_stream_consumers', { connectionId, keyBase64: base64FromText(key), groupBase64 })
+  return call('redis_get_stream_consumers', { connectionId, keyBase64: keyIdBase64(key), groupBase64 })
 }
 
 /** `XPENDING key group` 的汇总：条数、ID 范围、每个消费者持有多少。 */
 export function getStreamPendingSummary(
   connectionId: string,
-  key: string,
+  key: KeyId,
   groupBase64: string,
 ): Promise<StreamPendingSummary> {
-  return call('redis_get_stream_pending_summary', { connectionId, keyBase64: base64FromText(key), groupBase64 })
+  return call('redis_get_stream_pending_summary', { connectionId, keyBase64: keyIdBase64(key), groupBase64 })
 }
 
 /**
@@ -235,13 +235,13 @@ export function getStreamPendingSummary(
  */
 export function getStreamPending(
   connectionId: string,
-  key: string,
+  key: KeyId,
   groupBase64: string,
   query: StreamPendingQuery,
 ): Promise<StreamPendingPage> {
   return call('redis_get_stream_pending', {
     connectionId,
-    keyBase64: base64FromText(key),
+    keyBase64: keyIdBase64(key),
     groupBase64,
     query: {
       start: query.start,
@@ -261,22 +261,22 @@ export function getStreamPending(
  * 估算基数（PFCOUNT）。对非 HLL 值服务端会报 WRONGTYPE ——
  * HllViewer 靠这个错误进入"只读原始字节"的回退态，不要在这层吞掉。
  */
-export function getHllCount(connectionId: string, key: string): Promise<number> {
-  return call('redis_get_hll_count', { connectionId, keyBase64: base64FromText(key) })
+export function getHllCount(connectionId: string, key: KeyId): Promise<number> {
+  return call('redis_get_hll_count', { connectionId, keyBase64: keyIdBase64(key) })
 }
 
 /** 结构查看器的数据：头部字段 + 展开成 16,384 个值的寄存器数组。 */
-export function inspectHll(connectionId: string, key: string): Promise<HllInspect> {
-  return call('redis_inspect_hll', { connectionId, keyBase64: base64FromText(key) })
+export function inspectHll(connectionId: string, key: KeyId): Promise<HllInspect> {
+  return call('redis_inspect_hll', { connectionId, keyBase64: keyIdBase64(key) })
 }
 
 /** PFADD。返回"基数是否变化"。元素是任意字节，一律 base64。 */
 export function addHllElements(
   connectionId: string,
-  key: string,
+  key: KeyId,
   elementsBase64: string[],
 ): Promise<boolean> {
-  return call('redis_add_hll_elements', { connectionId, keyBase64: base64FromText(key), elementsBase64 })
+  return call('redis_add_hll_elements', { connectionId, keyBase64: keyIdBase64(key), elementsBase64 })
 }
 
 /* ── 位图（string 的查看模式）─────────────────────────
@@ -286,11 +286,11 @@ export function addHllElements(
 /** 位图的一个窗口：`STRLEN` + `GETRANGE`，`length` 上限 64 KiB。 */
 export function getStringRange(
   connectionId: string,
-  key: string,
+  key: KeyId,
   offset: number,
   length: number,
 ): Promise<StringRange> {
-  return call('redis_get_string_range', { connectionId, keyBase64: base64FromText(key), offset, length })
+  return call('redis_get_string_range', { connectionId, keyBase64: keyIdBase64(key), offset, length })
 }
 
 /**
@@ -299,16 +299,16 @@ export function getStringRange(
  */
 export function bitpos(
   connectionId: string,
-  key: string,
+  key: KeyId,
   bit: 0 | 1,
   startByte: number,
 ): Promise<BitposResult> {
-  return call('redis_bitpos', { connectionId, keyBase64: base64FromText(key), bit, startByte })
+  return call('redis_bitpos', { connectionId, keyBase64: keyIdBase64(key), bit, startByte })
 }
 
 /** 不超过 1 MiB 的值的全量 `BITCOUNT`。更大的值走 `startBitcount`。 */
-export function bitcount(connectionId: string, key: string): Promise<number> {
-  return call('redis_bitcount', { connectionId, keyBase64: base64FromText(key) })
+export function bitcount(connectionId: string, key: KeyId): Promise<number> {
+  return call('redis_bitcount', { connectionId, keyBase64: keyIdBase64(key) })
 }
 
 /**
@@ -317,11 +317,11 @@ export function bitcount(connectionId: string, key: string): Promise<number> {
  */
 export function setBit(
   connectionId: string,
-  key: string,
+  key: KeyId,
   offset: number,
   value: 0 | 1,
 ): Promise<0 | 1> {
-  return call('redis_set_bit', { connectionId, keyBase64: base64FromText(key), offset, value })
+  return call('redis_set_bit', { connectionId, keyBase64: keyIdBase64(key), offset, value })
 }
 
 /**
@@ -344,10 +344,10 @@ export function getFullValue(connectionId: string, target: ValueRef): Promise<Re
 
 export function setStringValue(
   connectionId: string,
-  key: string,
+  key: KeyId,
   valueBase64: string,
 ): Promise<void> {
-  return call('redis_set_string_value', { connectionId, keyBase64: base64FromText(key), valueBase64 })
+  return call('redis_set_string_value', { connectionId, keyBase64: keyIdBase64(key), valueBase64 })
 }
 
 /**
@@ -356,14 +356,14 @@ export function setStringValue(
  */
 export function setHashField(
   connectionId: string,
-  key: string,
+  key: KeyId,
   fieldBase64: string,
   valueBase64: string,
   ttl?: HashFieldInitialTtl | null,
 ): Promise<void> {
   return call('redis_set_hash_field', {
     connectionId,
-    keyBase64: base64FromText(key),
+    keyBase64: keyIdBase64(key),
     fieldBase64,
     valueBase64,
     ttl: ttl ?? null,
@@ -377,7 +377,7 @@ export function setHashField(
  */
 export function setHashFieldTtl(
   connectionId: string,
-  key: string,
+  key: KeyId,
   fieldsBase64: string[],
   mode: TtlMode,
   value?: number | null,
@@ -385,7 +385,7 @@ export function setHashFieldTtl(
 ): Promise<HashFieldTtlOutcome[]> {
   return call('redis_set_hash_field_ttl', {
     connectionId,
-    keyBase64: base64FromText(key),
+    keyBase64: keyIdBase64(key),
     fieldsBase64,
     mode,
     value: value ?? null,
@@ -399,14 +399,14 @@ export function setHashFieldTtl(
  */
 export function renameHashField(
   connectionId: string,
-  key: string,
+  key: KeyId,
   oldFieldBase64: string,
   newFieldBase64: string,
   valueBase64: string,
 ): Promise<void> {
   return call('redis_rename_hash_field', {
     connectionId,
-    keyBase64: base64FromText(key),
+    keyBase64: keyIdBase64(key),
     oldFieldBase64,
     newFieldBase64,
     valueBase64,
@@ -415,44 +415,44 @@ export function renameHashField(
 
 export function deleteHashFields(
   connectionId: string,
-  key: string,
+  key: KeyId,
   fieldsBase64: string[],
 ): Promise<number> {
-  return call('redis_delete_hash_fields', { connectionId, keyBase64: base64FromText(key), fieldsBase64 })
+  return call('redis_delete_hash_fields', { connectionId, keyBase64: keyIdBase64(key), fieldsBase64 })
 }
 
 export function addSetMembers(
   connectionId: string,
-  key: string,
+  key: KeyId,
   membersBase64: string[],
 ): Promise<number> {
-  return call('redis_add_set_members', { connectionId, keyBase64: base64FromText(key), membersBase64 })
+  return call('redis_add_set_members', { connectionId, keyBase64: keyIdBase64(key), membersBase64 })
 }
 
 export function deleteSetMembers(
   connectionId: string,
-  key: string,
+  key: KeyId,
   membersBase64: string[],
 ): Promise<number> {
-  return call('redis_delete_set_members', { connectionId, keyBase64: base64FromText(key), membersBase64 })
+  return call('redis_delete_set_members', { connectionId, keyBase64: keyIdBase64(key), membersBase64 })
 }
 
 export function setListItem(
   connectionId: string,
-  key: string,
+  key: KeyId,
   index: number,
   valueBase64: string,
 ): Promise<void> {
-  return call('redis_set_list_item', { connectionId, keyBase64: base64FromText(key), index, valueBase64 })
+  return call('redis_set_list_item', { connectionId, keyBase64: keyIdBase64(key), index, valueBase64 })
 }
 
 export function pushListItem(
   connectionId: string,
-  key: string,
+  key: KeyId,
   valueBase64: string,
   tail: boolean,
 ): Promise<number> {
-  return call('redis_push_list_item', { connectionId, keyBase64: base64FromText(key), valueBase64, tail })
+  return call('redis_push_list_item', { connectionId, keyBase64: keyIdBase64(key), valueBase64, tail })
 }
 
 /**
@@ -462,25 +462,25 @@ export function pushListItem(
  * v0.1 是前端分两条发的 —— 中间任何一次并发写都会让 LREM 删到别的元素上，
  * 而且用户永远不会知道。
  */
-export function deleteListItem(connectionId: string, key: string, index: number): Promise<boolean> {
-  return call('redis_delete_list_item', { connectionId, keyBase64: base64FromText(key), index })
+export function deleteListItem(connectionId: string, key: KeyId, index: number): Promise<boolean> {
+  return call('redis_delete_list_item', { connectionId, keyBase64: keyIdBase64(key), index })
 }
 
 export function addZSetMember(
   connectionId: string,
-  key: string,
+  key: KeyId,
   memberBase64: string,
   score: string,
 ): Promise<void> {
-  return call('redis_add_zset_member', { connectionId, keyBase64: base64FromText(key), memberBase64, score })
+  return call('redis_add_zset_member', { connectionId, keyBase64: keyIdBase64(key), memberBase64, score })
 }
 
 export function deleteZSetMembers(
   connectionId: string,
-  key: string,
+  key: KeyId,
   membersBase64: string[],
 ): Promise<number> {
-  return call('redis_delete_zset_members', { connectionId, keyBase64: base64FromText(key), membersBase64 })
+  return call('redis_delete_zset_members', { connectionId, keyBase64: keyIdBase64(key), membersBase64 })
 }
 
 /**
@@ -489,16 +489,16 @@ export function deleteZSetMembers(
  */
 export function addStreamEntry(
   connectionId: string,
-  key: string,
+  key: KeyId,
   id: string,
   fields: StreamFieldInput[],
 ): Promise<string> {
-  return call('redis_stream_add', { connectionId, keyBase64: base64FromText(key), id, fields })
+  return call('redis_stream_add', { connectionId, keyBase64: keyIdBase64(key), id, fields })
 }
 
 /** XDEL。一次最多 10,000 个 ID；返回实际删除数（不存在的不计）。 */
-export function deleteStreamEntries(connectionId: string, key: string, ids: string[]): Promise<number> {
-  return call('redis_stream_delete', { connectionId, keyBase64: base64FromText(key), ids })
+export function deleteStreamEntries(connectionId: string, key: KeyId, ids: string[]): Promise<number> {
+  return call('redis_stream_delete', { connectionId, keyBase64: keyIdBase64(key), ids })
 }
 
 /**
@@ -508,11 +508,11 @@ export function deleteStreamEntries(connectionId: string, key: string, ids: stri
  */
 export function ackStreamPending(
   connectionId: string,
-  key: string,
+  key: KeyId,
   groupBase64: string,
   ids: string[],
 ): Promise<number> {
-  return call('redis_stream_ack', { connectionId, keyBase64: base64FromText(key), groupBase64, ids })
+  return call('redis_stream_ack', { connectionId, keyBase64: keyIdBase64(key), groupBase64, ids })
 }
 
 /**
@@ -522,13 +522,13 @@ export function ackStreamPending(
  */
 export function claimStreamPending(
   connectionId: string,
-  key: string,
+  key: KeyId,
   groupBase64: string,
   consumerBase64: string,
   minIdleMs: number,
   ids: string[],
 ): Promise<string[]> {
-  return call('redis_stream_claim', { connectionId, keyBase64: base64FromText(key), groupBase64, consumerBase64, minIdleMs, ids })
+  return call('redis_stream_claim', { connectionId, keyBase64: keyIdBase64(key), groupBase64, consumerBase64, minIdleMs, ids })
 }
 
 /**
@@ -539,14 +539,14 @@ export function claimStreamPending(
  */
 export function autoclaimStreamPending(
   connectionId: string,
-  key: string,
+  key: KeyId,
   groupBase64: string,
   consumerBase64: string,
   minIdleMs: number,
   start: string,
   limit: number,
 ): Promise<StreamAutoclaimResult> {
-  return call('redis_stream_autoclaim', { connectionId, keyBase64: base64FromText(key), groupBase64, consumerBase64, minIdleMs, start, limit })
+  return call('redis_stream_autoclaim', { connectionId, keyBase64: keyIdBase64(key), groupBase64, consumerBase64, minIdleMs, start, limit })
 }
 
 /**
@@ -556,12 +556,12 @@ export function autoclaimStreamPending(
  */
 export function nackStreamPending(
   connectionId: string,
-  key: string,
+  key: KeyId,
   groupBase64: string,
   ids: string[],
   mode: StreamNackMode,
 ): Promise<number> {
-  return call('redis_stream_nack', { connectionId, keyBase64: base64FromText(key), groupBase64, ids, mode })
+  return call('redis_stream_nack', { connectionId, keyBase64: keyIdBase64(key), groupBase64, ids, mode })
 }
 
 /**
@@ -571,12 +571,12 @@ export function nackStreamPending(
  */
 export function ackDeleteStreamPending(
   connectionId: string,
-  key: string,
+  key: KeyId,
   groupBase64: string,
   ids: string[],
   policy: StreamRefPolicy,
 ): Promise<StreamDeleteOutcome[]> {
-  return call('redis_stream_ack_delete', { connectionId, keyBase64: base64FromText(key), groupBase64, ids, policy })
+  return call('redis_stream_ack_delete', { connectionId, keyBase64: keyIdBase64(key), groupBase64, ids, policy })
 }
 
 /**
@@ -585,11 +585,11 @@ export function ackDeleteStreamPending(
  */
 export function deleteStreamEntriesByPolicy(
   connectionId: string,
-  key: string,
+  key: KeyId,
   ids: string[],
   policy: StreamRefPolicy,
 ): Promise<StreamDeleteOutcome[]> {
-  return call('redis_stream_delete_ex', { connectionId, keyBase64: base64FromText(key), ids, policy })
+  return call('redis_stream_delete_ex', { connectionId, keyBase64: keyIdBase64(key), ids, policy })
 }
 
 /**
@@ -599,34 +599,34 @@ export function deleteStreamEntriesByPolicy(
  */
 export function createStreamGroup(
   connectionId: string,
-  key: string,
+  key: KeyId,
   groupBase64: string,
   startId: string,
 ): Promise<void> {
-  return call('redis_stream_create_group', { connectionId, keyBase64: base64FromText(key), groupBase64, startId })
+  return call('redis_stream_create_group', { connectionId, keyBase64: keyIdBase64(key), groupBase64, startId })
 }
 
 /** XGROUP DESTROY，组连同 PEL 一起丢弃。返回组是否存在过：已不在时为 `false`，不报错。 */
-export function destroyStreamGroup(connectionId: string, key: string, groupBase64: string): Promise<boolean> {
-  return call('redis_stream_destroy_group', { connectionId, keyBase64: base64FromText(key), groupBase64 })
+export function destroyStreamGroup(connectionId: string, key: KeyId, groupBase64: string): Promise<boolean> {
+  return call('redis_stream_destroy_group', { connectionId, keyBase64: keyIdBase64(key), groupBase64 })
 }
 
 /**
  * XGROUP SETID：改组的 last-delivered-id。`id` 是 `$`、`0` 或完整 ID；不动 PEL。
  * 组不存在报 `redis.stream_no_group`，key 不存在报 `redis.stream_key_missing`。
  */
-export function setStreamGroupId(connectionId: string, key: string, groupBase64: string, id: string): Promise<void> {
-  return call('redis_stream_set_group_id', { connectionId, keyBase64: base64FromText(key), groupBase64, id })
+export function setStreamGroupId(connectionId: string, key: KeyId, groupBase64: string, id: string): Promise<void> {
+  return call('redis_stream_set_group_id', { connectionId, keyBase64: keyIdBase64(key), groupBase64, id })
 }
 
 /** XGROUP DELCONSUMER。返回随之从 PEL 抹掉的待确认数；消费者已不在时为 0。 */
 export function deleteStreamConsumer(
   connectionId: string,
-  key: string,
+  key: KeyId,
   groupBase64: string,
   consumerBase64: string,
 ): Promise<number> {
-  return call('redis_stream_delete_consumer', { connectionId, keyBase64: base64FromText(key), groupBase64, consumerBase64 })
+  return call('redis_stream_delete_consumer', { connectionId, keyBase64: keyIdBase64(key), groupBase64, consumerBase64 })
 }
 
 /**
@@ -636,31 +636,31 @@ export function deleteStreamConsumer(
  */
 export function trimStream(
   connectionId: string,
-  key: string,
+  key: KeyId,
   strategy: StreamTrimStrategy,
   threshold: string,
   approximate: boolean,
   policy: StreamRefPolicy | null = null,
 ): Promise<number> {
-  return call('redis_stream_trim', { connectionId, keyBase64: base64FromText(key), strategy, threshold, approximate, policy })
+  return call('redis_stream_trim', { connectionId, keyBase64: keyIdBase64(key), strategy, threshold, approximate, policy })
 }
 
 /** 三种模式对应 PERSIST / EXPIRE / EXPIREAT，见 doc/frontend/ttl.md「三个模式直接对应三条命令」。 */
 export function setKeyTtl(
   connectionId: string,
-  key: string,
+  key: KeyId,
   mode: TtlMode,
   value?: number | null,
 ): Promise<void> {
-  return call('redis_set_key_ttl', { connectionId, keyBase64: base64FromText(key), mode, value: value ?? null })
+  return call('redis_set_key_ttl', { connectionId, keyBase64: keyIdBase64(key), mode, value: value ?? null })
 }
 
-export function renameKey(connectionId: string, key: string, newKey: string): Promise<void> {
-  return call('redis_rename_key', { connectionId, keyBase64: base64FromText(key), newKeyBase64: base64FromText(newKey) })
+export function renameKey(connectionId: string, key: KeyId, newKey: KeyId): Promise<void> {
+  return call('redis_rename_key', { connectionId, keyBase64: keyIdBase64(key), newKeyBase64: keyIdBase64(newKey) })
 }
 
-export function deleteKeys(connectionId: string, keys: string[]): Promise<number> {
-  return call('redis_delete_keys', { connectionId, keysBase64: keys.map(base64FromText) })
+export function deleteKeys(connectionId: string, keys: readonly KeyId[]): Promise<number> {
+  return call('redis_delete_keys', { connectionId, keysBase64: keys.map((key) => keyIdBase64(key)) })
 }
 
 /* ── 会话级信息 ───────────────────────────────────────── */
@@ -752,8 +752,8 @@ export function startMemoryAnalysis(
  * 位图全量计数的任务形态：1 MiB 一块 `BITCOUNT`，可取消、报进度。
  * 结果在完成事件的 `bitCount` 条目里；`failed > 0` 时计数不完整。
  */
-export function startBitcount(connectionId: string, key: string): Promise<TaskStarted> {
-  return call('redis_start_bitcount', { connectionId, keyBase64: base64FromText(key) })
+export function startBitcount(connectionId: string, key: KeyId): Promise<TaskStarted> {
+  return call('redis_start_bitcount', { connectionId, keyBase64: keyIdBase64(key) })
 }
 
 export function startMonitor(connectionId: string): Promise<TaskStarted> {

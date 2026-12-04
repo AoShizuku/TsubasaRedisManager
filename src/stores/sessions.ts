@@ -9,7 +9,9 @@ import {
   matchPatternFor,
   scopedSearchPattern,
   type KeyNode,
+  type LoadedKey,
 } from '@/lib/keyTree'
+import { keyHasPrefix, keyId, keyIdText, textKeyId, type KeyId } from '@/lib/redisKey'
 import type {
   Capabilities,
   CapabilityChangeEvent,
@@ -17,6 +19,7 @@ import type {
   ConnectionStatus,
   KeyEntry,
   ServerIdentity,
+  TaskEventItem,
 } from '@/types/ipc'
 import { useConnectionsStore } from './connections'
 import { useSettingsStore } from './settings'
@@ -46,8 +49,8 @@ export interface Session {
   status: ConnectionStatus
   error: AppFault | null
 
-  /* keyspace */
-  keys: KeyEntry[]
+  /* keyspace。key 进来就换成身份（`keyId`），见 lib/redisKey.ts */
+  keys: LoadedKey[]
   cursor: string
   scanComplete: boolean
   scanning: boolean
@@ -98,7 +101,7 @@ export interface Session {
 export type SearchStatus = 'idle' | 'running' | 'completed' | 'limited' | 'cancelled' | 'failed'
 
 export interface SearchExactHit {
-  key: string
+  key: KeyId
   keyType: string | null
 }
 
@@ -115,9 +118,9 @@ interface SearchRuntime {
   taskId: string | null
   unsubscribe: (() => void) | null
   cancelFlush: (() => void) | null
-  buffer: KeyEntry[]
-  /** 按 key 名去重：SCAN 在 rehash 期间会重复返回同一 key，精确命中也可能撞上 */
-  seen: Set<string>
+  buffer: LoadedKey[]
+  /** 按 key 去重：SCAN 在 rehash 期间会重复返回同一 key，精确命中也可能撞上 */
+  seen: Set<KeyId>
 }
 
 /**
@@ -134,9 +137,14 @@ interface PrefixScanRuntime {
   taskId: string | null
   unsubscribe: (() => void) | null
   cancelFlush: (() => void) | null
-  buffer: KeyEntry[]
-  seen: Set<string>
+  buffer: LoadedKey[]
+  seen: Set<KeyId>
   knownLength: number
+}
+
+/** IPC 的 `KeyEntry` → 前端的 `LoadedKey`：key 换成身份。 */
+function loadedKey(entry: KeyEntry | Extract<TaskEventItem, { type: 'key' }>): LoadedKey {
+  return { key: keyId(entry.key), keyType: entry.keyType, ttl: entry.ttl }
 }
 
 /** 合帧调度：浏览器里按帧，测试环境（node）退回宏任务。返回取消函数。 */
@@ -196,7 +204,7 @@ export const useSessionsStore = defineStore('sessions', () => {
    * 清除时机：服务端又证明它存在（重新检查、前缀扫描扫到、rememberKey）、
    * 它离开了 keys（forgetKey / forgetPrefix）、keys 整体重来（rescan、进搜索态）、会话关闭。
    */
-  const staleKeys = reactive(new Map<string, Set<string>>())
+  const staleKeys = reactive(new Map<string, Set<KeyId>>())
   /** connectionKey/db → sessionId，用来判断某个 DB 是否已经开着 */
   const openedDbs = reactive(new Map<string, string>())
   /** connectionKey → 该实例的 DB 列表 */
@@ -221,7 +229,7 @@ export const useSessionsStore = defineStore('sessions', () => {
   const expandedDbs = reactive(new Set<string>())
   const expandedPaths = reactive(new Map<string, Set<string>>())
 
-  const selected = ref<{ sessionId: string; path: string } | null>(null)
+  const selected = ref<{ sessionId: string; path: KeyId } | null>(null)
 
   /**
    * 每个会话的 keyspace 版本号。
@@ -476,7 +484,7 @@ export const useSessionsStore = defineStore('sessions', () => {
       // forgetKey / forgetPrefix / rescan / 搜索清空等所有写点保持同步，
       // 漏一处就是反向的幽灵重复，每批重建没有这种远距离耦合。
       const known = new Set(session.keys.map((entry) => entry.key))
-      const fresh = result.keys.filter((entry) => {
+      const fresh = result.keys.map(loadedKey).filter((entry) => {
         if (known.has(entry.key)) return false
         known.add(entry.key)
         return true
@@ -618,7 +626,7 @@ export const useSessionsStore = defineStore('sessions', () => {
    * 的字面路径，元字符只看词。明确放弃的边缘：key 名本身含 glob 元字符
    * 且原样输入时被当作模式，字面命中靠扫描兜底。
    */
-  function probeExactKey(session: Session, runtime: SearchRuntime, epoch: number, key: string) {
+  function probeExactKey(session: Session, runtime: SearchRuntime, epoch: number, key: KeyId) {
     void redis
       .getKeyMeta(session.id, key)
       .then((meta) => {
@@ -686,7 +694,9 @@ export const useSessionsStore = defineStore('sessions', () => {
         session,
         runtime,
         epoch,
-        session.searchScope ? `${session.searchScope}${session.separator}${query}` : query,
+        textKeyId(
+          session.searchScope ? `${session.searchScope}${session.separator}${query}` : query,
+        ),
       )
     }
 
@@ -715,9 +725,11 @@ export const useSessionsStore = defineStore('sessions', () => {
         // 只有估算、没有条目 —— tasks store 对这类空页事件也会转发
         if (event.estimatedProgress !== null) session.searchProgress = event.estimatedProgress
         for (const item of items) {
-          if (item.type !== 'key' || runtime.seen.has(item.key)) continue
-          runtime.seen.add(item.key)
-          runtime.buffer.push({ key: item.key, keyType: item.keyType, ttl: item.ttl })
+          if (item.type !== 'key') continue
+          const entry = loadedKey(item)
+          if (runtime.seen.has(entry.key)) continue
+          runtime.seen.add(entry.key)
+          runtime.buffer.push(entry)
         }
         scheduleSearchFlush(session, runtime)
       })
@@ -932,7 +944,7 @@ export const useSessionsStore = defineStore('sessions', () => {
         // 浏览续扫 / 删除 / rememberKey 动过 keys：去重基线重建
         runtime.seen = new Set(session.keys.map((entry) => entry.key))
       }
-      const fresh: KeyEntry[] = []
+      const fresh: LoadedKey[] = []
       const stale = staleKeys.get(sessionId)
       for (const entry of runtime.buffer) {
         if (session.keys.length + fresh.length >= limit) break
@@ -975,10 +987,14 @@ export const useSessionsStore = defineStore('sessions', () => {
    * session.keys（load_all_keys 任务）。完成即把前缀记进权威集，
    * 取消 / 失败只清进行中标记。搜索态下 canScanPrefix 直接弹回 ——
    * 界面上入口也已禁用，这里是守卫兜底。
+   *
+   * `prefix` 是树里文件夹的 path（身份）；拼模式用它的文本。文件夹永远是文本，
+   * 二进制 key 的 path 走不到这里。
    */
-  async function scanPrefix(sessionId: string, prefix: string) {
+  async function scanPrefix(sessionId: string, prefix: KeyId) {
     const session = sessions.get(sessionId)
-    if (!session || !canScanPrefix(sessionId, prefix)) return
+    const prefixText = keyIdText(prefix)
+    if (!session || prefixText === null || !canScanPrefix(sessionId, prefix)) return
 
     const runtime: PrefixScanRuntime = {
       epoch: 0,
@@ -995,7 +1011,7 @@ export const useSessionsStore = defineStore('sessions', () => {
 
     try {
       const started = await redis.startLoadAllKeys(sessionId, {
-        pattern: matchPatternFor(prefix, session.separator),
+        pattern: matchPatternFor(prefixText, session.separator),
         // 与搜索同一份任务 COUNT 设置，理由见 startSearch
         count: settings.state.taskScanCount,
         withTtl: settings.state.treeTtl,
@@ -1012,7 +1028,7 @@ export const useSessionsStore = defineStore('sessions', () => {
         if (runtime.epoch !== epoch) return
         for (const item of items) {
           if (item.type !== 'key') continue
-          runtime.buffer.push({ key: item.key, keyType: item.keyType, ttl: item.ttl })
+          runtime.buffer.push(loadedKey(item))
         }
         schedulePrefixFlush(sessionId, prefix, session, runtime)
       })
@@ -1045,7 +1061,7 @@ export const useSessionsStore = defineStore('sessions', () => {
   }
 
   /** 写操作之后局部同步一个 key，避免整棵树重扫。 */
-  function forgetKey(sessionId: string, key: string) {
+  function forgetKey(sessionId: string, key: KeyId) {
     const session = sessions.get(sessionId)
     if (!session) return
     staleKeys.get(sessionId)?.delete(key)
@@ -1059,11 +1075,12 @@ export const useSessionsStore = defineStore('sessions', () => {
   /**
    * `forgetKey` 的复数版：批量删除一个前缀之后，把树里那一片一起摘掉。
    *
-   * **判据是 `startsWith` 而不是 glob 匹配。** 树入口拼模式时
+   * **判据是按字节的前缀而不是 glob 匹配**（`keyHasPrefix`）。树入口拼模式时
    * `matchPatternFor` 已经把 key 名里的元字符转义掉了，所以
    * `前缀 + 分隔符 + *` 的语义**就是**「以这个字面前缀开头」——
-   * `startsWith` 与它精确等价。在前端再写一个 glob 匹配器就是第二份实现，
+   * 前缀比较与它精确等价。在前端再写一个 glob 匹配器就是第二份实现，
    * 两边对 `[]` 的口径迟早会漂，而漂的后果是树上留下已经不存在的 key。
+   * 比的是字节：`user:` 下的二进制 key `user:\xff` 同样被模式删掉，也得同样摘掉。
    *
    * 重建整棵树不便宜，所以真的少了东西才重建。
    */
@@ -1074,14 +1091,14 @@ export const useSessionsStore = defineStore('sessions', () => {
     const session = sessions.get(sessionId)
     if (!session) return
     const stale = staleKeys.get(sessionId)
-    if (stale) for (const key of stale) if (key.startsWith(prefix)) stale.delete(key)
-    const kept = session.keys.filter((entry) => !entry.key.startsWith(prefix))
+    if (stale) for (const key of stale) if (keyHasPrefix(key, prefix)) stale.delete(key)
+    const kept = session.keys.filter((entry) => !keyHasPrefix(entry.key, prefix))
     if (kept.length === session.keys.length) return
     session.keys = kept
     rebuildTree(session)
   }
 
-  function rememberKey(sessionId: string, key: string, keyType: string | null) {
+  function rememberKey(sessionId: string, key: KeyId, keyType: string | null) {
     const session = sessions.get(sessionId)
     if (!session) return
     staleKeys.get(sessionId)?.delete(key)
@@ -1095,7 +1112,7 @@ export const useSessionsStore = defineStore('sessions', () => {
    * 不在 keys 里的 key 也照记 —— 之后续扫把它带进来时，它本来就该是灰的；
    * 反正 keys 整体重来时集合一起清掉。
    */
-  function markStale(sessionId: string, key: string, stale: boolean) {
+  function markStale(sessionId: string, key: KeyId, stale: boolean) {
     if (!sessions.has(sessionId)) return
     let set = staleKeys.get(sessionId)
     if (!stale) {
@@ -1103,13 +1120,13 @@ export const useSessionsStore = defineStore('sessions', () => {
       return
     }
     if (!set) {
-      set = new Set<string>()
+      set = new Set<KeyId>()
       staleKeys.set(sessionId, set)
     }
     set.add(key)
   }
 
-  function isStale(sessionId: string, key: string): boolean {
+  function isStale(sessionId: string, key: KeyId): boolean {
     return staleKeys.get(sessionId)?.has(key) ?? false
   }
 

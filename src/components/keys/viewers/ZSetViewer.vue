@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { KeyId } from '@/lib/redisKey'
 import { computed, onMounted, ref } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import VirtualTable, { type Column } from '@/components/ui/VirtualTable.vue'
@@ -20,7 +21,7 @@ import type { ZSetMember } from '@/types/ipc'
 
 const props = defineProps<{
   sessionId: string
-  keyName: string
+  keyName: KeyId
   total: number | null
   readonly: boolean
 }>()

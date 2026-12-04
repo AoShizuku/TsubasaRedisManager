@@ -189,12 +189,13 @@ Redis 红只用于品牌与危险，所以按钮颜色跟着语义走。页脚�
 看起来就是坏了。
 
 树入口在 `BatchDeleteTarget.prefix` 里带上**字面前缀**（含尾随分隔符），任务完成后
-`sessions.forgetPrefix` 按 `startsWith` 裁掉已加载的 key。它不是 `pattern` 的副本：`pattern` 已经被
+`sessions.forgetPrefix` 按字面前缀裁掉已加载的 key（`keyHasPrefix`，按字节比：前缀下的二进制 key 同样被模式删掉，
+也得同样摘掉）。它不是 `pattern` 的副本：`pattern` 已经被
 `matchPatternFor` 转义过，拿它去比字符串会把 `evil\[ab\]:` 当成真实前缀。
 
-为什么是 `startsWith` 而不是 glob 匹配：模式是从前缀生成并转义过元字符的
+为什么是前缀比较而不是 glob 匹配：模式是从前缀生成并转义过元字符的
 （[key-tree](key-tree.md)「前缀生成模式必须转义 glob 元字符」），`前缀 + 分隔符 + *` 的语义**就是**
-「以这个字面前缀开头」，`startsWith` 与它精确等价。
+「以这个字面前缀开头」，前缀比较与它精确等价。
 
 三个前提缺一不可，少一个树就会撒谎：
 

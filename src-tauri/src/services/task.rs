@@ -100,6 +100,27 @@ fn command_import_failure_summary(line_number: u64, error: &AppError) -> String 
     format!("line {line_number}: {}", error.payload().message)
 }
 
+fn command_import_skipped_in_transaction_summary(line_number: u64) -> String {
+    format!("line {line_number}: 所在的事务块（MULTI）已被拦下，这一行没有执行")
+}
+
+/// 被拦下的是 `MULTI` 本身（`WATCH` 被拒不开事务块）。
+fn opens_transaction(error: &AppError) -> bool {
+    matches!(
+        error,
+        AppError::CliCommandRejected { command, .. } if command == "MULTI"
+    )
+}
+
+fn closes_transaction(command_line: &str) -> bool {
+    crate::services::cli::parse_cli(command_line)
+        .ok()
+        .and_then(|args| args.into_iter().next())
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case("EXEC") || name.eq_ignore_ascii_case("DISCARD")
+        })
+}
+
 fn command_import_completed_message(
     failed: u64,
     first_failure_summary: Option<&str>,
@@ -2030,7 +2051,8 @@ async fn run_import_commands_task(
 /// 命令文件导入的主体：逐行读，每个非空行走一次 `execute_cli`（与 CLI 标签页同一条执行路径，
 /// 所以 `SELECT` / `RESET` 在那里就被拒了，见 `doc/backend/sessions.md`「CLI 不能切库」）。
 ///
-/// 单行失败记一次失败、接着执行下一行，摘要里第一条失败带行号；命令文件没有「已跳过」，
+/// 单行失败记一次失败、接着执行下一行，摘要里第一条失败带行号；`MULTI` 被拦下时它到
+/// `EXEC` / `DISCARD` 为止的整块都计为失败、不执行。命令文件没有「已跳过」，
 /// `processed` 恒等于 `succeeded + failed`。失败原因只取错误的 `message`，不回显命令原文
 /// （`command_import_failure_summary`）。
 ///
@@ -2049,6 +2071,7 @@ pub async fn import_commands_from_file(
     let mut lines = BufReader::new(file).lines();
     let mut tally = TransferTally::default();
     let mut line_number = 0_u64;
+    let mut in_rejected_transaction = false;
     loop {
         if cancel.load(Ordering::SeqCst) {
             return TransferEnd::Cancelled(tally.counts);
@@ -2063,9 +2086,22 @@ pub async fn import_commands_from_file(
         else {
             continue;
         };
+        if in_rejected_transaction {
+            // 被拦下的 MULTI 之后、EXEC / DISCARD 为止的行都不执行：逐条跑就把事务拆成了
+            // 非原子的写入，比整块失败更糟
+            if closes_transaction(&command_line) {
+                in_rejected_transaction = false;
+            }
+            tally.fail(|| command_import_skipped_in_transaction_summary(line_number));
+            progress.report(tally.counts).await;
+            continue;
+        }
         match crate::services::connection::execute_cli(state, connection_id, &command_line).await {
             Ok(_) => tally.succeed(),
-            Err(error) => tally.fail(|| command_import_failure_summary(line_number, &error)),
+            Err(error) => {
+                in_rejected_transaction = opens_transaction(&error);
+                tally.fail(|| command_import_failure_summary(line_number, &error));
+            }
         }
         progress.report(tally.counts).await;
     }

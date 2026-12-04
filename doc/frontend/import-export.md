@@ -35,8 +35,9 @@
 | Key 备份（DUMP） | `startImportKeys` | 导出生成的 CSV，每行一个 key，按原值与剩余 TTL `RESTORE` |
 | 命令文件 | `startImportCommands` | 纯文本，每行一条命令，逐行走 CLI 那条执行路径；失败的行记一次失败、其余照跑 |
 
-命令文件的说明里写明 `SELECT` / `RESET` 会被拒：它们会让整个会话换库，CLI 那一层已经拦下
-（[backend/sessions](../backend/sessions.md)「CLI 不能切库」），导入沿用同一条，被拒的行记一次失败。
+命令文件的说明里写明会改变会话状态的命令（`SELECT`、`MULTI`、`SUBSCRIBE` 等）会被拒：CLI 那一层已经拦下
+（[backend/sessions](../backend/sessions.md)「CLI 不能改会话的连接状态」），导入沿用同一条，被拒的行记一次失败；
+`MULTI` 到 `EXEC` 的整块都不执行，见 [backend/tasks](../backend/tasks.md)「导入命令文件」。
 
 ## 覆盖开关
 

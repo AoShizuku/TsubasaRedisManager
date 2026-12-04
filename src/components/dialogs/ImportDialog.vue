@@ -163,7 +163,8 @@ async function report(taskId: string, sessionId: string, kind: 'importKeys' | 'i
         </label>
         <p class="transfer-opt-hint">
           纯文本，每行一条 Redis 命令，按顺序执行；失败的行记一次失败，其余照跑。
-          <span class="mono">SELECT</span> 与 <span class="mono">RESET</span> 会让会话换库，一律拒绝
+          会改变会话状态的命令一律拒绝（如 <span class="mono">SELECT</span>、<span class="mono">MULTI</span>、
+          <span class="mono">SUBSCRIBE</span>），<span class="mono">MULTI</span> 到 <span class="mono">EXEC</span> 的整块都不执行
         </p>
       </div>
 

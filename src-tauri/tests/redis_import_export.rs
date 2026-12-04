@@ -18,8 +18,9 @@ use serial_test::serial;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use tsubasa_redis_manager_lib::error::AppError;
+use tsubasa_redis_manager_lib::error::{AppError, CliRejection};
 use tsubasa_redis_manager_lib::models::{ConnectionConfig, RedisValue};
+use tsubasa_redis_manager_lib::services::cli::SessionStateRule;
 use tsubasa_redis_manager_lib::services::connection::{
     close_connection, execute_cli, open_connection,
 };
@@ -811,8 +812,12 @@ RPUSH {} a b
             failed: 1
         }
     );
-    let rejection = AppError::CliDbSwitchRejected("SELECT".into()).payload();
-    assert_eq!(rejection.code, "redis.cli_db_switch_rejected");
+    let rejection = AppError::CliCommandRejected {
+        command: "SELECT".into(),
+        reason: CliRejection::SessionState(SessionStateRule::DbSwitch),
+    }
+    .payload();
+    assert_eq!(rejection.code, "redis.cli_command_rejected");
     assert_eq!(
         first_failure.as_deref(),
         Some(format!("line 3: {}", rejection.message).as_str()),
@@ -831,6 +836,80 @@ RPUSH {} a b
     assert!(
         matches!(&still_here, Ok(RedisValue::String(value)) if value == "2"),
         "the session should still read db{DB}: {still_here:?}"
+    );
+}
+
+/// `MULTI` 被拦下之后，到 `EXEC` 为止的整块都计为失败、不执行：逐条照跑就把事务拆成了
+/// 非原子的写入。块外的命令照常执行。
+#[tokio::test]
+#[serial]
+#[ignore = "requires VDS phase2 compose"]
+async fn command_import_rejects_a_transaction_block_as_a_whole() {
+    let state = AppState::default();
+    let opened = open_connection(&state, config())
+        .await
+        .expect("connection should open");
+    let mut raw = direct().await;
+    let token = uuid::Uuid::new_v4();
+    let inside_a = format!("transfer:{token}:in-a").into_bytes();
+    let inside_b = format!("transfer:{token}:in-b").into_bytes();
+    let outside = format!("transfer:{token}:out").into_bytes();
+    let all = vec![inside_a.clone(), inside_b.clone(), outside.clone()];
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = dir.path().join("commands.txt");
+    let contents = format!(
+        "MULTI
+SET {} 1
+SET {} 1
+exec
+SET {} 1
+",
+        String::from_utf8_lossy(&inside_a),
+        String::from_utf8_lossy(&inside_b),
+        String::from_utf8_lossy(&outside),
+    );
+    std::fs::write(&file, contents).expect("write commands");
+
+    let end = import_commands_from_file(
+        &state,
+        &opened.connection_id,
+        &file,
+        &not_cancelled(),
+        &mut (),
+    )
+    .await;
+
+    let mut present = Vec::new();
+    for key in &all {
+        present.push(get_or_len(&mut raw, key).await);
+    }
+    del_all(&mut raw, &all).await;
+    close_connection(&state, &opened.connection_id)
+        .await
+        .expect("connection should close");
+
+    let (counts, first_failure) = completed_with_reason(end);
+    assert_eq!(
+        counts,
+        TransferCounts {
+            processed: 5,
+            succeeded: 1,
+            failed: 4
+        }
+    );
+    let rejection = AppError::CliCommandRejected {
+        command: "MULTI".into(),
+        reason: CliRejection::SessionState(SessionStateRule::Transaction),
+    }
+    .payload();
+    assert_eq!(
+        first_failure.as_deref(),
+        Some(format!("line 1: {}", rejection.message).as_str())
+    );
+    assert_eq!(
+        present,
+        vec![None, None, Some(1)],
+        "only the command after EXEC may run"
     );
 }
 

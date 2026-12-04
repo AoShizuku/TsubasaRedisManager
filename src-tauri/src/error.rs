@@ -9,6 +9,66 @@ pub struct AppErrorPayload {
     pub recoverable: bool,
 }
 
+/// CLI 拒绝一条命令的理由，决定给用户的那句话。规则与实测后果见 `cli::SessionStateRule`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CliRejection {
+    SessionState(crate::services::cli::SessionStateRule),
+    /// 阻塞命令的超时为 0 或超过上限，载荷是上限。
+    UnboundedBlock(std::time::Duration),
+    /// `WAIT` / `WAITAOF` 只能在会话自己的连接上等，载荷是上限。
+    SessionWait(std::time::Duration),
+}
+
+impl CliRejection {
+    fn message(&self, command: &str) -> String {
+        use crate::services::cli::SessionStateRule as Rule;
+        let what = match self {
+            CliRejection::SessionState(Rule::DbSwitch) => {
+                "会让整个会话换库，已打开的标签页会跟着读写别的库，已拦下。切库请在侧栏展开对应 DB"
+                    .to_string()
+            }
+            CliRejection::SessionState(Rule::Transaction) => {
+                "会把这个会话之后的命令全部排进事务队列，标签页里的保存会报成功却没有执行，已拦下。                 需要原子执行请写成一条 EVAL 脚本"
+                    .to_string()
+            }
+            CliRejection::SessionState(Rule::PubSub) => {
+                "会让整个会话进入订阅模式，其他操作全部被服务端拒绝，已拦下。                 订阅请从标签栏的「+」打开「订阅 (Pub/Sub)」"
+                    .to_string()
+            }
+            CliRejection::SessionState(Rule::Monitor) => {
+                "会让整个会话变成监视流，其他操作全部被服务端拒绝，已拦下。                 监视请从标签栏的「+」打开「Monitor」"
+                    .to_string()
+            }
+            CliRejection::SessionState(Rule::Replication) => {
+                "会把整个会话的连接变成复制流，已拦下".to_string()
+            }
+            CliRejection::SessionState(Rule::Quit) => {
+                "会断开整个会话共用的连接，正在进行的操作会失败，已拦下。断开请在侧栏操作".to_string()
+            }
+            CliRejection::SessionState(Rule::ClientReply) => {
+                "会让服务端不再按序回复这个会话，之后的操作全部超时，已拦下".to_string()
+            }
+            CliRejection::SessionState(Rule::Protocol) => {
+                "会把整个会话切换到别的协议版本，部分读数会被读错，已拦下".to_string()
+            }
+            CliRejection::SessionState(Rule::Auth) => {
+                "会把整个会话换成另一个用户，而断线重连后又会悄悄换回原来的用户，已拦下。                 换用户请编辑连接配置"
+                    .to_string()
+            }
+            CliRejection::UnboundedBlock(limit) => format!(
+                "的阻塞超时为 0（无限等待）或超过 {} 秒，已拦下。请给一个不超过 {} 秒的超时",
+                limit.as_secs(),
+                limit.as_secs()
+            ),
+            CliRejection::SessionWait(limit) => format!(
+                "要在会话自己的连接上等待，期间其他操作都会排队，超时须在 1 毫秒到 {} 秒之间，已拦下",
+                limit.as_secs()
+            ),
+        };
+        format!("`{command}` {what}")
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum AppError {
     #[error("{message}")]
@@ -54,10 +114,14 @@ pub enum AppError {
     ConnectionNotFound(String),
     #[error("Readonly connection rejected write command")]
     ReadonlyWriteRejected(String),
-    /// CLI（及逐行走 CLI 的命令导入）里会让整个会话换库的命令，载荷是大写命令名。
-    /// 与只读无关，可写会话同样拒绝，见 `cli::db_switch_command`。
-    #[error("{0} would switch the session's database")]
-    CliDbSwitchRejected(String),
+    /// CLI（及逐行走 CLI 的命令导入）里会波及同一会话上其他流量的命令。`command` 是给人看的
+    /// 命令写法（大写）。与只读无关，可写会话同样拒绝，见 `cli::session_state_guard`、
+    /// `cli::blocking_wait`。
+    #[error("{command} was rejected in the CLI")]
+    CliCommandRejected {
+        command: String,
+        reason: CliRejection,
+    },
     #[error("Invalid command")]
     InvalidCommand(String),
     #[error("Native operation failed")]
@@ -178,13 +242,11 @@ impl AppError {
                 detail: Some(command.clone()),
                 recoverable: true,
             },
-            // 文案不提「CLI」：命令导入的失败摘要也用这句（`task::command_import_failure_summary`）
-            AppError::CliDbSwitchRejected(command) => AppErrorPayload {
-                code: "redis.cli_db_switch_rejected".into(),
-                message: format!(
-                    "`{command}` 会让整个会话换库，已打开的标签页会跟着读写别的库，已拦下。\
-                     切库请在侧栏展开对应 DB"
-                ),
+            // 文案不提「CLI」：命令导入的失败摘要也用这句（`task::command_import_failure_summary`）。
+            // detail 留空：CLI 显示 `message：detail`，句尾不该再挂一个命令名
+            AppError::CliCommandRejected { command, reason } => AppErrorPayload {
+                code: "redis.cli_command_rejected".into(),
+                message: reason.message(command),
                 detail: None,
                 recoverable: true,
             },
@@ -397,14 +459,26 @@ mod tests {
     }
 
     #[test]
-    fn db_switch_rejection_explains_itself_in_one_line() {
-        let payload = AppError::CliDbSwitchRejected("SELECT".into()).payload();
-        assert_eq!(payload.code, "redis.cli_db_switch_rejected");
-        assert!(payload.message.contains("`SELECT`"));
+    fn cli_rejections_explain_themselves_in_one_line() {
+        use crate::services::cli::SessionStateRule;
+        let payload = AppError::CliCommandRejected {
+            command: "SELECT".into(),
+            reason: CliRejection::SessionState(SessionStateRule::DbSwitch),
+        }
+        .payload();
+        assert_eq!(payload.code, "redis.cli_command_rejected");
+        assert!(payload.message.starts_with("`SELECT` "));
         assert!(payload.message.contains("切库请在侧栏展开对应 DB"));
         // CLI 显示 `message：detail`，没有 detail 才不会在句尾多挂一个命令名
         assert_eq!(payload.detail, None);
         assert!(payload.recoverable);
+
+        let blocking = AppError::CliCommandRejected {
+            command: "BLPOP".into(),
+            reason: CliRejection::UnboundedBlock(std::time::Duration::from_secs(300)),
+        }
+        .payload();
+        assert!(blocking.message.contains("300 秒"), "{}", blocking.message);
     }
 
     #[test]

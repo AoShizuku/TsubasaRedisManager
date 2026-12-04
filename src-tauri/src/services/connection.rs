@@ -3,7 +3,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, CliRejection};
 use crate::models::{
     CommandResult, ConnectionConfig, ConnectionOpened, KeyEntry, KeyListResult, KeyMeta, SshOptions,
 };
@@ -28,13 +28,18 @@ pub async fn open_connection(
 pub(crate) async fn open_transfer_runtime(
     config: &ConnectionConfig,
 ) -> AppResult<RedisSessionRuntimeHandle> {
+    open_isolated_runtime(config, std::time::Duration::from_secs(300)).await
+}
+
+/// 不登记进 `AppState` 的一次性 runtime：独立的连接与 SSH 隧道，按调用方给的响应预算。
+/// 句柄一丢，连接与隧道随之关闭。支持全部连接模式（集群、哨兵、TLS 都走正常的建连路径），
+/// 这是它与 `open_dedicated_client` 的区别。
+async fn open_isolated_runtime(
+    config: &ConnectionConfig,
+    response_timeout: std::time::Duration,
+) -> AppResult<RedisSessionRuntimeHandle> {
     let isolated = AppState::default();
-    let opened = open_connection_with_timeout(
-        &isolated,
-        config.clone(),
-        std::time::Duration::from_secs(300),
-    )
-    .await?;
+    let opened = open_connection_with_timeout(&isolated, config.clone(), response_timeout).await?;
     session_runtime(&isolated, &opened.connection_id).await
 }
 
@@ -364,6 +369,7 @@ pub async fn close_connection(state: &AppState, connection_id: &str) -> AppResul
 struct CommandSession {
     readonly: bool,
     runtime: RedisSessionRuntimeHandle,
+    config: ConnectionConfig,
 }
 
 pub async fn session_config(state: &AppState, connection_id: &str) -> AppResult<ConnectionConfig> {
@@ -382,6 +388,7 @@ async fn command_session(state: &AppState, connection_id: &str) -> AppResult<Com
     Ok(CommandSession {
         readonly: session.readonly,
         runtime: session.runtime.clone(),
+        config: session.config.clone(),
     })
 }
 
@@ -429,9 +436,28 @@ pub async fn execute_cli(
         .to_string();
     // 先于只读判定：可写会话同样要拒，只读会话也该拿到「为什么」而不是「这是写命令」。
     // 拦在这一层而不是前端，因为命令导入（`task::run_import_commands_task`）也逐行走这里。
-    if let Some(name) = cli::db_switch_command(&command) {
-        return Err(AppError::CliDbSwitchRejected(name.into()));
+    if let Some(guard) = cli::session_state_guard(&args) {
+        return Err(AppError::CliCommandRejected {
+            command: guard.display,
+            reason: CliRejection::SessionState(guard.rule),
+        });
     }
+    let blocking = match cli::blocking_wait(&args) {
+        Some(cli::BlockingWait::Rejected { display }) => {
+            return Err(AppError::CliCommandRejected {
+                command: display,
+                reason: CliRejection::UnboundedBlock(cli::CLI_BLOCKING_MAX),
+            })
+        }
+        Some(cli::BlockingWait::SessionWaitRejected { display }) => {
+            return Err(AppError::CliCommandRejected {
+                command: display,
+                reason: CliRejection::SessionWait(cli::CLI_SESSION_WAIT_MAX),
+            })
+        }
+        Some(cli::BlockingWait::Dedicated { block }) => Some(block),
+        Some(cli::BlockingWait::OnSession) | None => None,
+    };
     let session = command_session(state, connection_id).await?;
 
     if session.readonly && readonly::is_write_command(&command) {
@@ -443,13 +469,26 @@ pub async fn execute_cli(
     for arg in args.iter().skip(1) {
         redis_command.arg(arg);
     }
-    let value = session
-        .runtime
-        .executor
-        .lock()
-        .await
-        .query(redis_command)
-        .await?;
+    let value = match blocking {
+        // 阻塞命令换一条一次性的连接：在共用连接上，客户端超时之后服务端那条连接仍然挂着，
+        // 会话上之后的每条命令都排在它后面超时。预算比阻塞时长多一个常规响应超时，
+        // 让服务端总是先回 nil。见 `cli::blocking_wait`。
+        Some(block) => {
+            let runtime =
+                open_isolated_runtime(&session.config, block + REDIS_RESPONSE_TIMEOUT).await?;
+            let mut executor = runtime.executor.lock().await;
+            executor.query(redis_command).await?
+        }
+        None => {
+            session
+                .runtime
+                .executor
+                .lock()
+                .await
+                .query(redis_command)
+                .await?
+        }
+    };
 
     Ok(CommandResult {
         command,
@@ -1266,23 +1305,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cli_rejects_db_switches_before_touching_the_session() {
-        // 判定不依赖会话：不存在的会话也先拿到切库拒绝，而不是 connection_not_found
+    async fn cli_rejects_session_state_commands_before_touching_the_session() {
+        // 判定不依赖会话：不存在的会话也先拿到拒绝，而不是 connection_not_found
         let state = AppState::default();
-        for line in ["SELECT 3", "select 0", "\"Select\" 1", "reset"] {
+        for (line, expected) in [
+            ("SELECT 3", "SELECT"),
+            ("\"Select\" 1", "SELECT"),
+            ("reset", "RESET"),
+            ("multi", "MULTI"),
+            ("subscribe ch", "SUBSCRIBE"),
+            ("client reply off", "CLIENT REPLY OFF"),
+            ("hello 3", "HELLO 3"),
+            ("auth secret", "AUTH"),
+            ("blpop q 0", "BLPOP"),
+            ("wait 1 0", "WAIT"),
+        ] {
             match execute_cli(&state, "missing", line).await {
-                Err(AppError::CliDbSwitchRejected(name)) => {
-                    assert!(name == "SELECT" || name == "RESET", "{line}: {name}");
+                Err(AppError::CliCommandRejected { command, .. }) => {
+                    assert_eq!(command, expected, "{line}");
                 }
                 Err(other) => panic!("{line}: rejected for the wrong reason: {other:?}"),
                 Ok(_) => panic!("{line}: should be rejected"),
             }
         }
-        // 其他命令照常往下走（这里没有会话，所以是 connection_not_found）
-        assert!(matches!(
-            execute_cli(&state, "missing", "swapdb 0 1").await,
-            Err(AppError::ConnectionNotFound(_))
-        ));
+        // 其他命令照常往下走（这里没有会话，所以是 connection_not_found）；
+        // 有界的阻塞命令同样要先找到会话，才知道专用连接连到哪
+        for line in ["swapdb 0 1", "client setname x", "hello 2", "blpop q 1"] {
+            assert!(
+                matches!(
+                    execute_cli(&state, "missing", line).await,
+                    Err(AppError::ConnectionNotFound(_))
+                ),
+                "{line}"
+            );
+        }
     }
 
     #[tokio::test]

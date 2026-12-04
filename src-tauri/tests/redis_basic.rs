@@ -163,7 +163,7 @@ async fn writable_cli_rejects_select_and_feature_path_stays_on_session_db() {
             ("reset", "RESET"),
         ] {
             match execute_cli(&state, &session.connection_id, line).await {
-                Err(AppError::CliDbSwitchRejected(command)) if command == expected => {}
+                Err(AppError::CliCommandRejected { command, .. }) if command == expected => {}
                 Err(other) => {
                     return Err(format!("`{line}` rejected for the wrong reason: {other:?}"))
                 }
@@ -205,4 +205,186 @@ async fn writable_cli_rejects_select_and_feature_path_stays_on_session_db() {
     cleanup0.expect("db0 cleanup should succeed");
     cleanup1.expect("db1 cleanup should succeed");
     result.expect("the CLI must not switch the session's db");
+}
+
+/// 改连接状态的命令被拦下之后，同一会话上的功能路径照常工作。
+///
+/// 放行时的后果是实测出来的（见 `cli::SessionStateRule`）：MULTI 之后功能路径的写入报成功却只是
+/// 排进了队列、订阅与 MONITOR 之后一律被服务端拒绝、CLIENT REPLY 之后一直超时、HELLO 3 之后
+/// INFO 的读数变空、AUTH 之后身份换掉。所以每拒一条都要回头确认功能路径的读写与身份。
+#[tokio::test]
+#[serial]
+#[ignore = "requires a local Redis instance"]
+async fn writable_cli_rejects_session_state_commands_and_feature_path_keeps_working() {
+    use base64::Engine;
+    let state = AppState::default();
+    let session = open_connection(&state, config(false))
+        .await
+        .expect("writable connection should open");
+    let key = format!("trdm:cli-state:{}", uuid::Uuid::new_v4());
+    let user = format!("trdm-cli-state-{}", uuid::Uuid::new_v4().simple());
+
+    let result = async {
+        execute_cli(
+            &state,
+            &session.connection_id,
+            &format!("ACL SETUSER {user} on >pw ~* +@all"),
+        )
+        .await
+        .map_err(|err| format!("creating the probe user failed: {err:?}"))?;
+
+        let rejected = [
+            ("MULTI", "MULTI"),
+            ("watch k", "WATCH"),
+            ("SUBSCRIBE ch", "SUBSCRIBE"),
+            ("psubscribe c*", "PSUBSCRIBE"),
+            ("MONITOR", "MONITOR"),
+            ("CLIENT REPLY OFF", "CLIENT REPLY OFF"),
+            ("client reply skip", "CLIENT REPLY SKIP"),
+            ("HELLO 3", "HELLO 3"),
+            ("QUIT", "QUIT"),
+            ("AUTH {user} pw", "AUTH"),
+            ("HELLO 2 AUTH {user} pw", "HELLO … AUTH"),
+        ];
+        for (index, (line, expected)) in rejected.into_iter().enumerate() {
+            let line = line.replace("{user}", &user);
+            match execute_cli(&state, &session.connection_id, &line).await {
+                Err(AppError::CliCommandRejected { command, .. }) if command == expected => {}
+                Err(other) => {
+                    return Err(format!("`{line}` rejected for the wrong reason: {other:?}"))
+                }
+                Ok(_) => return Err(format!("a writable session executed `{line}`")),
+            }
+
+            let value = format!("v{index}");
+            let encoded = base64::engine::general_purpose::STANDARD.encode(value.as_bytes());
+            set_string_value(&state, &session.connection_id, &key, &encoded)
+                .await
+                .map_err(|err| format!("after `{line}`: the feature-path write failed: {err:?}"))?;
+            let stored = get_string_value(&state, &session.connection_id, &key)
+                .await
+                .map_err(|err| format!("after `{line}`: the feature-path read failed: {err:?}"))?;
+            if stored.text.as_deref() != Some(value.as_str()) {
+                return Err(format!("after `{line}`: the session read back {stored:?}"));
+            }
+            match execute_cli(&state, &session.connection_id, "ACL WHOAMI").await {
+                Ok(reply) if matches!(&reply.value, RedisValue::String(name) if name == "default") => {}
+                other => return Err(format!("after `{line}`: the session identity is {other:?}")),
+            }
+        }
+
+        // 实测无害的照常放行
+        for line in ["CLIENT SETNAME trdm-cli", "CLIENT NO-EVICT on", "HELLO 2", "CLIENT REPLY ON"] {
+            execute_cli(&state, &session.connection_id, line)
+                .await
+                .map_err(|err| format!("`{line}` should run: {err:?}"))?;
+        }
+        get_string_value(&state, &session.connection_id, &key)
+            .await
+            .map_err(|err| format!("the session should still read after the allowed commands: {err:?}"))?;
+        Ok::<_, String>(())
+    }
+    .await;
+
+    let _ = execute_cli(
+        &state,
+        &session.connection_id,
+        &format!("ACL DELUSER {user}"),
+    )
+    .await;
+    let cleanup = delete_keys(&state, &session.connection_id, std::slice::from_ref(&key)).await;
+    close_connection(&state, &session.connection_id)
+        .await
+        .expect("writable connection should close");
+    cleanup.expect("cleanup should succeed");
+    result.expect("CLI commands must not change the session's connection state");
+}
+
+/// 阻塞命令走一次性的专用连接：等待期间会话照常响应，等到的值照常回来。
+///
+/// 在共用连接上，`BLPOP q 0` 让客户端超时之后服务端那条连接仍然挂着，之后功能路径的每条命令
+/// 都超时（实测），所以这里断言的是「等待期间功能路径不受影响」，而不只是「命令能执行」。
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+#[ignore = "requires a local Redis instance"]
+async fn blocking_cli_commands_wait_on_a_dedicated_connection() {
+    use base64::Engine;
+    use std::time::{Duration, Instant};
+    let state = AppState::default();
+    let session = open_connection(&state, config(false))
+        .await
+        .expect("writable connection should open");
+    let token = uuid::Uuid::new_v4();
+    let queue = format!("trdm:cli-block:{token}:q");
+    let key = format!("trdm:cli-block:{token}:k");
+
+    let result = async {
+        // 无限等待与超过上限的拒绝；WAIT 只能在会话上短等
+        for (line, expected) in [("BLPOP {q} 0", "BLPOP"), ("BLPOP {q} 301", "BLPOP"), ("WAIT 0 0", "WAIT")] {
+            let line = line.replace("{q}", &queue);
+            match execute_cli(&state, &session.connection_id, &line).await {
+                Err(AppError::CliCommandRejected { command, .. }) if command == expected => {}
+                other => return Err(format!("`{line}` should be rejected: {other:?}")),
+            }
+        }
+        execute_cli(&state, &session.connection_id, "WAIT 0 100")
+            .await
+            .map_err(|err| format!("a short WAIT should run on the session: {err:?}"))?;
+
+        // 等待超时：服务端先回 nil
+        let started = Instant::now();
+        let timed_out = execute_cli(&state, &session.connection_id, &format!("BLPOP {queue} 0.2"))
+            .await
+            .map_err(|err| format!("a bounded BLPOP should time out cleanly: {err:?}"))?;
+        if !matches!(timed_out.value, RedisValue::Null) || started.elapsed() > Duration::from_secs(5) {
+            return Err(format!("BLPOP 0.2 returned {:?} after {:?}", timed_out.value, started.elapsed()));
+        }
+
+        // 后台等，前台照常读写，然后喂一个元素让它返回
+        let waiting = {
+            let state = state.clone();
+            let id = session.connection_id.clone();
+            let line = format!("BLPOP {queue} 10");
+            tokio::spawn(async move { execute_cli(&state, &id, &line).await })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let started = Instant::now();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(b"meanwhile");
+        set_string_value(&state, &session.connection_id, &key, &encoded)
+            .await
+            .map_err(|err| format!("the feature path should write while BLPOP waits: {err:?}"))?;
+        get_string_value(&state, &session.connection_id, &key)
+            .await
+            .map_err(|err| format!("the feature path should read while BLPOP waits: {err:?}"))?;
+        if started.elapsed() > Duration::from_secs(2) {
+            return Err(format!("the feature path waited {:?} behind BLPOP", started.elapsed()));
+        }
+        execute_cli(&state, &session.connection_id, &format!("RPUSH {queue} payload"))
+            .await
+            .map_err(|err| format!("RPUSH failed: {err:?}"))?;
+        let popped = tokio::time::timeout(Duration::from_secs(10), waiting)
+            .await
+            .map_err(|_| "BLPOP never returned".to_string())?
+            .map_err(|err| format!("the BLPOP task panicked: {err}"))?
+            .map_err(|err| format!("BLPOP failed: {err:?}"))?;
+        match popped.value {
+            RedisValue::Array(items)
+                if matches!(items.as_slice(), [RedisValue::String(k), RedisValue::String(v)] if *k == queue && v == "payload") => {}
+            other => return Err(format!("BLPOP returned {other:?}")),
+        }
+        Ok::<_, String>(())
+    }
+    .await;
+
+    let cleanup = delete_keys(
+        &state,
+        &session.connection_id,
+        &[queue.clone(), key.clone()],
+    )
+    .await;
+    close_connection(&state, &session.connection_id)
+        .await
+        .expect("writable connection should close");
+    cleanup.expect("cleanup should succeed");
+    result.expect("blocking CLI commands must not hold the session");
 }

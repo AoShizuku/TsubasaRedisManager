@@ -696,3 +696,52 @@ async fn cluster_over_ssh_internal_seed_pings() {
 async fn sentinel_over_ssh_internal_sentinel_pings() {
     assert_ping(sentinel_ssh_config()).await;
 }
+
+/// 集群会话上的阻塞命令同样走一次性连接（`open_dedicated_client` 不支持集群，
+/// 所以走的是正常建连路径的隔离 runtime），并按 key 路由到槽位所在的主节点。
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+#[ignore = "requires VDS phase2 compose"]
+async fn redis_cluster_cli_blocking_commands_wait_on_a_dedicated_connection() {
+    use std::time::{Duration, Instant};
+    let state = AppState::default();
+    let opened = open_connection(&state, cluster_config())
+        .await
+        .expect("cluster connection should open");
+    let queue = format!("phase2:cli-block:{}", uuid::Uuid::new_v4());
+
+    let result = async {
+        let waiting = {
+            let state = state.clone();
+            let id = opened.connection_id.clone();
+            let line = format!("BLPOP {queue} 10");
+            tokio::spawn(async move { execute_cli(&state, &id, &line).await })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let started = Instant::now();
+        execute_cli(&state, &opened.connection_id, &format!("RPUSH {queue} payload"))
+            .await
+            .map_err(|err| format!("RPUSH failed: {err:?}"))?;
+        if started.elapsed() > Duration::from_secs(2) {
+            return Err(format!("the session waited {:?} behind BLPOP", started.elapsed()));
+        }
+        let popped = tokio::time::timeout(Duration::from_secs(10), waiting)
+            .await
+            .map_err(|_| "BLPOP never returned".to_string())?
+            .map_err(|err| format!("the BLPOP task panicked: {err}"))?
+            .map_err(|err| format!("BLPOP failed: {err:?}"))?;
+        match popped.value {
+            RedisValue::Array(items)
+                if matches!(items.as_slice(), [_, RedisValue::String(v)] if v == "payload") => {}
+            other => return Err(format!("BLPOP returned {other:?}")),
+        }
+        Ok::<_, String>(())
+    }
+    .await;
+
+    let _ = execute_cli(&state, &opened.connection_id, &format!("DEL {queue}")).await;
+    close_connection(&state, &opened.connection_id)
+        .await
+        .expect("cluster connection should close");
+    result.expect("blocking CLI commands must not hold the cluster session");
+}

@@ -1,6 +1,6 @@
 # 会话
 
-覆盖：`src-tauri/src/services/connection.rs`、`src-tauri/src/services/readonly.rs`、`src-tauri/src/services/cli.rs`（`db_switch_command`）、`src-tauri/src/state.rs`、`src-tauri/src/services/cluster.rs`（超时）、`src/stores/sessions.ts`、`src/components/dialogs/ConnectionDialog.vue`
+覆盖：`src-tauri/src/services/connection.rs`、`src-tauri/src/services/readonly.rs`、`src-tauri/src/services/cli.rs`（`session_state_guard`、`blocking_wait`）、`src-tauri/src/state.rs`、`src-tauri/src/services/cluster.rs`（超时）、`src/stores/sessions.ts`、`src/components/dialogs/ConnectionDialog.vue`
 
 会话是后端在 `redis_open_connection` / `redis_open_stored_connection` 时建立的运行态
 （`state::RedisSession`）。**db、只读、凭据、SSH 隧道都在打开那一刻定死**，会话上存的是
@@ -15,21 +15,55 @@
 - 这决定了前端 store 的形状：key 列表、扫描游标、树、展开路径都按 sessionId 存。
   切 DB 不是在会话上切，是换一个会话。
 
-### CLI 不能切库
+### CLI 不能改会话的连接状态
 
-CLI 与功能路径共用会话的 executor。在 CLI 里切了库，侧栏与标签页仍按原来的 db 记账，
-之后打开的 key、保存的值、跑的任务却全落在新库，直到连接重建才回来——没有任何报错。
-所以 `connection::execute_cli` 在碰会话之前就拒绝会改变「连接当前 DB」的命令
-（`cli::db_switch_command`，大小写不敏感），回 `AppError::CliDbSwitchRejected`，
-文案提示「切库请在侧栏展开对应 DB」：
+CLI 与功能路径共用会话的 executor——一条多路复用连接。凡是改「这条连接的状态」的命令，都会波及
+同一会话上的标签页与任务，而侧栏看起来一切正常。所以 `connection::execute_cli` 在碰会话之前就按
+`cli::session_state_guard` 拒绝这些命令，回 `AppError::CliCommandRejected`（`redis.cli_command_rejected`），
+文案说明后果与去处：
+
+| 命令 | 放行的后果（e2e 实测） | 去处 |
+|---|---|---|
+| `SELECT`、`RESET` | 侧栏还按原来的 db 记账，之后的读写落在别的库（`RESET` 切回 db0） | 侧栏展开对应 DB |
+| `MULTI`、`WATCH` | 功能路径的写入被排进事务队列却**报成功**，读到的值是 `QUEUED`。`WATCH` 单独无害，但离开 `MULTI` 没有用处 | 写成一条 `EVAL` |
+| `SUBSCRIBE`、`PSUBSCRIBE`、`SSUBSCRIBE`、`MONITOR` | 连接进入推送模式，之后的命令全被服务端拒绝 | 订阅 / Monitor 标签页 |
+| `SYNC`、`PSYNC` | 连接变成复制流 | — |
+| `QUIT` | 共用连接被关掉，正在飞的那条命令失败（之后自动重连） | 侧栏断开 |
+| `CLIENT REPLY OFF` / `SKIP` | 之后每条命令都挂到响应超时；`SKIP` 让回包整体错一位，直到连接重建 | — |
+| `HELLO <非 2>` | 切到 RESP3 后 `INFO` 回 verbatim string，侧栏的库 key 数与内存读数悄悄变空 | — |
+| `AUTH`、`HELLO … AUTH` | 整个会话换成另一个用户；断线重连时 `ConnectionManager` 又用快照里的凭据，身份悄悄换回 | 编辑连接配置 |
 
 - **与只读无关**，可写会话同样拒；判定先于只读检查，只读会话拿到的也是这句，而不是「这是写命令」。
-- **拦在后端而不是前端**：命令导入（`task::run_import_commands_task`）逐行走 `execute_cli`，
-  命令文件里的一行 `SELECT` 会让后续命令写进别的库。被拒的行计为失败，其余照常执行。
-- **名单**：`SELECT`，以及 `RESET`（重置连接时把 db 切回 0）。`SWAPDB` / `MOVE` 动的是数据，
-  连接的 db 不变；脚本里的 `SELECT` 只影响脚本自身，不改调用方的 db。理由写在名单常量旁。
+- **拦在后端而不是前端**：命令导入逐行走 `execute_cli`，同样受保护，见 [tasks](tasks.md)「导入命令文件」。
+- **按子命令与参数判**，大小写不敏感：`CLIENT REPLY ON`、只发 `HELLO` 或 `HELLO 2` 放行。
+- **实测无害、放行的**：`CLIENT SETNAME` / `NO-EVICT` / `NO-TOUCH` / `TRACKING`（RESP2 下 TRACKING 必须
+  REDIRECT 到别的连接）、集群的 `READONLY` / `READWRITE`。`SWAPDB` / `MOVE` 动的是数据，连接的 db 不变；
+  脚本里的 `SELECT` 只影响脚本自身。
+- **不支持 CLI 事务**：没有「CLI 里缓冲、EXEC 时原子提交」。需要原子执行就写成脚本。
 
-覆盖它的 e2e：`tests/redis_basic.rs` 的 `writable_cli_rejects_select_and_feature_path_stays_on_session_db`。
+每一条的理由写在 `cli::SessionStateRule` 旁。
+
+### 阻塞命令走专用连接
+
+在共用连接上，阻塞命令超时之后客户端不再等回包，但服务端那条连接仍然挂着，会话上之后的每条命令都排在它
+后面超时，直到连接重建（实测 `BLPOP q 0`）。所以 `execute_cli` 按 `cli::blocking_wait` 分流：
+
+- **`BLPOP` / `BRPOP` / `BRPOPLPUSH` / `BLMOVE` / `BLMPOP` / `BZPOPMIN` / `BZPOPMAX` / `BZMPOP`，带 `BLOCK` 的
+  `XREAD` / `XREADGROUP`**：在一次性的隔离 runtime 上执行（`open_isolated_runtime`，与克隆的传输连接同一条
+  建连路径，所以集群、哨兵、TLS、SSH 都支持；`open_dedicated_client` 不支持集群）。配置取自会话快照，
+  同 db、同凭据；执行完即关。
+- **响应预算 = 阻塞时长 + `REDIS_RESPONSE_TIMEOUT`**：服务端总是先于客户端超时回 nil。反过来，客户端先放弃
+  而服务端随后弹出元素，那个元素就丢了。
+- **超时为 0（无限等待）或超过 `CLI_BLOCKING_MAX`（300 秒）拒绝**：CLI 没有取消，无限等待没有出口；给上限
+  而不是给预算截断，就是为了不出现上面那种丢元素。读不出来的超时按上限给预算，服务端会当场报错。
+- **`WAIT` / `WAITAOF` 留在会话上**：它们等的是「本连接之前的写入」被复制，换到别的连接上就没有意义了。
+  超时须在 `CLI_SESSION_WAIT_MAX`（10 秒，小于响应超时）以内，否则拒绝；等待期间会话上的其他命令排队。
+- 只读判定照常先做：阻塞弹出与 `XREADGROUP` 是写命令，只读会话上照样被拒。
+
+覆盖它们的 e2e：`tests/redis_basic.rs` 的 `writable_cli_rejects_select_and_feature_path_stays_on_session_db`、
+`writable_cli_rejects_session_state_commands_and_feature_path_keeps_working`、
+`blocking_cli_commands_wait_on_a_dedicated_connection`，`tests/redis_phase2.rs` 的
+`redis_cluster_cli_blocking_commands_wait_on_a_dedicated_connection`。
 
 ## 只读属于会话
 
@@ -89,7 +123,7 @@ CLI 与功能路径共用会话的 executor。在 CLI 里切了库，侧栏与�
 ## 不做
 
 - **在现有会话上 `SELECT` 切库。** 功能路径里没有 `SELECT`，CLI 里的也会被拒。一个会话被多个标签页
-  与任务共享，在它上面切库会让它们全部悄悄换到别的库，见「CLI 不能切库」。
+  与任务共享，在它上面切库会让它们全部悄悄换到别的库，见「CLI 不能改会话的连接状态」。
 - **给 `readonly.rs` 的允许列表加 `MEMORY` / `CONFIG`。** 功能路径本来就不经过它，没有需要；
   而这两个命令的子命令读写混合，开了洞，CLI 里手输的 `MEMORY PURGE`、`CONFIG SET` 跟着放行，
   除非再补一层子命令判断——为绕行方案再加一个绕行方案。

@@ -230,17 +230,21 @@ e2e：`tests/redis_import_export.rs` 的 `export_then_import_restores_bytes_type
 ## 导入命令文件
 
 `import_commands`（`start_import_commands_task`，主体 `import_commands_from_file`）逐行读纯文本，
-每个非空行走一次 `connection::execute_cli`——与 CLI 标签页同一条执行路径，只读与切库的拦截都在那一层：
-`SELECT` / `RESET` 被拒（`redis.cli_db_switch_rejected`，见 [sessions](sessions.md)「CLI 不能切库」），
-否则文件里一行 `SELECT` 会让后面的命令悄悄写进别的库。
+每个非空行走一次 `connection::execute_cli`——与 CLI 标签页同一条执行路径，只读与会话状态的拦截都在那一层：
+`SELECT`、`MULTI`、`SUBSCRIBE` 这类会改会话连接状态的命令被拒（`redis.cli_command_rejected`，见
+[sessions](sessions.md)「CLI 不能改会话的连接状态」），否则文件里一行 `SELECT` 会让后面的命令悄悄写进别的库；
+阻塞命令同样走专用连接（同上「阻塞命令走专用连接」）。
 
 - 单行失败记一次失败、接着执行下一行；没有「已跳过」，`processed = succeeded + failed`。
+- **`MULTI` 被拒时整块不执行**：它之后到 `EXEC` / `DISCARD` 为止的行都计为失败、不发出去
+  （`command_import_skipped_in_transaction_summary`）。逐条照跑就把事务拆成了非原子的写入，比整块失败更糟；
+  没有 `EXEC` 的话一直到文件末尾，与服务端对未闭合事务的处理一致。
 - 完成摘要（`command_import_completed_message`）带失败条数与第一条失败的行号和原因；原因只取错误的
   `message`，不回显命令原文（`command_import_failure_summary`）——命令行里可能有口令。
 - 只读会话上拒绝启动。
 
 e2e：`tests/redis_import_export.rs` 的 `command_import_rejects_select_and_keeps_every_command_in_the_session_db`
-（另开一条 db1 的连接确认没有写过去）。
+（另开一条 db1 的连接确认没有写过去）、`command_import_rejects_a_transaction_block_as_a_whole`。
 
 ## 扫到底的扫描任务
 

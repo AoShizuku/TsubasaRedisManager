@@ -300,6 +300,41 @@ e2e：`tests/redis_stream_groups.rs`，老语法在 Redis 7 与 Redis 5 上各�
 
 e2e：`tests/redis_stream_groups.rs`，凡是两个版本都该成立的在 Redis 7 与 Redis 5 上各跑一次。
 
+## Stream 组管理
+
+实现在 `values.rs` 的「STREAM 消费组：组管理」段，走 `writable_runtime`，只读会话拒绝。界面一侧见
+[frontend/stream-viewer](../frontend/stream-viewer.md)「组管理」。
+
+| 命令 | 形状 |
+|---|---|
+| `redis_stream_create_group` | `(connectionId, key, groupBase64, startId)`：`XGROUP CREATE` |
+| `redis_stream_destroy_group` | `(connectionId, key, groupBase64) → bool`：`XGROUP DESTROY`，组是否存在过 |
+| `redis_stream_set_group_id` | `(connectionId, key, groupBase64, id)`：`XGROUP SETID` |
+| `redis_stream_delete_consumer` | `(connectionId, key, groupBase64, consumerBase64) → number`：`XGROUP DELCONSUMER`，随之从 PEL 抹掉的待确认数 |
+
+- **位置只收三种形态**（`check_group_position`）：`$`（末尾）、`0`（开头）、完整的 `<ms>-<seq>`，建组起点与 `SETID`
+  共用。服务端还收只写毫秒的 `<ms>`（按 `<ms>-0`），界面不用，拼命令时就拒绝（`redis.stream_invalid_id`）。
+- **建组不带 `MKSTREAM`**：查看器开着说明 key 在；key 刚被别处删掉时报错，不悄悄建一个空 Stream。
+- **建组的组名不能为空**（`redis.stream_invalid_group`）：各版本服务端都收空名字并真的建出一个叫空串的组。
+  另外三个命令不拦空名字：别处建出来的空名字组与消费者要能清理掉。
+- **`SETID` 不发 `ENTRIESREAD`**：它是服务端算 `lag` 用的内部状态，手填只会把 `lag` 算错。`SETID` 不动 PEL。
+- **不存在不一定报错**：`DESTROY` 对不存在的组回 0（`false`），`DELCONSUMER` 对不存在的消费者回 0；
+  调用方据此说「已不存在」，不当成失败。
+- **错误翻译**（`translate_group_error`，与消费组读取、确认与认领共用）：`BUSYGROUP` → `redis.stream_group_exists`；
+  `NOGROUP` → `redis.stream_no_group`；key 不存在时四个子命令都回 `ERR The XGROUP subcommand requires the key to exist…`，
+  翻成 `redis.stream_key_missing`。英文原话在 Redis 5 / 6 / 7 / 8 与 Valkey 8 上一致。
+
+实测、界面要说清的服务端行为（Redis 5 / 7 / 8 一致）：
+
+| 情形 | 结果 |
+|---|---|
+| `SETID` 往回后，`>` 读到一条还在 PEL 里的消息 | 持有者换成读到它的消费者，投递次数**重置为 1**（不是加一） |
+| `SETID` / 建组的 ID 大于 Stream 里最大的 ID | 照收，之后新消息的 ID 要超过它才会投递 |
+| `DELCONSUMER` | 它持有的条目直接从 PEL 删除，不转给别人；组的 `pending` 随之减少 |
+
+e2e：`tests/redis_stream_groups.rs`，在 Redis 7 与 Redis 5 上各跑一次：三种起点之后各自收到什么、重名、key 不存在
+（且没有被建出来）、`DESTROY` 的返回值、`SETID` 往回 / 往前 / `$`、`DELCONSUMER` 的返回值与 PEL、只读会话、非 UTF-8 的组名与消费者名。
+
 ## 位图
 
 STRING 的位图查看模式（界面见 [frontend/bitmap-mode](../frontend/bitmap-mode.md)）用四个命令，实现在 `values.rs` 的

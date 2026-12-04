@@ -1,5 +1,6 @@
-//! Stream 消费组与 PEL 的端到端测试：读取（XINFO GROUPS / CONSUMERS、XPENDING 汇总与明细）
-//! 与写入（XACK、XCLAIM … JUSTID）。默认忽略，由 scripts/dev/e2e.ps1 运行。
+//! Stream 消费组与 PEL 的端到端测试：读取（XINFO GROUPS / CONSUMERS、XPENDING 汇总与明细）、
+//! 确认与认领（XACK、XCLAIM … JUSTID）与组管理（XGROUP CREATE / DESTROY / SETID / DELCONSUMER）。
+//! 默认忽略，由 scripts/dev/e2e.ps1 运行。
 //!
 //! 纯函数部分（回复解析、命令拼装、开区间换算、分块）在 `services/values.rs` 有单元测试；
 //! 这里验的是只有真实服务端才说得清的事：各版本 XINFO 多出哪些字段、空 PEL 的汇总形状、
@@ -23,7 +24,8 @@ use tsubasa_redis_manager_lib::services::connection::{
 };
 use tsubasa_redis_manager_lib::services::values::{
     get_stream_consumers, get_stream_groups, get_stream_pending, get_stream_pending_summary,
-    stream_ack, stream_claim, StreamPendingEntry, StreamPendingQuery,
+    stream_ack, stream_claim, stream_create_group, stream_delete_consumer, stream_destroy_group,
+    stream_set_group_id, StreamGroup, StreamPendingEntry, StreamPendingQuery,
 };
 use tsubasa_redis_manager_lib::state::AppState;
 
@@ -1072,6 +1074,435 @@ async fn claims_and_acks_take_non_utf8_names_as_bytes() {
             .await
             .unwrap();
         assert_eq!(acked, 2, "{server}");
+
+        cli(&state, conn, &format!("DEL {key}")).await;
+        close_connection(&state, conn).await.unwrap();
+    }
+}
+
+/* ── 组管理（XGROUP CREATE / DESTROY / SETID / DELCONSUMER） ── */
+
+/// `consumer` 以 `>` 读一次（只读新投递给这个组的），回这次投递到它手里的 ID。
+/// 不解析 XREADGROUP 的回复：没有 NOACK，投递了的就在 PEL 里，按持有者筛出来就是。
+async fn deliver(
+    state: &AppState,
+    conn: &str,
+    key: &str,
+    group: &str,
+    consumer: &str,
+) -> Vec<String> {
+    cli(
+        state,
+        conn,
+        &format!("XREADGROUP GROUP {group} {consumer} STREAMS {key} >"),
+    )
+    .await;
+    let mut mine = query("-", 1_000);
+    mine.consumer_base64 = Some(b64(consumer.as_bytes()));
+    get_stream_pending(state, conn, key, &b64(group.as_bytes()), &mine)
+        .await
+        .unwrap_or_else(|err| panic!("XPENDING failed: {err:?}"))
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect()
+}
+
+async fn group_names(state: &AppState, conn: &str, key: &str) -> Vec<String> {
+    get_stream_groups(state, conn, key)
+        .await
+        .unwrap_or_else(|err| panic!("XINFO GROUPS failed: {err:?}"))
+        .iter()
+        .map(|group| text(&group.name).to_string())
+        .collect()
+}
+
+fn last_delivered(groups: &[StreamGroup], name: &str) -> String {
+    groups
+        .iter()
+        .find(|group| text(&group.name) == name)
+        .unwrap_or_else(|| panic!("group {name} should exist"))
+        .last_delivered_id
+        .clone()
+}
+
+/// 三种起点决定这个组之后收到什么：`$` 只收以后的新消息，`0` 收现有的全部，
+/// 指定 ID 从它之后开始。
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn a_new_group_receives_what_its_start_position_says() {
+    for server in SERVERS {
+        let state = AppState::default();
+        let opened = open(&state, server).await;
+        let conn = &opened.connection_id;
+        let key = test_key("create");
+        for ms in 1..=3 {
+            cli(&state, conn, &format!("XADD {key} {ms}-1 f v")).await;
+        }
+
+        for (group, start) in [("tail", "$"), ("head", "0"), ("mid", "2-1")] {
+            stream_create_group(&state, conn, &key, &b64(group.as_bytes()), start)
+                .await
+                .unwrap_or_else(|err| panic!("{server}: XGROUP CREATE {group} {start}: {err:?}"));
+        }
+        let groups = get_stream_groups(&state, conn, &key).await.unwrap();
+        assert_eq!(last_delivered(&groups, "tail"), "3-1", "{server}");
+        assert_eq!(last_delivered(&groups, "head"), "0-0", "{server}");
+        assert_eq!(last_delivered(&groups, "mid"), "2-1", "{server}");
+
+        assert!(
+            deliver(&state, conn, &key, "tail", "c").await.is_empty(),
+            "{server}"
+        );
+        assert_eq!(
+            deliver(&state, conn, &key, "head", "c").await,
+            ["1-1", "2-1", "3-1"],
+            "{server}"
+        );
+        assert_eq!(
+            deliver(&state, conn, &key, "mid", "c").await,
+            ["3-1"],
+            "{server}"
+        );
+        // 之后的新消息三个组都收得到
+        cli(&state, conn, &format!("XADD {key} 4-1 f v")).await;
+        assert_eq!(
+            deliver(&state, conn, &key, "tail", "c").await,
+            ["4-1"],
+            "{server}"
+        );
+
+        // 重名
+        let busy = fault(stream_create_group(&state, conn, &key, &b64(b"tail"), "0").await);
+        assert_eq!(busy.code, "redis.stream_group_exists", "{server}: {busy:?}");
+        // 格式类在拼命令时就拒绝，什么都不发
+        let bad = fault(stream_create_group(&state, conn, &key, &b64(b"x"), "5").await);
+        assert_eq!(bad.code, "redis.stream_invalid_id", "{server}: {bad:?}");
+        // 空名字服务端会收，这里先拦
+        let empty = fault(stream_create_group(&state, conn, &key, &b64(b""), "$").await);
+        assert_eq!(
+            empty.code, "redis.stream_invalid_group",
+            "{server}: {empty:?}"
+        );
+        assert_eq!(group_names(&state, conn, &key).await.len(), 3, "{server}");
+
+        // key 不存在：报错，而且不带 MKSTREAM —— 不会悄悄建出一个空 Stream
+        cli(&state, conn, &format!("DEL {key}")).await;
+        let missing = fault(stream_create_group(&state, conn, &key, &b64(b"g"), "$").await);
+        assert_eq!(
+            missing.code, "redis.stream_key_missing",
+            "{server}: {missing:?}"
+        );
+        assert!(
+            matches!(
+                cli(&state, conn, &format!("EXISTS {key}")).await,
+                RedisValue::Integer(0)
+            ),
+            "{server}"
+        );
+
+        close_connection(&state, conn).await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn destroying_a_group_drops_it_with_its_pel() {
+    for server in SERVERS {
+        let state = AppState::default();
+        let opened = open(&state, server).await;
+        let conn = &opened.connection_id;
+        let key = test_key("destroy");
+        seed(&state, conn, &key).await;
+
+        let destroyed = stream_destroy_group(&state, conn, &key, &b64(b"g"))
+            .await
+            .unwrap_or_else(|err| panic!("{server}: XGROUP DESTROY failed: {err:?}"));
+        assert!(destroyed, "{server}");
+        assert_eq!(group_names(&state, conn, &key).await, ["idle"], "{server}");
+        // 组连同 PEL 一起没了
+        let gone = fault(get_stream_pending_summary(&state, conn, &key, &b64(b"g")).await);
+        assert_eq!(gone.code, "redis.stream_no_group", "{server}");
+        // 已经不在：回 false，不报错
+        let again = stream_destroy_group(&state, conn, &key, &b64(b"g"))
+            .await
+            .unwrap();
+        assert!(!again, "{server}");
+
+        cli(&state, conn, &format!("DEL {key}")).await;
+        let missing = fault(stream_destroy_group(&state, conn, &key, &b64(b"idle")).await);
+        assert_eq!(
+            missing.code, "redis.stream_key_missing",
+            "{server}: {missing:?}"
+        );
+        close_connection(&state, conn).await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn moving_the_read_position_redelivers_or_skips_without_touching_the_pel() {
+    for server in SERVERS {
+        let state = AppState::default();
+        let opened = open(&state, server).await;
+        let conn = &opened.connection_id;
+        let key = test_key("setid");
+        seed(&state, conn, &key).await;
+        let g = b64(b"g");
+        // 不带 JUSTID 的认领计一次投递：3-1 的投递次数变成 2
+        cli(&state, conn, &format!("XCLAIM {key} g alice 0 3-1")).await;
+        let before = pel(&state, conn, &key, &g).await;
+        assert_eq!(before[2].deliveries, 2, "{server}");
+
+        // 往回：PEL 不动，之间的消息会再投递一次
+        stream_set_group_id(&state, conn, &key, &g, "2-1")
+            .await
+            .unwrap_or_else(|err| panic!("{server}: XGROUP SETID failed: {err:?}"));
+        let groups = get_stream_groups(&state, conn, &key).await.unwrap();
+        assert_eq!(last_delivered(&groups, "g"), "2-1", "{server}");
+        assert_eq!(
+            owners(&pel(&state, conn, &key, &g).await),
+            owners(&before),
+            "{server}"
+        );
+        assert_eq!(
+            deliver(&state, conn, &key, "g", "carol").await,
+            ["3-1", "4-1", "5-1"],
+            "{server}"
+        );
+        // 已在 PEL 里的被再投递时转到读它的消费者手里，投递次数**重置为 1**（不是加一，
+        // Redis 5 / 7 / 8 一致）—— 按投递次数判断死信的消费者会把它当成第一次
+        let after = pel(&state, conn, &key, &g).await;
+        assert_eq!(after.len(), 5, "{server}");
+        assert_eq!(
+            owners(&after)[1..],
+            [
+                ("2-1", "alice"),
+                ("3-1", "carol"),
+                ("4-1", "carol"),
+                ("5-1", "carol")
+            ],
+            "{server}"
+        );
+        assert_eq!(after[2].deliveries, 1, "{server}: {:?}", after[2]);
+
+        // 往前：之间的消息这个组再也收不到
+        let idle = b64(b"idle");
+        stream_set_group_id(&state, conn, &key, &idle, "0")
+            .await
+            .unwrap();
+        stream_set_group_id(&state, conn, &key, &idle, "3-1")
+            .await
+            .unwrap();
+        assert_eq!(
+            deliver(&state, conn, &key, "idle", "c").await,
+            ["4-1", "5-1"],
+            "{server}"
+        );
+        // `$`：跳到末尾
+        stream_set_group_id(&state, conn, &key, &idle, "0")
+            .await
+            .unwrap();
+        stream_set_group_id(&state, conn, &key, &idle, "$")
+            .await
+            .unwrap();
+        cli(
+            &state,
+            conn,
+            &format!("XREADGROUP GROUP idle d STREAMS {key} >"),
+        )
+        .await;
+        assert_eq!(
+            get_stream_pending_summary(&state, conn, &key, &idle)
+                .await
+                .unwrap()
+                .consumers
+                .iter()
+                .find(|holder| text(&holder.name) == "d")
+                .map(|holder| holder.count),
+            None,
+            "{server}: $ 之后没有可投递的"
+        );
+
+        let bad = fault(stream_set_group_id(&state, conn, &key, &g, "+").await);
+        assert_eq!(bad.code, "redis.stream_invalid_id", "{server}");
+        let nope = fault(stream_set_group_id(&state, conn, &key, &b64(b"nope"), "0").await);
+        assert_eq!(nope.code, "redis.stream_no_group", "{server}: {nope:?}");
+        cli(&state, conn, &format!("DEL {key}")).await;
+        let missing = fault(stream_set_group_id(&state, conn, &key, &g, "0").await);
+        assert_eq!(
+            missing.code, "redis.stream_key_missing",
+            "{server}: {missing:?}"
+        );
+        close_connection(&state, conn).await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn deleting_a_consumer_erases_what_it_held_from_the_pel() {
+    for server in SERVERS {
+        let state = AppState::default();
+        let opened = open(&state, server).await;
+        let conn = &opened.connection_id;
+        let key = test_key("delconsumer");
+        seed(&state, conn, &key).await;
+        let g = b64(b"g");
+
+        let dropped = stream_delete_consumer(&state, conn, &key, &g, &b64(b"alice"))
+            .await
+            .unwrap_or_else(|err| panic!("{server}: XGROUP DELCONSUMER failed: {err:?}"));
+        assert_eq!(dropped, 3, "{server}");
+        // 不转给别人，直接从 PEL 抹掉
+        assert_eq!(
+            ids(&pel(&state, conn, &key, &g).await),
+            ["4-1", "5-1"],
+            "{server}"
+        );
+        assert_eq!(
+            consumer_names(&state, conn, &key, &g).await,
+            ["bob"],
+            "{server}"
+        );
+        let groups = get_stream_groups(&state, conn, &key).await.unwrap();
+        let group = groups
+            .iter()
+            .find(|group| text(&group.name) == "g")
+            .unwrap();
+        assert_eq!((group.consumers, group.pending), (1, 2), "{server}");
+
+        // 不存在的消费者：回 0，不报错
+        let none = stream_delete_consumer(&state, conn, &key, &g, &b64(b"alice"))
+            .await
+            .unwrap();
+        assert_eq!(none, 0, "{server}");
+        let nope =
+            fault(stream_delete_consumer(&state, conn, &key, &b64(b"nope"), &b64(b"bob")).await);
+        assert_eq!(nope.code, "redis.stream_no_group", "{server}: {nope:?}");
+        cli(&state, conn, &format!("DEL {key}")).await;
+        let missing = fault(stream_delete_consumer(&state, conn, &key, &g, &b64(b"bob")).await);
+        assert_eq!(
+            missing.code, "redis.stream_key_missing",
+            "{server}: {missing:?}"
+        );
+        close_connection(&state, conn).await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn a_readonly_session_cannot_manage_groups() {
+    let writer = AppState::default();
+    let opened = open(&writer, "TEST_REDIS_PORT").await;
+    let key = test_key("readonly-groups");
+    seed(&writer, &opened.connection_id, &key).await;
+
+    let state = AppState::default();
+    let mut readonly = config("TEST_REDIS_PORT");
+    readonly.connection_read_only = Some(true);
+    let session = open_connection(&state, readonly).await.unwrap();
+    let conn = &session.connection_id;
+    let g = b64(b"g");
+    let rejected =
+        |result: AppResult<()>| matches!(result, Err(AppError::ReadonlyWriteRejected(_)));
+    assert!(rejected(
+        stream_create_group(&state, conn, &key, &b64(b"new"), "$").await
+    ));
+    assert!(rejected(
+        stream_set_group_id(&state, conn, &key, &g, "0").await
+    ));
+    assert!(matches!(
+        stream_destroy_group(&state, conn, &key, &g).await,
+        Err(AppError::ReadonlyWriteRejected(_))
+    ));
+    assert!(matches!(
+        stream_delete_consumer(&state, conn, &key, &g, &b64(b"alice")).await,
+        Err(AppError::ReadonlyWriteRejected(_))
+    ));
+    // 什么都没变
+    let groups = get_stream_groups(&state, conn, &key).await.unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(last_delivered(&groups, "g"), "5-1");
+    assert_eq!(pel(&state, conn, &key, &g).await.len(), 5);
+    close_connection(&state, conn).await.unwrap();
+
+    cli(&writer, &opened.connection_id, &format!("DEL {key}")).await;
+    close_connection(&writer, &opened.connection_id)
+        .await
+        .unwrap();
+}
+
+/// 组名与消费者名按字节发：非 UTF-8 的名字能建、能设位置、能删消费者、能删组。
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn group_management_takes_non_utf8_names_as_bytes() {
+    const GROUP: &[u8] = &[0xff, 0x00, b'g'];
+    const CONSUMER: &[u8] = &[0x1f, 0x8b, 0x08];
+    for server in SERVERS {
+        let state = AppState::default();
+        let opened = open(&state, server).await;
+        let conn = &opened.connection_id;
+        let key = test_key("manage-bytes");
+        cli(&state, conn, &format!("XADD {key} 1-1 f v")).await;
+        cli(&state, conn, &format!("XADD {key} 2-1 f v")).await;
+        let group = b64(GROUP);
+
+        stream_create_group(&state, conn, &key, &group, "0")
+            .await
+            .unwrap_or_else(|err| panic!("{server}: create failed: {err:?}"));
+        let groups = get_stream_groups(&state, conn, &key).await.unwrap();
+        assert_eq!(groups.len(), 1, "{server}");
+        assert_eq!(
+            groups[0].name.base64.as_deref(),
+            Some(group.as_str()),
+            "{server}"
+        );
+
+        let mut raw = direct(server).await;
+        let _: redis::Value = redis::cmd("XREADGROUP")
+            .arg("GROUP")
+            .arg(GROUP)
+            .arg(CONSUMER)
+            .arg("STREAMS")
+            .arg(&key)
+            .arg(">")
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+
+        stream_set_group_id(&state, conn, &key, &group, "1-1")
+            .await
+            .unwrap();
+        let groups = get_stream_groups(&state, conn, &key).await.unwrap();
+        assert_eq!(groups[0].last_delivered_id, "1-1", "{server}");
+
+        let dropped = stream_delete_consumer(&state, conn, &key, &group, &b64(CONSUMER))
+            .await
+            .unwrap();
+        assert_eq!(dropped, 2, "{server}");
+        assert!(get_stream_consumers(&state, conn, &key, &group)
+            .await
+            .unwrap()
+            .is_empty());
+
+        assert!(
+            stream_destroy_group(&state, conn, &key, &group)
+                .await
+                .unwrap(),
+            "{server}"
+        );
+        assert!(
+            get_stream_groups(&state, conn, &key)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{server}"
+        );
 
         cli(&state, conn, &format!("DEL {key}")).await;
         close_connection(&state, conn).await.unwrap();

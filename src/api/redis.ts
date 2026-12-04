@@ -527,6 +527,43 @@ export function claimStreamPending(
 }
 
 /**
+ * XGROUP CREATE（不带 MKSTREAM）。`startId`：`$` 只收以后的新消息，`0` 把现有的全部消息投递给这个组，
+ * 完整 ID 从它之后开始。组名不能为空（`redis.stream_invalid_group`）；重名报 `redis.stream_group_exists`，
+ * key 不存在报 `redis.stream_key_missing`。
+ */
+export function createStreamGroup(
+  connectionId: string,
+  key: string,
+  groupBase64: string,
+  startId: string,
+): Promise<void> {
+  return call('redis_stream_create_group', { connectionId, key, groupBase64, startId })
+}
+
+/** XGROUP DESTROY，组连同 PEL 一起丢弃。返回组是否存在过：已不在时为 `false`，不报错。 */
+export function destroyStreamGroup(connectionId: string, key: string, groupBase64: string): Promise<boolean> {
+  return call('redis_stream_destroy_group', { connectionId, key, groupBase64 })
+}
+
+/**
+ * XGROUP SETID：改组的 last-delivered-id。`id` 是 `$`、`0` 或完整 ID；不动 PEL。
+ * 组不存在报 `redis.stream_no_group`，key 不存在报 `redis.stream_key_missing`。
+ */
+export function setStreamGroupId(connectionId: string, key: string, groupBase64: string, id: string): Promise<void> {
+  return call('redis_stream_set_group_id', { connectionId, key, groupBase64, id })
+}
+
+/** XGROUP DELCONSUMER。返回随之从 PEL 抹掉的待确认数；消费者已不在时为 0。 */
+export function deleteStreamConsumer(
+  connectionId: string,
+  key: string,
+  groupBase64: string,
+  consumerBase64: string,
+): Promise<number> {
+  return call('redis_stream_delete_consumer', { connectionId, key, groupBase64, consumerBase64 })
+}
+
+/**
  * XTRIM。`threshold`：`maxLen` 是非负整数的十进制串，`minId` 是 Stream ID。
  * `minId` 依赖能力 `xtrimMinId`。返回删除数。
  */

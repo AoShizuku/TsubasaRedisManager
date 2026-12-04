@@ -650,6 +650,68 @@ pub async fn redis_stream_claim(
     .await
 }
 
+/// XGROUP CREATE（不带 MKSTREAM）。`startId` 是 `$`、`0` 或完整 ID。
+/// 重名报 `redis.stream_group_exists`，key 不存在报 `redis.stream_key_missing`。
+#[tauri::command]
+pub async fn redis_stream_create_group(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    group_base64: String,
+    start_id: String,
+) -> AppResult<()> {
+    values::stream_create_group(
+        state.inner(),
+        &connection_id,
+        &key,
+        &group_base64,
+        &start_id,
+    )
+    .await
+}
+
+/// XGROUP DESTROY。返回组是否存在过（已不在时为 false，不报错）。
+#[tauri::command]
+pub async fn redis_stream_destroy_group(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    group_base64: String,
+) -> AppResult<bool> {
+    values::stream_destroy_group(state.inner(), &connection_id, &key, &group_base64).await
+}
+
+/// XGROUP SETID。`id` 是 `$`、`0` 或完整 ID；不动 PEL。
+#[tauri::command]
+pub async fn redis_stream_set_group_id(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    group_base64: String,
+    id: String,
+) -> AppResult<()> {
+    values::stream_set_group_id(state.inner(), &connection_id, &key, &group_base64, &id).await
+}
+
+/// XGROUP DELCONSUMER。返回随之从 PEL 抹掉的待确认数。
+#[tauri::command]
+pub async fn redis_stream_delete_consumer(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    group_base64: String,
+    consumer_base64: String,
+) -> AppResult<u64> {
+    values::stream_delete_consumer(
+        state.inner(),
+        &connection_id,
+        &key,
+        &group_base64,
+        &consumer_base64,
+    )
+    .await
+}
+
 /// XTRIM。`minId` 依赖能力 `xtrimMinId`；返回删除数。
 #[tauri::command]
 pub async fn redis_stream_trim(

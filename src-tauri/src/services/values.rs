@@ -1961,14 +1961,21 @@ fn build_xpending(
 }
 
 /// 读写消费组时认得出的两种「对象不在了」：组被别处删掉（`NOGROUP`），key 被删掉
-/// （`XINFO` 回 `ERR no such key`；`XPENDING` / `XCLAIM` 对不存在的 key 也回 `NOGROUP`）。
-/// 界面据此回到未选中 / 提示 key 已不存在，而不是展示英文原话。
+/// （`XINFO` 回 `ERR no such key`，`XGROUP` 各子命令回 `ERR The XGROUP subcommand requires the key
+/// to exist…`；`XPENDING` / `XCLAIM` 对不存在的 key 也回 `NOGROUP`）。再加建组撞上同名组
+/// （`BUSYGROUP`）。界面据此回到未选中 / 提示 key 已不存在，而不是展示英文原话。
+/// 英文原话在 Redis 5 / 6 / 7 / 8 与 Valkey 8 上一致（e2e 实测）。
 fn translate_group_error(error: AppError) -> AppError {
     if let AppError::RedisCommandFailed(detail) = &error {
         if detail.contains("NOGROUP") {
             return stream_fault("no_group", "消费组不存在，可能已被删除");
         }
-        if detail.to_ascii_lowercase().contains("no such key") {
+        if detail.contains("BUSYGROUP") {
+            return stream_fault("group_exists", "已有同名的消费组");
+        }
+        if detail.to_ascii_lowercase().contains("no such key")
+            || detail.contains("requires the key to exist")
+        {
             return stream_fault("key_missing", "这个 Stream 已不存在");
         }
     }
@@ -2532,6 +2539,128 @@ pub async fn stream_claim(
         |claimed, error| partial_claim_fault(claimed.len(), error),
     )
     .await
+}
+
+/* ── STREAM 消费组：组管理 ────────────────────────────── */
+
+/// `XGROUP CREATE` / `SETID` 的位置：`$`（末尾）、`0`（开头）或完整的 `<ms>-<seq>`。
+///
+/// 服务端还收只写毫秒的 `<ms>`（按 `<ms>-0`），界面不用它：`0` 单独认，其余一律要完整 ID，
+/// 少一种「看起来像什么、实际是什么」的形态。
+fn check_group_position(id: &str) -> AppResult<()> {
+    if id == "$" || id == "0" || parse_stream_id(id).is_some() {
+        return Ok(());
+    }
+    Err(stream_fault(
+        "invalid_id",
+        format!("位置必须是 $、0 或完整的 <毫秒>-<序号>（如 1700000000000-0），收到「{id}」"),
+    ))
+}
+
+/// 拼 `XGROUP CREATE key group start`。
+///
+/// 不带 `MKSTREAM`：查看器开着说明 key 在；key 刚被别处删掉时报错，不悄悄建一个空 Stream。
+/// 组名不能为空：各版本服务端都收空名字并真的建出一个叫 "" 的组（e2e 实测），界面上它没法被认出来。
+/// 已经存在的空名字组照样能删、能设位置 —— 那是清理别处建出来的东西。
+fn build_xgroup_create(key: &str, group: &[u8], start: &str) -> AppResult<redis::Cmd> {
+    if group.is_empty() {
+        return Err(stream_fault("invalid_group", "消费组名不能为空"));
+    }
+    check_group_position(start)?;
+    let mut command = redis::cmd("XGROUP");
+    command.arg("CREATE").arg(key).arg(group).arg(start);
+    Ok(command)
+}
+
+/// 拼 `XGROUP SETID key group id`。不发 7.0 的 `ENTRIESREAD`：它是服务端算 `lag` 用的内部状态，
+/// 手填只会把 `lag` 算错。
+fn build_xgroup_setid(key: &str, group: &[u8], id: &str) -> AppResult<redis::Cmd> {
+    check_group_position(id)?;
+    let mut command = redis::cmd("XGROUP");
+    command.arg("SETID").arg(key).arg(group).arg(id);
+    Ok(command)
+}
+
+/// XGROUP CREATE。`start` 决定这个组从哪里开始收：`$` 只收以后的新消息，`0` 把现有的全部消息
+/// 投递给这个组，完整 ID 从它之后开始。重名报 `redis.stream_group_exists`，key 不存在报
+/// `redis.stream_key_missing`（`translate_group_error`）。
+pub async fn stream_create_group(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    group_base64: &str,
+    start: &str,
+) -> AppResult<()> {
+    let group = decode_arg(group_base64)?;
+    let command = build_xgroup_create(key, &group, start)?;
+    let runtime = writable_runtime(state, connection_id, "XGROUP CREATE").await?;
+    let mut executor = runtime.executor.lock().await;
+    executor
+        .query_raw(command)
+        .await
+        .map_err(translate_group_error)?;
+    Ok(())
+}
+
+/// XGROUP DESTROY，整个组连同 PEL 一起丢弃。返回组是否存在过：组已经不在时服务端回 0 而不报错。
+pub async fn stream_destroy_group(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    group_base64: &str,
+) -> AppResult<bool> {
+    let group = decode_arg(group_base64)?;
+    let runtime = writable_runtime(state, connection_id, "XGROUP DESTROY").await?;
+    let mut executor = runtime.executor.lock().await;
+    let mut command = redis::cmd("XGROUP");
+    command.arg("DESTROY").arg(key).arg(group);
+    let value = executor
+        .query_raw(command)
+        .await
+        .map_err(translate_group_error)?;
+    Ok(crate::services::redis_values::optional_value::<u64>(Some(&value)).unwrap_or(0) > 0)
+}
+
+/// XGROUP SETID：改这个组的 last-delivered-id。不动 PEL —— 往回调，之间的消息会被再投递一次；
+/// 往前调，之间的消息这个组再也收不到。
+pub async fn stream_set_group_id(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    group_base64: &str,
+    id: &str,
+) -> AppResult<()> {
+    let group = decode_arg(group_base64)?;
+    let command = build_xgroup_setid(key, &group, id)?;
+    let runtime = writable_runtime(state, connection_id, "XGROUP SETID").await?;
+    let mut executor = runtime.executor.lock().await;
+    executor
+        .query_raw(command)
+        .await
+        .map_err(translate_group_error)?;
+    Ok(())
+}
+
+/// XGROUP DELCONSUMER，返回随之丢弃的待确认数：它持有的消息直接从 PEL 抹掉，不转给别人。
+/// 消费者不存在时回 0 而不报错。名字为空照样发：那是清理别处建出来的空名字消费者。
+pub async fn stream_delete_consumer(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    group_base64: &str,
+    consumer_base64: &str,
+) -> AppResult<u64> {
+    let group = decode_arg(group_base64)?;
+    let consumer = decode_arg(consumer_base64)?;
+    let runtime = writable_runtime(state, connection_id, "XGROUP DELCONSUMER").await?;
+    let mut executor = runtime.executor.lock().await;
+    let mut command = redis::cmd("XGROUP");
+    command.arg("DELCONSUMER").arg(key).arg(group).arg(consumer);
+    let value = executor
+        .query_raw(command)
+        .await
+        .map_err(translate_group_error)?;
+    Ok(crate::services::redis_values::optional_value::<u64>(Some(&value)).unwrap_or(0))
 }
 
 /* ── 按定位符重取完整值 ───────────────────────────────── */
@@ -4327,6 +4456,75 @@ mod tests {
             code("WRONGTYPE Operation against a key"),
             "redis.command_failed"
         );
+    }
+
+    /* ── 组管理 ───────────────────────────────────────── */
+
+    /// 原文取自 Redis 5 / 6 / 7 / 8 与 Valkey 8 的真实回复（各版本一致），redis-rs 把错误码挪到了末尾。
+    #[test]
+    fn xgroup_errors_are_translated() {
+        let code = |detail: &str| translate_group_error(command_failed(detail)).payload().code;
+        assert_eq!(
+            code("Consumer Group name already exists- BUSYGROUP"),
+            "redis.stream_group_exists"
+        );
+        assert_eq!(
+            code("The XGROUP subcommand requires the key to exist. Note that for CREATE you may want to use the MKSTREAM option to create an empty stream automatically.- ERR"),
+            "redis.stream_key_missing"
+        );
+        assert_eq!(
+            code("No such consumer group 'nope' for key name 'events'- NOGROUP"),
+            "redis.stream_no_group"
+        );
+        // 格式类在拼命令时就拒绝，走到服务端的这一句不认
+        assert_eq!(
+            code("Invalid stream ID specified as stream command argument- ERR"),
+            "redis.command_failed"
+        );
+    }
+
+    #[test]
+    fn group_positions_are_dollar_zero_or_a_full_id() {
+        for ok in ["$", "0", "0-0", "1700000000000-5"] {
+            assert!(check_group_position(ok).is_ok(), "{ok}");
+        }
+        // 只写毫秒服务端也收（按 <ms>-0），界面不用这种形态
+        for bad in [
+            "", "5", "-", "+", ">", "*", "1-", "-1", "1-2-3", "+1-0", " 1-0", "00", "abc",
+        ] {
+            let error = check_group_position(bad).expect_err(bad);
+            assert_eq!(error.payload().code, "redis.stream_invalid_id", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn xgroup_create_sends_no_mkstream_and_refuses_an_empty_name() {
+        let command = build_xgroup_create("events", &[0xff, b'g'], "$").unwrap();
+        assert_eq!(
+            arg_bytes(&command),
+            [
+                b"XGROUP".to_vec(),
+                b"CREATE".to_vec(),
+                b"events".to_vec(),
+                vec![0xff, b'g'],
+                b"$".to_vec()
+            ]
+        );
+        let empty = build_xgroup_create("events", b"", "0").expect_err("empty name");
+        assert_eq!(empty.payload().code, "redis.stream_invalid_group");
+        let bad = build_xgroup_create("events", b"g", "5").expect_err("bare ms");
+        assert_eq!(bad.payload().code, "redis.stream_invalid_id");
+    }
+
+    /// SETID 不带 `ENTRIESREAD`；空名字的组照样能设（清理别处建出来的）。
+    #[test]
+    fn xgroup_setid_sends_only_the_position() {
+        let command = build_xgroup_setid("events", b"", "3-1").unwrap();
+        assert_eq!(
+            arg_bytes(&command),
+            strings(&["XGROUP", "SETID", "events", "", "3-1"])
+        );
+        assert!(build_xgroup_setid("events", b"g", "+").is_err());
     }
 
     /* ── TTL 命令 ─────────────────────────────────────── */

@@ -355,6 +355,7 @@ async function remove() {
       :readonly="readonly"
       @changed="onChanged"
       @changed-in-place="onChangedInPlace"
+      @vanished="refreshMeta()"
     />
     <div v-else class="emptyline">
       <Icon name="loader" :size="16" />

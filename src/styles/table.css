@@ -121,6 +121,33 @@ button.dt-fttl:hover { background: var(--bg-active); }
                           font-variant-numeric: tabular-nums; }
 .stream-groups-error { max-width: 520px; text-align: center; font-size: var(--fs-11); color: var(--fg-3); }
 
+/* Stream 消费组页（StreamGroupsPanel）：组表 + 选中组的详情。前缀 sg-。
+   未选中时组表占满；选中后组表按行数定高（内联 style），详情占剩下的空间。 */
+.sg-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.sg-groups { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.sg-detail { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--bd-strong); }
+.sg-detail-hd { height: var(--h-bar); flex: none; display: flex; align-items: center; gap: 10px; padding: 0 10px;
+                border-bottom: 1px solid var(--bd); background: var(--bg-subtle); min-width: 0; }
+/* 组名、消费者名、ID 是数据，等宽；不在 .dt 里，借不到 .k / .v */
+.sg-data { font-family: var(--ff-mono-user); font-size: 11.5px; color: var(--fg); }
+.sg-detail-name { font-weight: 600; max-width: 240px; flex: none;
+                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sg-summary { font-size: var(--fs-11); color: var(--fg-3); min-width: 0;
+              overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sg-summary .sg-data { color: var(--fg-2); }
+/* 时长读数带中文单位，用界面字体；tabular-nums 让同一列的数字对齐 */
+.sg-reading { font-size: var(--fs-12); color: var(--fg-2); white-space: nowrap; }
+.sg-reading.is-dim { color: var(--fg-4); }
+.sg-label { font-size: var(--fs-11); color: var(--fg-3); white-space: nowrap; }
+.sg-label.is-dim { color: var(--fg-4); }
+.sg-holder { width: 180px; height: var(--h-ctl-sm); }
+.sg-idle { display: inline-flex; align-items: center; gap: 6px; }
+.sg-idle .input { height: var(--h-ctl-sm); }
+.sg-blocked { font-size: var(--fs-11); color: var(--fg-4); min-width: 0;
+              overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* XNACK FATAL 的标记：状态词，界面字体 */
+.sg-fatal { font-size: var(--fs-11); font-weight: 500; color: var(--warn); white-space: nowrap; }
+
 /* ── 终端 ───────────────────────────────────────────────── */
 /* CLI 是请求/响应，不是 PTY：没有 ANSI、没有行编辑器，
    所以用虚拟滚动的回显区 + 真实 input，而不是终端模拟器。 */

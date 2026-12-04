@@ -1,9 +1,10 @@
 # Stream 查看器
 
-覆盖：`src/components/keys/viewers/StreamViewer.vue`、`src/components/dialogs/StreamAddDialog.vue`、`src/components/dialogs/StreamTrimDialog.vue`、`src/lib/streamWrite.ts`、`src/components/keys/KeyTab.vue`（`onChanged`、`onChangedInPlace`）、`src/styles/table.css`（`.stream-fields`、`.stream-groups-error`）
+覆盖：`src/components/keys/viewers/StreamViewer.vue`、`src/components/keys/viewers/StreamGroupsPanel.vue`、`src/components/dialogs/StreamAddDialog.vue`、`src/components/dialogs/StreamTrimDialog.vue`、`src/lib/streamWrite.ts`、`src/lib/streamGroups.ts`、`src/lib/format.ts`（`formatDuration`）、`src/components/keys/KeyTab.vue`（`onChanged`、`onChangedInPlace`、`vanished`）、`src/styles/table.css`（`.stream-fields`、`.stream-groups-error`、`.sg-*`）
 
 条目按 ID 区间分页，端点与 `XREVRANGE` 的反序由后端处理，见 [backend/ipc-contract](../backend/ipc-contract.md)
-「参数形状按分页语义」。三个写命令（`XADD` / `XDEL` / `XTRIM`）的后端约定见同文「Stream 写命令」。
+「参数形状按分页语义」。三个写命令（`XADD` / `XDEL` / `XTRIM`）的后端约定见同文「Stream 写命令」，
+消费组页用的四个读命令见同文「Stream 消费组读取」。
 
 三个写入口（追加消息、裁剪、删除勾选）在只读会话下置灰并写明「该连接为只读模式」，不隐藏；
 只读依据只认会话，见 [backend/sessions](../backend/sessions.md)「只读属于会话」。
@@ -49,6 +50,64 @@
 
 - 子标签只在 `ok` 时显示组数；`error` 时消费组页照实写「消费组信息读取失败」并附错误原文。
 - 删除前的警告据此改口，见「消费组警告」。说「没有」就是在替用户担保一件不知道的事。
+- 状态归 `StreamViewer`，不归消费组页：删除与裁剪前要重读它，而用户这时多半在条目页上。
+
+## 消费组页
+
+`StreamGroupsPanel` 是「组表 + 选中组的详情」。它只读 `groupsState`，刷新时调 `StreamViewer` 的 `loadGroups`；
+选中的组、详情的分段与筛选是它自己的。子标签切换用 `v-show`：切回条目页再回来，这些都还在。
+
+### 组表
+
+列：消费组、消费者、待确认、已读条目（`entries-read`）、滞后（`lag`）、最后投递 ID。后两个回复里没有、或者服务端
+算不出 `lag` 时显示 `—`——不按服务端版本猜原因，见 [backend/ipc-contract](../backend/ipc-contract.md)「Stream 消费组读取」。
+
+- 点行选中，行键与命令参数都是 `base64Of(name)`：组名是任意字节，显示用的 `textOf` 对非 UTF-8 给十六进制，
+  拿它发回去是另一个组。
+- 未选中时组表占满；选中后组表按行数定高（最多露 5 行，表头 + 行高 `--h-row`），详情占剩下的空间。
+  详情头右侧的关闭按钮回到未选中。
+- 工具条「刷新」同时重读组表与详情：待确认数、持有者、闲置时间都在变，只刷一半两边会对不上。
+
+### 详情
+
+详情头写组名、分段（消费者 / 待确认消息）与 `XPENDING` 汇总：「待确认共 N 条，ID 范围 a … b」。
+汇总说的是整个组，不随下面的筛选变。
+
+**消费者**：名字、待确认、闲置、未活跃。
+
+- 「闲置」是 `idle` 原值。它的含义随服务端变（新版本是距上次尝试读取或认领，老版本是距上次被投递），
+  表头的说明写出两种含义，不替它统一。
+- 「未活跃」是 `inactive`：回复里没有时 `—`，`-1` 写「从未」（建出来之后还没有成功读取或认领过）。
+  两者都是灰色：它们不是一个时长。
+
+**待确认消息**：ID、持有者、闲置、投递次数，按 ID 升序。
+
+- 虚拟化：PEL 可能有几十万条。行数组是 `shallowRef`，逐行深度响应式在这个量级上是纯开销。
+- 「加载更多」续页，与条目分页同一个语义：从上一批最后一个 ID 开排他 `(id`，每页 `PENDING_PAGE` 条
+  （后端上限 1000）。续页失败只发通知、已加载的行留着、按钮留着可以重试；第一页就失败时在表的位置写出错误与「重试」。
+- 筛选：持有者（下拉，选项来自消费者列表并带各自的待确认数）与最小闲置时间（数字 + 秒 / 分钟 / 小时）。
+  **改筛选即重读**，从头读，不在已加载的行上过滤——已加载的只是前几页。正在筛的消费者被删掉后仍留在下拉里，
+  标「已不存在」：否则下拉显示「全部」，表却是按一个看不见的条件筛过的。换组时持有者筛选作废，闲置阈值留着。
+- 最小闲置时间依赖能力 `xpendingIdle`：不可用时输入框置灰，旁边原样写后端的 `reason`，已填的值不再发出去。
+  空或 0 等于不筛。
+- 计数「已加载 N / 共 M」：不筛时 M 是汇总的条数，只按持有者筛时是汇总里那个消费者的条数；
+  按闲置时间筛时没有命令能直接回答，不给 M 而不是给一个错的。
+- 投递次数达到 `Number.MAX_SAFE_INTEGER` 时写「永久失败」：那是 `XNACK FATAL` 的标记 `LLONG_MAX`，
+  到 JS 里已经失真，显示出来的数字是错的。
+- 时长用 `formatDuration`：两级单位、向下取整（闲置只增不减，读数是「至少这么久」），用界面字体加
+  `tabular-nums`——它带中文单位，不是数据。组名、消费者名、ID 是数据，等宽。
+- 表的 rowKey 是 ID，不带复选框列：这张表上没有写操作。PEL 的写操作（确认、认领、释放）的设计见
+  [proposals/stream-groups](../proposals/stream-groups.md)，勾选按 [key-browser](key-browser.md)「多选」那套接在这张表上。
+
+### 并发与失效
+
+- 两个代数丢弃过期回复：详情代数（换组、刷新、回到未选中时递增）管消费者与汇总，PEL 代数（另加改筛选）管明细。
+  回复回来时代数变了就丢掉——写进来会把别的组、别的筛选下的行显示在当前条件下。
+- 读详情撞上 `redis.stream_no_group`（组被别处删掉）：回到未选中、重读组表，通知「消费组已不存在」。
+  组表重读后选中的组不见了（刷新、条目页删除前的重读）同样回到未选中，但不通知——组表上已经看得到。
+- key 被删掉时 `XINFO` 报 `redis.stream_key_missing`（`XPENDING` 对不存在的 key 回的也是 `stream_no_group`，
+  所以会先走上一条、再从组表的重读里认出来）。`StreamViewer` 在组表的读取结论里认出它就发 `vanished`，
+  KeyTab 重取元信息，确认 key 不在了就切到失效态，与倒计时归零同一条路径；这时不再报「消费组已不存在」。
 
 ## 删除勾选的条目
 
@@ -160,4 +219,5 @@ Hash / List / Set / ZSet 删到空，key 随之消失，KeyTab 重取元信息�
   核对只能逐条比内容。与 List 追加（`push_list_item`）一致。显式 ID 重试是安全的，第二次会被判为过小。
 - **`<ms>-*` 半自动 ID、`XADD` 内联裁剪、`NOMKSTREAM`、`XTRIM LIMIT`。** 没有用户；它们要新版本服务端，
   按规则不预先登记能力（[backend/capabilities](../backend/capabilities.md)「不做」）。
-- **消费组的查看明细与任何写操作、PEL 的恢复与清理。** 见 [backlog](../backlog.md)「Stream 的消费组与 PEL 只能去 CLI 管」。
+- **消费组与 PEL 的任何写操作**（确认、认领、组管理、恢复与清理）。见 [backlog](../backlog.md)「Stream 的消费组与 PEL 只能去 CLI 管」，
+  设计在 [proposals/stream-groups](../proposals/stream-groups.md)。

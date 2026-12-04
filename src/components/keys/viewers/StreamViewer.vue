@@ -7,14 +7,16 @@ import ValueDrawer from './ValueDrawer.vue'
 import ValuePreview from './ValuePreview.vue'
 import StreamAddDialog from '@/components/dialogs/StreamAddDialog.vue'
 import StreamTrimDialog from '@/components/dialogs/StreamTrimDialog.vue'
-import { toFault, type AppFault } from '@/api/invoke'
+import StreamGroupsPanel from './StreamGroupsPanel.vue'
+import { toFault } from '@/api/invoke'
 import { deleteStreamEntries, getStreamEntries, getStreamGroups } from '@/api/redis'
 import { formatBytes, formatCount } from '@/lib/format'
 import { base64Of, bytesOf, textOf } from '@/lib/redisText'
+import { STREAM_KEY_MISSING, type GroupsState } from '@/lib/streamGroups'
 import { insertStreamEntry, streamInsertPosition } from '@/lib/streamWrite'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
-import type { RedisText, StreamEntry, StreamGroup, StreamPage, ValueRef } from '@/types/ipc'
+import type { RedisText, StreamEntry, StreamPage, ValueRef } from '@/types/ipc'
 
 /**
  * Stream 视图。
@@ -29,6 +31,8 @@ const emit = defineEmits<{
   changed: []
   /** 表已经就地改好（XDEL 移除了行、XADD 插入了行），KeyTab 只需转正、刷新元信息，不重挂。 */
   changedInPlace: []
+  /** 后端说这个 Stream 已不存在（`redis.stream_key_missing`）：KeyTab 重取元信息，确认后切到失效态。 */
+  vanished: []
 }>()
 
 const settings = useSettingsStore()
@@ -76,13 +80,6 @@ const entryColumns: Column[] = [
   { key: 'count', label: '字段数', width: 80, align: 'right' },
 ]
 
-const groupColumns: Column[] = [
-  { key: 'name', label: '消费组', width: 220 },
-  { key: 'consumers', label: '消费者', width: 90, align: 'right' },
-  { key: 'pending', label: '待确认', width: 90, align: 'right' },
-  { key: 'lastDeliveredId', label: '最后投递 ID', grow: true },
-]
-
 async function loadMore() {
   if (loading.value || complete.value) return
   const mine = epoch
@@ -120,15 +117,9 @@ async function loadMore() {
 /* ── 消费组 ───────────────────────────────────────────── */
 
 /**
- * 「没有消费组」与「读不到消费组」必须分开：XDEL / XTRIM 的警告靠它判断会不会
- * 让待确认消息悬空，读不到时说「没有」就是在替用户担保一件不知道的事。
+ * 消费组表的状态归这里而不归消费组页：XDEL / XTRIM 的警告要用它（见 `GroupsState`）。
  * `XINFO GROUPS` 对没有组的 Stream 回空数组，报错就是真的错了（含 NOPERM）。
  */
-type GroupsState =
-  | { status: 'loading' }
-  | { status: 'ok'; groups: StreamGroup[] }
-  | { status: 'error'; fault: AppFault }
-
 const groupsState = shallowRef<GroupsState>({ status: 'loading' })
 let groupsSeq = 0
 
@@ -146,6 +137,8 @@ async function loadGroups(): Promise<GroupsState> {
     state = { status: 'error', fault: toFault(error) }
   }
   if (mine === groupsSeq) groupsState.value = state
+  // key 被别处删掉了：表上的内容都已作废，交给 KeyTab 按元信息确认后切到失效态
+  if (state.status === 'error' && state.fault.code === STREAM_KEY_MISSING) emit('vanished')
   return state
 }
 
@@ -549,38 +542,14 @@ function onTrimmed(deleted: number) {
     </template>
   </template>
 
-  <template v-else>
-    <div v-if="groupsState.status === 'loading'" class="emptyline">
-      <Icon name="loader" :size="16" />
-      <span>正在读取消费组…</span>
-    </div>
-    <!-- 读不到不等于没有：删除前的警告也据此改口，见 pendingWarning -->
-    <div v-else-if="groupsState.status === 'error'" class="emptyline">
-      <Icon name="alert-circle" :size="16" />
-      <span>消费组信息读取失败</span>
-      <span class="stream-groups-error selectable">{{ groupsState.fault.text }}</span>
-    </div>
-    <div v-else-if="!groups.length" class="emptyline">
-      <Icon name="bell" :size="16" />
-      <span>这个 Stream 没有消费组</span>
-    </div>
-    <VirtualTable
-      v-else
-      :rows="groups"
-      :columns="groupColumns"
-      :row-key="(row) => base64Of(row.name)"
-      :selected-key="null"
-    >
-      <template #name="{ row }"><span class="k">{{ textOf(row.name) }}</span></template>
-      <template #consumers="{ row }"><span class="v num">{{ row.consumers }}</span></template>
-      <template #pending="{ row }">
-        <span class="v num" :style="row.pending > 0 ? 'color: var(--warn)' : undefined">
-          {{ row.pending }}
-        </span>
-      </template>
-      <template #lastDeliveredId="{ row }"><span class="v">{{ row.lastDeliveredId }}</span></template>
-    </VirtualTable>
-  </template>
+  <!-- v-show 而不是 v-if：切回条目页再回来，选中的组、分段与筛选都还在 -->
+  <StreamGroupsPanel
+    v-show="tab === 'groups'"
+    :session-id="sessionId"
+    :key-name="keyName"
+    :groups-state="groupsState"
+    :reload-groups="loadGroups"
+  />
 
   <!-- Dlg 自带 Portal，放在哪儿都浮在最上层；放在子标签的条件外，切到消费组也不会把对话框卸掉 -->
   <StreamAddDialog

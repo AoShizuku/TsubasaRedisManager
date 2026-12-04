@@ -100,6 +100,26 @@ export function toDateTimeLocalValue(date: Date): string {
   )
 }
 
+/**
+ * 已经过去了多久，用在表格读数里（消费者与待确认消息的闲置时间）。
+ *
+ * 与 `formatSpan` 不同：那个四舍五入成一个单位、塞进句子里念；这个保留两级单位，
+ * 「18 分 12 秒」和「18 分 50 秒」在排查卡住的消费者时是两回事。一律向下取整：
+ * 闲置只会增长，读数应当是「至少这么久」。第二级补零，同一列里位宽才稳定。
+ */
+export function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms)) return '—'
+  const value = Math.max(0, Math.floor(ms))
+  if (value < 1000) return `${value} 毫秒`
+  const seconds = Math.floor(value / 1000)
+  if (seconds < 60) return `${seconds} 秒`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes} 分 ${pad(seconds % 60)} 秒`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} 小时 ${pad(minutes % 60)} 分`
+  return `${Math.floor(hours / 24)} 天 ${pad(hours % 24)} 小时`
+}
+
 export function formatElapsed(ms: number): string {
   if (ms < 1000) return `${ms} ms`
   return `${(ms / 1000).toFixed(2)} s`

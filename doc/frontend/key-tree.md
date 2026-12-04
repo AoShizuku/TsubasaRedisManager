@@ -1,6 +1,6 @@
 # Key 树
 
-覆盖：`src/lib/keyTree.ts`、`src/lib/redisKey.ts`、`src/styles/tree.css`、`src/styles/controls.css`（`.key-bin`）、`src/stores/sessions.ts`（展开态 `expandedPaths`；搜索：`startSearch`、`cancelSearch`、`probeExactKey`、`setSearchTasksPaused`；前缀扫描与权威：`scanPrefix`、`canScanPrefix`、`isCountExact`、`authoritativePrefixes`；失效标记：`markStale`、`isStale`；`forgetPrefix`）、`src/components/sidebar/sidebarRows.ts`、`src/components/sidebar/KeyTree.vue`（行网格、分段命中、计数徽标、TTL 标记、失效行、搜索态行、「在此搜索」「扫描此前缀」入口）、`src/components/sidebar/Sidebar.vue`（模式切换与紧凑开关、漏斗弹层、搜索框、前缀作用域 chip、窗口隐藏暂停）、`src/stores/settings.ts`（`compactPaths`、`indentGuides`、`treeTtl`、`defaultTreeMode`）、`src/lib/format.ts`（`formatPartialCount`、`formatApproxPercent`）
+覆盖：`src/lib/keyTree.ts`、`src/lib/redisKey.ts`、`src/styles/tree.css`、`src/styles/controls.css`（`.key-bin`、`.key-bin-pair`）、`src/stores/sessions.ts`（展开态 `expandedPaths`；搜索：`startSearch`、`cancelSearch`、`probeExactKey`、`setSearchTasksPaused`；前缀扫描与权威：`scanPrefix`、`canScanPrefix`、`isCountExact`、`authoritativePrefixes`；失效标记：`markStale`、`isStale`；`forgetPrefix`）、`src/components/sidebar/sidebarRows.ts`、`src/components/sidebar/KeyTree.vue`（行网格、分段命中、计数徽标、TTL 标记、失效行、搜索态行、「在此搜索」「扫描此前缀」入口）、`src/components/sidebar/Sidebar.vue`（模式切换与紧凑开关、漏斗弹层、搜索框、前缀作用域 chip、窗口隐藏暂停）、`src/stores/settings.ts`（`compactPaths`、`indentGuides`、`treeTtl`、`defaultTreeMode`）、`src/lib/format.ts`（`formatPartialCount`、`formatApproxPercent`）
 
 侧栏是整个应用唯一的导航区：`连接 → DB → namespace → key` 在同一棵树里，不做二级抽屉。
 它也是性能压力最大的地方，虚拟化与数据层的约束见 [architecture](../architecture.md)「性能敏感区」。
@@ -368,6 +368,9 @@ Redis 的 key 是任意字节，IPC 上读侧是 `RedisText`（[ipc-contract](..
   只转义含控制字符的文本、其余原样的话，上面那两个 key 就会显示成同一个样子。
 - 二进制 key 在名字后面带「二进制」小标（`.key-bin`）：次要文字色，不用红色（这不是危险）；它是界面文案，用界面字体。
   key 名本身是数据，等宽字体照旧（[visual-language](visual-language.md)）。小标是补充，显示文本本身已经分得开。
+- 小标自己不带外边距，与名字的间距由所在 flex 行的 `gap` 给（树行、对话框的 `.field-ctl`、元信息头）；
+  表格单元与段落里没有 `gap`，名字和小标套一层 `.key-bin-pair`。树行里小标在 `.tname` **外面**：
+  名字长了截断的是名字，小标常驻。
 - 标签页标题、元信息头、确认框、Key 浏览器与内存分析的行一律用 `keyLabel`。树按段显示：每个文本段的显示名
   （`KeyNode.name`）过同一个 `textLabel`，二进制叶子用 `splitKey` 给的转义写法。
   显示名只用于显示与排序；文件夹的 `path`、拼前缀、拼 MATCH 模式一律用原始段文本。

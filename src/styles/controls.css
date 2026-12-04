@@ -101,9 +101,13 @@ textarea.input { height: auto; padding: 7px 9px; line-height: 1.6; resize: verti
 .tag-accent { color: var(--accent); background: var(--accent-weak); border-color: var(--accent-bd); }
 
 /* 二进制 key 名后面的小标（doc/frontend/key-tree.md「二进制 key」）。是界面文案不是数据，
-   用界面字体；次要文字色而不是红色 —— 这不是危险。 */
-.key-bin { margin-left: 6px; font-family: var(--ff-ui-user); font-size: var(--fs-10); font-weight: 500;
+   用界面字体；次要文字色而不是红色 —— 这不是危险。
+   小标自己不带外边距，与 key 名的间距由所在 flex 行的 gap 给：树行、对话框的 .field-ctl、
+   元信息头本来就是带 gap 的行；表格单元与段落里没有，套一层 .key-bin-pair。
+   自带外边距的话会与 gap 叠加，同一个小标在不同地方离名字远近不一。 */
+.key-bin { font-family: var(--ff-ui-user); font-size: var(--fs-10); font-weight: 500;
            letter-spacing: 0; color: var(--fg-3); flex: none; }
+.key-bin-pair { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
 
 .kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px;
        padding: 0 5px; font-size: var(--fs-10); font-weight: 500; color: var(--fg-2); background: #fff;

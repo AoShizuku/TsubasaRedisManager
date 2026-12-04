@@ -22,6 +22,9 @@
 .menu-sep { height: 1px; background: var(--bd); margin: 4px 6px; }
 .menu-cap { padding: 6px 8px 4px; font-size: var(--fs-10); font-weight: 600; letter-spacing: .05em;
             text-transform: uppercase; color: var(--fg-4); }
+/* 标题是数据（key 路径、db 号）时保持原样：大写会把 key 名改成另一个 key，转义 `\xff` 会变成 `\XFF`。
+   字距回到 .mono 的值，字号仍随标题。 */
+.menu-cap.mono { text-transform: none; letter-spacing: -.1px; }
 .menu-foot { padding: 7px 8px 4px; margin-top: 4px; border-top: 1px solid var(--bd);
              font-size: var(--fs-10); color: var(--fg-3); display: flex; align-items: center; gap: 6px; }
 /* 整张菜单为什么不可用。多行说明，所以不像 .menu-item 那样定高。 */

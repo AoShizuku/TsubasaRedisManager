@@ -400,8 +400,8 @@ async function submit() {
             <span v-if="job.bytes !== null" class="muted num">{{ formatBytes(job.bytes) }}</span>
           </div>
           <p v-if="jobTarget !== null" class="field-hint">
-            {{ job.targetName }} · <span class="mono">{{ keyLabel(jobTarget) }}</span>
-            <span v-if="isBinaryKey(jobTarget)" class="key-bin">二进制</span>
+            {{ job.targetName }} ·
+            <span class="key-bin-pair"><span class="mono">{{ keyLabel(jobTarget) }}</span><span v-if="isBinaryKey(jobTarget)" class="key-bin">二进制</span></span>
           </p>
           <p v-if="running" class="field-hint">可关闭此窗口，稍后从状态栏「克隆任务」查看结果。</p>
         </div>

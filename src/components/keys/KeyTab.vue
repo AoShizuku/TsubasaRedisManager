@@ -242,7 +242,7 @@ async function remove() {
     <div class="emptystate">
       <Icon name="clock" :size="20" />
       <h3>该 Key 已不存在</h3>
-      <p class="mono selectable">{{ label }}<span v-if="binary" class="key-bin">二进制</span></p>
+      <p class="mono selectable key-bin-pair">{{ label }}<span v-if="binary" class="key-bin">二进制</span></p>
       <p>它可能已经过期，或者被其他客户端删除了。</p>
       <div style="margin-top: 16px; display: flex; gap: 8px">
         <Btn icon="refresh" @click="reload">重新检查</Btn>

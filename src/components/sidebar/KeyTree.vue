@@ -651,8 +651,9 @@ watch(
                     segment.text
                   }}</span>
                 </template>
-                <span v-if="row.row.binary" class="key-bin">二进制</span>
               </span>
+              <!-- 小标在 .tname 外面：名字长了截断的是名字，小标常驻 -->
+              <span v-if="row.row.binary" class="key-bin">二进制</span>
 
               <!-- TTL 标记。刻意做成和计数不同的视觉：原型里它们同槽位同字重，
                    `23:41` 会被读成"41 个"。这里用带边框的小 chip 区分开，
@@ -684,7 +685,8 @@ watch(
             </div>
           </template>
 
-          <div class="menu-cap clip">{{ ctxSegment ? keyLabel(ctxSegment.path) : '' }}</div>
+          <!-- key 路径是数据：等宽、不大写（大写会把转义 `\xff` 改成 `\XFF`） -->
+          <div class="menu-cap mono clip">{{ ctxSegment ? keyLabel(ctxSegment.path) : '' }}</div>
 
           <template v-if="row.row.kind === 'key'">
             <!-- 右键「打开」是明确意图，直接给驻留页，不进预览 -->
@@ -805,7 +807,8 @@ watch(
         >
           <span class="tw" />
           <TypeDot :type="row.keyType" />
-          <span class="tname"><span class="tseg">{{ keyLabel(row.key) }}</span><span v-if="isBinaryKey(row.key)" class="key-bin">二进制</span></span>
+          <span class="tname"><span class="tseg">{{ keyLabel(row.key) }}</span></span>
+          <span v-if="isBinaryKey(row.key)" class="key-bin">二进制</span>
           <span class="texact">精确命中</span>
         </div>
           </template>

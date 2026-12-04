@@ -113,7 +113,8 @@ async function run() {
     :selected-key="null"
   >
     <template #key="{ row }">
-      <span class="k">{{ row.label }}</span><span v-if="isBinaryKey(row.key)" class="key-bin">二进制</span>
+      <span v-if="isBinaryKey(row.key)" class="key-bin-pair"><span class="k">{{ row.label }}</span><span class="key-bin">二进制</span></span>
+      <span v-else class="k">{{ row.label }}</span>
     </template>
     <template #size="{ row }"><span class="v num">{{ formatBytes(row.size) }}</span></template>
   </VirtualTable>

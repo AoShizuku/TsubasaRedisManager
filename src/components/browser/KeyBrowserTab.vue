@@ -329,7 +329,8 @@ function openExport() {
     @row-context-menu="contextRow = $event"
   >
     <template #key="{ row }">
-      <span class="k">{{ row.label }}</span><span v-if="isBinaryKey(row.key)" class="key-bin">二进制</span>
+      <span v-if="isBinaryKey(row.key)" class="key-bin-pair"><span class="k">{{ row.label }}</span><span class="key-bin">二进制</span></span>
+      <span v-else class="k">{{ row.label }}</span>
     </template>
     <template #type="{ row }">
       <span style="display: inline-flex; align-items: center; gap: 6px">

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { keyLabel, type KeyId } from '@/lib/redisKey'
+import { isBinaryKey, keyLabel, type KeyId } from '@/lib/redisKey'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import Btn from '@/components/ui/Btn.vue'
@@ -374,7 +374,8 @@ async function extend() {
         `offset ${formatCount(extension.offset)} 在当前值（${formatBytes(strlen.value)}）之外。` +
         `SETBIT 会把值补零扩展到 ${formatBytes(extension.newLength)}：服务端一次分配这么多内存，` +
         '执行期间阻塞其他命令。扩展之后撤销只能清掉这一位，不能把值缩回去。',
-      detail: keyText.value,
+      // 与删除确认同一个写法：二进制 key 的转义写法后面注明「二进制」
+      detail: isBinaryKey(props.keyName) ? `${keyText.value}（二进制）` : keyText.value,
       confirmText: '扩展并写入',
       danger: true,
     })

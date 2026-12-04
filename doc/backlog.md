@@ -168,6 +168,44 @@ Hash 查看器的批量设置只作用于勾选的已加载字段（[frontend/tt
 「批量写：按节点整批或逐 key」）、进度口径，以及同名冲突是整体停止还是跳过并计数——单 Key 的「同名即停」不能直接照搬。
 更大的值没有原生的分块快照，需要另外设计迁移路径。
 
+## Key 树与 Key 名
+
+### 改名会静默覆盖同名 key
+
+*把 `user:1` 改名成 `user:2`，而 `user:2` 已经存在：原来的 `user:2` 连同它的值被覆盖掉，界面上没有任何提示。*
+
+`values::rename_key` 发的是 `RENAME`，`KeyTab.vue` 的 `commitRename` 也不先查目标是否存在。新建与克隆遇到同名一律停下
+（[backend/key-write](backend/key-write.md)「不做」），改名是唯一会覆盖的入口；设计稿 `doc/fe_ref/04-settings.html`
+也把「RENAME 覆盖」列在「执行前需要确认的命令」里。默认改走 `RENAMENX`，返回 0 时说明目标已存在，由用户确认后再
+`RENAME` 覆盖。集群下跨槽位改名服务端回 `CROSSSLOT`，现在只显示笼统的 `redis.command_failed`，可以一并说清楚。
+
+### 改名会去掉 key 名首尾的空格
+
+*key 名是 `foo `（带一个尾随空格），点改名后一个字没改直接回车，key 被改成了 `foo`。*
+
+`commitRename` 先 `trim()` 再和原名比较。空格是 key 名的一部分，新建与克隆的输入框都不 trim
+（[frontend/key-write-dialog](frontend/key-write-dialog.md)「名称与字节」），改名应当同一口径：输入与原名完全相同才算没改。
+
+### 以分隔符开头的 key 让文件夹操作落到整个 DB
+
+*库里有 `:foo` 这样以分隔符开头的 key，树的根上就多出一个名字为空的文件夹。右键它选「批量设置 TTL…」，
+对话框里的模式是 `*`，确认之后整个 DB 的 key 都会被改过期时间；「导出…」「在 Key 浏览器中打开」同样是整个 DB，
+「批量删除…」「在此搜索」点了没反应。*
+
+切段时 `:foo` 的第一段是空串，于是有一个 path 为 `''` 的文件夹。`KeyTree.vue` 的 `ctxPrefix()` 对它返回 `''`，
+而 `keyTree.ts` 的 `matchPatternFor('')` 把空前缀当成「整个 DB」返回 `*`，本该是 `:*`。要把「没有前缀」与「前缀是一个空段」
+分开：只有前者是整个 DB，后者的模式是转义后的分隔符加 `*`，`forgetPrefix`、前缀权威、「在此搜索」都按这个口径。
+`openBatchDeleteFor` 里「今天 ctxSegment 走不到空串」的注释也不成立。
+
+### 部分不可见字符在 key 名里原样显示
+
+*一个 key 名里有 U+202E（从右到左覆盖）：`user:` 后面接 U+202E 再接 `gnp.exe`，在删除确认框里显示成 `user:exe.png`。
+零宽字符、C1 控制字符（U+0080–U+009F）、行分隔符 U+2028 也都原样显示，界面上看不出来。*
+
+`redisKey.ts` 的显示规则只转义 C0 与 DEL（[frontend/key-tree](frontend/key-tree.md)「显示：`keyLabel`」）。扩大转义范围时注意两点：
+`hex()` 输出的是码点，码点大于 0x7F 时 `\x85` 会与非法字节 0x85 撞车，要么转义成它的 UTF-8 字节（`\xc2\x85`），
+要么另用 `\u{…}` 写法；`NEEDS_ESCAPE` 要同步扩大，保住「原样显示与转义写法互不相等」，`redisKey.test.ts` 的穷举用例要跟着扩字母表。
+
 ## 诊断
 
 - **Slow Log + `HOTKEYS`（8.6）+ 集群 `CLUSTER SLOT-STATS`**——比持续开 MONITOR 更适合日常诊断
@@ -177,6 +215,9 @@ Hash 查看器的批量设置只作用于勾选的已加载字段（[frontend/tt
 
 - **订阅标签页静默丢消息**：环形上限以外的消息被丢弃，但不像 Monitor 那样显示丢了多少
   （`PubSubTab.vue` 没有渲染 `useTaskStream` 的 `dropped`）。
+- **命令日志的密码脱敏不全**：`events::summarize_args` 只看 `CONFIG SET` 的第一对参数，在 CLI 里执行
+  `CONFIG SET appendonly yes requirepass <密码>` 时，密码会原样写进 `redis://command-log` 事件。前端目前没有订阅这个频道
+  （`onCommandLog` 没有调用方），所以还没有界面能看到；做命令日志面板之前先改成按参数对逐个判断。
 - **深色主题**：设置里的开关是灰的。`tokens.css` 只有浅色一套令牌；颜色都走变量，
   加主题主要是补一套覆盖。
 - **CLI 补全与语法提示**：基于运行时 `COMMAND DOCS`，覆盖 8.x 长尾命令，同时避免把第三方命令文档复制进仓库。

@@ -56,8 +56,9 @@ Redis 的值是任意字节，JSON 字符串装不下非 UTF-8。hash 字段名�
 Stream 的消费组名、消费者名也同理：读侧是 `RedisText`，发回服务端时是 `groupBase64` / `consumerBase64`，
 见「Stream 消费组读取」。
 
-key 名例外：IPC 上是 `String`，只支持 UTF-8。SCAN 的一页里出现非 UTF-8 的 key 名，
-整页报错（`connection::parse_scan_response`）。
+key 名例外：IPC 上是 `String`，只支持 UTF-8。扫描本身按字节读（`connection::parse_scan_response`），
+批量任务全程按字节处理；但侧栏扫描、搜索与内存分析要把 key 交给前端，交不出去的非 UTF-8 key 名被跳过，
+不让同一页的其他 key 跟着失败。
 
 ## RedisText
 

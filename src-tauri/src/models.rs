@@ -546,7 +546,7 @@ pub enum SubscriptionKind {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportKeysTaskOptions {
-    /// 显式列表允许非 UTF-8 的 key 名（`binary`）；模式扫回来的只能是 UTF-8，
+    /// 显式列表允许非 UTF-8 的 key 名（`binary`）；模式扫回来的同样按原始字节导出，
     /// 见 `doc/backend/ipc-contract.md`「写入参数是字节」。
     pub keys: Vec<RedisCommandArg>,
     pub patterns: Vec<String>,

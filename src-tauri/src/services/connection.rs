@@ -510,10 +510,15 @@ pub async fn execute_cli(
 /// 任务路径与取值路径必须给出同一形状的注解，注解只有一处实现。
 pub(crate) async fn annotate_keys(
     executor: &mut RedisExecutor,
-    keys: Vec<String>,
+    keys: Vec<Vec<u8>>,
     with_ttl: bool,
     node: Option<(String, u16)>,
 ) -> AppResult<Vec<KeyEntry>> {
+    // 过渡：`KeyEntry.key` 还是文本，交不出去的二进制 key 先跳过，而不是让整页失败。
+    let keys: Vec<String> = keys
+        .into_iter()
+        .filter_map(|key| String::from_utf8(key).ok())
+        .collect();
     if keys.is_empty() {
         return Ok(Vec::new());
     }
@@ -1129,19 +1134,10 @@ fn non_empty_after_trim(value: Option<&str>) -> Option<&str> {
     value.filter(|value| !value.trim().is_empty())
 }
 
-pub(crate) fn parse_scan_response(value: redis::Value) -> AppResult<(String, Vec<String>)> {
-    let (cursor, keys): (String, Vec<Vec<u8>>) = FromRedisValue::from_redis_value(value)
-        .map_err(|e| AppError::RedisCommandFailed(e.to_string()))?;
-    let keys = keys
-        .into_iter()
-        .map(|key| {
-            String::from_utf8(key).map_err(|_| {
-                AppError::RedisCommandFailed("Phase 1 only supports UTF-8 Redis keys".into())
-            })
-        })
-        .collect::<AppResult<Vec<_>>>()?;
-
-    Ok((cursor, keys))
+/// SCAN 的回复。key 是任意字节，原样交出去：这里不做 UTF-8 检查 ——
+/// 一个二进制 key 不能让同一页的其他 key 跟着消失，更不能让批量任务整个失败。
+pub(crate) fn parse_scan_response(value: redis::Value) -> AppResult<(String, Vec<Vec<u8>>)> {
+    FromRedisValue::from_redis_value(value).map_err(|e| AppError::RedisCommandFailed(e.to_string()))
 }
 
 #[cfg(test)]
@@ -1516,19 +1512,19 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_utf8_scan_keys_with_clear_error() {
+    fn scan_response_keeps_non_utf8_keys_as_bytes() {
         let value = redis::Value::Array(vec![
-            redis::Value::BulkString(b"0".to_vec()),
-            redis::Value::Array(vec![redis::Value::BulkString(vec![0xff])]),
+            redis::Value::BulkString(b"17".to_vec()),
+            redis::Value::Array(vec![
+                redis::Value::BulkString(vec![0xff, 0xfe]),
+                redis::Value::BulkString(b"user:1".to_vec()),
+            ]),
         ]);
 
-        let err = parse_scan_response(value).unwrap_err();
+        let (cursor, keys) = parse_scan_response(value).unwrap();
 
-        assert!(matches!(
-            err,
-            crate::error::AppError::RedisCommandFailed(detail)
-                if detail == "Phase 1 only supports UTF-8 Redis keys"
-        ));
+        assert_eq!(cursor, "17");
+        assert_eq!(keys, vec![vec![0xff, 0xfe], b"user:1".to_vec()]);
     }
 
     #[test]

@@ -108,10 +108,10 @@ async fn cleanup(state: &AppState, connection_id: &str, keys: &[String]) {
 }
 
 /// 直接对一批 key 跑一次批量 TTL，落点交给调用方。
-async fn apply(
+async fn apply<K: AsRef<[u8]>>(
     state: &AppState,
     connection_id: &str,
-    keys: &[String],
+    keys: &[K],
     node: Option<(&str, u16)>,
     spec: &TtlSpec,
 ) -> Result<BatchTtlProgress, String> {

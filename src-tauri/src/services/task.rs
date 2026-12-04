@@ -258,7 +258,7 @@ pub async fn start_batch_delete_task(
     let explicit_keys = options
         .keys
         .iter()
-        .map(redis_arg_to_string)
+        .map(redis_arg_to_bytes)
         .collect::<AppResult<Vec<_>>>()?;
     let patterns = batch_patterns(&options.patterns);
 
@@ -337,7 +337,7 @@ pub async fn start_batch_ttl_task(
     let explicit_keys = options
         .keys
         .iter()
-        .map(redis_arg_to_string)
+        .map(redis_arg_to_bytes)
         .collect::<AppResult<Vec<_>>>()?;
     let patterns = batch_patterns(&options.patterns);
 
@@ -1308,7 +1308,7 @@ struct BatchDeleteRun {
     state: AppState,
     task_id: String,
     connection_id: String,
-    explicit_keys: Vec<String>,
+    explicit_keys: Vec<Vec<u8>>,
     patterns: Vec<String>,
     dry_run: bool,
     scan_count: usize,
@@ -1320,7 +1320,7 @@ struct BatchTtlRun {
     state: AppState,
     task_id: String,
     connection_id: String,
-    explicit_keys: Vec<String>,
+    explicit_keys: Vec<Vec<u8>>,
     patterns: Vec<String>,
     spec: TtlSpec,
     dry_run: bool,
@@ -1764,10 +1764,10 @@ async fn emit_batch_ttl_failure(
     }
 }
 
-pub async fn apply_ttl_for_connection(
+pub async fn apply_ttl_for_connection<K: AsRef<[u8]>>(
     state: &AppState,
     connection_id: &str,
-    keys: &[String],
+    keys: &[K],
     node: Option<(&str, u16)>,
     spec: &TtlSpec,
     dry_run: bool,
@@ -1799,9 +1799,9 @@ fn unsupported_condition(spec: &TtlSpec, detail: &str) -> bool {
         && capabilities::looks_unsupported(CapabilityId::ExpireConditions, detail)
 }
 
-pub async fn apply_ttl_batch(
+pub async fn apply_ttl_batch<K: AsRef<[u8]>>(
     executor: &mut RedisExecutor,
-    keys: &[String],
+    keys: &[K],
     node: Option<(&str, u16)>,
     spec: &TtlSpec,
 ) -> AppResult<BatchTtlProgress> {
@@ -1815,7 +1815,8 @@ pub async fn apply_ttl_batch(
     if executor.is_cluster() && node.is_none() {
         let mut progress = BatchTtlProgress::default();
         for key in keys {
-            let command = values::build_ttl_command(spec.mode, key, spec.value, spec.condition)?;
+            let command =
+                values::build_ttl_command(spec.mode, key.as_ref(), spec.value, spec.condition)?;
             // 单条被拒（ACL、rename-command）记一次 failed 就好，不炸掉整批 ——
             // 与 pipeline 那条路径的口径一致。连接层的错误会在下一个 chunk
             // 取 runtime 时被 `require_session_runtime` 抓到。
@@ -1837,7 +1838,7 @@ pub async fn apply_ttl_batch(
     for key in keys {
         pipeline.add_command(values::build_ttl_command(
             spec.mode,
-            key,
+            key.as_ref(),
             spec.value,
             spec.condition,
         )?);
@@ -1848,7 +1849,7 @@ pub async fn apply_ttl_batch(
             port,
         },
         // 单机下落点被忽略，借第一个 key 只是为了满足类型
-        None => PipelineTarget::Key(keys[0].as_bytes()),
+        None => PipelineTarget::Key(keys[0].as_ref()),
     };
     let replies = executor.query_pipeline_raw(pipeline, target).await?;
 
@@ -2688,12 +2689,16 @@ async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
             if emitted >= max_results {
                 break;
             }
+            // 过渡：结果项的 key 还是文本，交不出去的二进制 key 先跳过。
+            let Ok(key) = String::from_utf8(key) else {
+                continue;
+            };
 
             if emit_cancelled_if_requested(&app, &state, &task_id, &cancel).await {
                 return;
             }
 
-            let size = memory_usage_for_connection(&state, &connection_id, &key).await;
+            let size = memory_usage_for_connection(&state, &connection_id, key.as_bytes()).await;
 
             processed += 1;
             match size {
@@ -3379,15 +3384,6 @@ fn normalize_subscription_options(
     Ok((options.kind.clone(), values))
 }
 
-pub fn redis_arg_to_string(arg: &crate::models::RedisCommandArg) -> AppResult<String> {
-    match arg {
-        crate::models::RedisCommandArg::String { value } => Ok(value.clone()),
-        crate::models::RedisCommandArg::Binary { .. } => Err(AppError::TaskInvalidRequest(
-            "Phase 3A batch delete task accepts UTF-8 keys only".into(),
-        )),
-    }
-}
-
 fn redis_arg_to_bytes(arg: &crate::models::RedisCommandArg) -> AppResult<Vec<u8>> {
     match arg {
         crate::models::RedisCommandArg::String { value } => Ok(value.as_bytes().to_vec()),
@@ -3533,7 +3529,7 @@ fn redis_error_reason(command: &str, error: &redis::RedisError) -> String {
 }
 
 /// 分块。批量删除与批量 TTL 共用，但**块大小不同** —— 见 `BATCH_TTL_CHUNK`。
-pub fn chunk_keys(keys: Vec<String>, chunk_size: usize) -> Vec<Vec<String>> {
+pub fn chunk_keys<K: Clone>(keys: Vec<K>, chunk_size: usize) -> Vec<Vec<K>> {
     let chunk_size = chunk_size.max(1);
     keys.chunks(chunk_size)
         .map(|chunk| chunk.to_vec())
@@ -3847,7 +3843,8 @@ pub fn build_scan_command(cursor: &str, pattern: Option<&str>, count: usize) -> 
 /// 来的"一起往下传，下游才能整批发。`node` 为 `None` 的两种情况：单机（落点被
 /// 忽略），以及用户勾选来的跨槽位显式列表（只能逐 key）。
 pub struct KeyBatch {
-    pub keys: Vec<String>,
+    /// 原始字节：key 可以不是 UTF-8，下游的写命令照原样发回去。
+    pub keys: Vec<Vec<u8>>,
     pub node: Option<(String, u16)>,
 }
 
@@ -3859,7 +3856,7 @@ pub struct ScanPage {
 
 impl ScanPage {
     /// 拍平成一串 key。不关心落点的调用方（内存分析）用这个。
-    fn flatten(self) -> (String, Vec<String>) {
+    fn flatten(self) -> (String, Vec<Vec<u8>>) {
         (
             self.cursor,
             self.batches
@@ -3899,7 +3896,7 @@ pub async fn scan_one_page(
     cursor: &str,
     pattern: Option<&str>,
     count: usize,
-) -> AppResult<(String, Vec<String>)> {
+) -> AppResult<(String, Vec<Vec<u8>>)> {
     Ok(scan_one_page_with_nodes(executor, cursor, pattern, count)
         .await?
         .flatten())
@@ -3944,10 +3941,10 @@ pub async fn scan_and_annotate_one_page(
 /// （`apply_ttl_for_connection` / `scan_one_page` 是同样的先例）。
 /// 「真实服务端到底怎么匹配、试算是不是真的没碰它」只有在那里才测得到，
 /// 见 `tests/redis_phase5b.rs`。
-pub async fn delete_chunk_for_connection(
+pub async fn delete_chunk_for_connection<K: AsRef<[u8]>>(
     state: &AppState,
     connection_id: &str,
-    chunk: &[String],
+    chunk: &[K],
     node: Option<(&str, u16)>,
     dry_run: bool,
 ) -> AppResult<u64> {
@@ -3968,7 +3965,7 @@ async fn scan_page_for_connection(
     cursor: &str,
     pattern: Option<&str>,
     count: usize,
-) -> AppResult<(String, Vec<String>)> {
+) -> AppResult<(String, Vec<Vec<u8>>)> {
     let runtime = require_session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
     scan_one_page(&mut executor, cursor, pattern, count).await
@@ -3991,14 +3988,14 @@ async fn scan_page_with_nodes_for_connection(
 async fn memory_usage_for_connection(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: &[u8],
 ) -> AppResult<u64> {
     let runtime = require_session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
     memory_usage_for_key(&mut executor, key).await
 }
 
-async fn memory_usage_for_key(executor: &mut RedisExecutor, key: &str) -> AppResult<u64> {
+async fn memory_usage_for_key(executor: &mut RedisExecutor, key: &[u8]) -> AppResult<u64> {
     let mut command = redis::cmd("MEMORY");
     command.arg("USAGE").arg(key);
     let value = executor.query_raw(command).await?;
@@ -4027,9 +4024,9 @@ async fn memory_usage_for_key(executor: &mut RedisExecutor, key: &str) -> AppRes
 ///
 /// 和 `delete_chunk_for_connection` 一样是 `pub` 的，理由见那里 —— 拿到
 /// executor 就能在 e2e 里直接驱动，不必先有一个 `AppHandle`。
-pub async fn delete_key_chunk(
+pub async fn delete_key_chunk<K: AsRef<[u8]>>(
     executor: &mut RedisExecutor,
-    keys: &[String],
+    keys: &[K],
     node: Option<(&str, u16)>,
 ) -> AppResult<u64> {
     if keys.is_empty() {
@@ -4039,7 +4036,7 @@ pub async fn delete_key_chunk(
     if !executor.is_cluster() {
         let mut command = redis::cmd("DEL");
         for key in keys {
-            command.arg(key);
+            command.arg(key.as_ref());
         }
         return del_reply_count(executor.query_raw(command).await?);
     }
@@ -4048,7 +4045,7 @@ pub async fn delete_key_chunk(
         let mut deleted = 0_u64;
         for key in keys {
             let mut command = redis::cmd("DEL");
-            command.arg(key);
+            command.arg(key.as_ref());
             deleted += del_reply_count(executor.query_raw(command).await?)?;
         }
         return Ok(deleted);
@@ -4057,7 +4054,7 @@ pub async fn delete_key_chunk(
     let mut pipeline = redis::pipe();
     for key in keys {
         let mut command = redis::cmd("DEL");
-        command.arg(key);
+        command.arg(key.as_ref());
         pipeline.add_command(command);
     }
     let replies = executor
@@ -4294,7 +4291,7 @@ mod tests {
         normalize_scan_pattern, normalize_subscription_options, parse_key_dump_csv_line,
         parse_monitor_line, part_path, progress_event, progress_event_for_key_record,
         progress_event_for_keys, pubsub_event_item, pubsub_progress_event_for_snapshot,
-        record_batch_delete_success, redis_arg_to_string, register_task, require_connection_name,
+        record_batch_delete_success, register_task, require_connection_name,
         reversed_cursor_fraction, sanitized_task_error_detail, scan_pacing_delay, set_task_paused,
         should_honor_cancel_after_delete, should_honor_cancel_after_memory_key,
         should_include_memory_result, should_keep_waiting_while_paused,
@@ -5578,7 +5575,7 @@ mod tests {
 
     #[test]
     fn chunks_delete_keys_in_bounded_batches() {
-        let keys = vec!["a".into(), "b".into(), "c".into()];
+        let keys: Vec<String> = vec!["a".into(), "b".into(), "c".into()];
         let chunks = chunk_keys(keys, 2);
 
         assert_eq!(
@@ -5865,21 +5862,6 @@ mod tests {
             .unwrap();
         assert_eq!(snapshot.status, TaskStatus::Failed);
         assert_eq!(snapshot.message.as_deref(), Some("boom"));
-    }
-
-    #[test]
-    fn decodes_string_delete_args_and_rejects_binary_for_task_keys() {
-        let key = redis_arg_to_string(&RedisCommandArg::String {
-            value: "user:1".into(),
-        })
-        .unwrap();
-        assert_eq!(key, "user:1");
-
-        let err = redis_arg_to_string(&RedisCommandArg::Binary {
-            base64: "AAE=".into(),
-        })
-        .unwrap_err();
-        assert_eq!(err.payload().code, "redis.task_invalid_request");
     }
 
     #[test]

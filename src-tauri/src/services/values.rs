@@ -3622,7 +3622,7 @@ pub fn ttl_command_name(mode: TtlMode) -> &'static str {
 /// 细节迟早会漂开。
 pub fn build_ttl_command(
     mode: TtlMode,
-    key: &str,
+    key: &[u8],
     value: Option<i64>,
     condition: Option<TtlCondition>,
 ) -> AppResult<redis::Cmd> {
@@ -3662,7 +3662,7 @@ pub async fn set_key_ttl(
     mode: TtlMode,
     value: Option<i64>,
 ) -> AppResult<()> {
-    let command = build_ttl_command(mode, key, value, None)?;
+    let command = build_ttl_command(mode, key.as_bytes(), value, None)?;
     let runtime = writable_runtime(state, connection_id, ttl_command_name(mode)).await?;
     let mut executor = runtime.executor.lock().await;
     executor.query_raw(command).await?;
@@ -5640,15 +5640,15 @@ mod tests {
     #[test]
     fn each_ttl_mode_maps_to_its_own_command() {
         assert!(
-            packed(&build_ttl_command(TtlMode::Persist, "user:1", None, None).unwrap())
+            packed(&build_ttl_command(TtlMode::Persist, b"user:1", None, None).unwrap())
                 .contains("PERSIST")
         );
         assert!(packed(
-            &build_ttl_command(TtlMode::Relative, "user:1", Some(86400), None).unwrap()
+            &build_ttl_command(TtlMode::Relative, b"user:1", Some(86400), None).unwrap()
         )
         .contains("EXPIRE"));
         assert!(packed(
-            &build_ttl_command(TtlMode::Absolute, "user:1", Some(1_700_000_000), None).unwrap()
+            &build_ttl_command(TtlMode::Absolute, b"user:1", Some(1_700_000_000), None).unwrap()
         )
         .contains("EXPIREAT"));
     }
@@ -5657,18 +5657,18 @@ mod tests {
     fn persist_takes_no_value_and_relative_modes_require_one() {
         // PERSIST 只有 key，多带一个数字会变成一条不同的命令
         let persist =
-            packed(&build_ttl_command(TtlMode::Persist, "user:1", Some(60), None).unwrap());
+            packed(&build_ttl_command(TtlMode::Persist, b"user:1", Some(60), None).unwrap());
         assert!(!persist.contains("60"));
 
-        assert!(build_ttl_command(TtlMode::Relative, "user:1", None, None).is_err());
-        assert!(build_ttl_command(TtlMode::Absolute, "user:1", None, None).is_err());
+        assert!(build_ttl_command(TtlMode::Relative, b"user:1", None, None).is_err());
+        assert!(build_ttl_command(TtlMode::Absolute, b"user:1", None, None).is_err());
     }
 
     #[test]
     fn conditions_go_after_the_value_and_persist_refuses_them() {
         let command = build_ttl_command(
             TtlMode::Relative,
-            "user:1",
+            b"user:1",
             Some(86400),
             Some(TtlCondition::Nx),
         )
@@ -5689,7 +5689,7 @@ mod tests {
         ] {
             let command = build_ttl_command(
                 TtlMode::Absolute,
-                "user:1",
+                b"user:1",
                 Some(1_700_000_000),
                 Some(condition),
             )
@@ -5700,7 +5700,7 @@ mod tests {
         // PERSIST 没有条件 flag —— 界面上选「不过期」时条件区整块禁用，
         // 这里是同一条规则的后端一侧
         assert!(
-            build_ttl_command(TtlMode::Persist, "user:1", None, Some(TtlCondition::Nx)).is_err()
+            build_ttl_command(TtlMode::Persist, b"user:1", None, Some(TtlCondition::Nx)).is_err()
         );
     }
 }

@@ -134,7 +134,7 @@ async fn scan_all(
         let (next_cursor, keys) = scan_one_page(&mut executor, &cursor, Some(pattern), 500)
             .await
             .map_err(|err| format!("SCAN MATCH {pattern} failed: {err}"))?;
-        found.extend(keys);
+        found.extend(keys.into_iter().map(utf8_key));
         cursor = next_cursor;
         if cursor == "0" {
             break;
@@ -509,7 +509,10 @@ async fn cluster_pipeline_sent_to_the_wrong_node_is_redirected_not_dropped() {
                 let node = batch
                     .node
                     .ok_or_else(|| "a cluster scan batch must carry its node".to_string())?;
-                batches.push((node, batch.keys));
+                batches.push((
+                    node,
+                    batch.keys.into_iter().map(utf8_key).collect::<Vec<_>>(),
+                ));
             }
             cursor = page.cursor;
             if cursor == "0" {
@@ -623,4 +626,9 @@ fn rejected_calls(info: &str, stat: &str) -> Result<u64, String> {
         .find_map(|field| field.strip_prefix("rejected_calls="))
         .and_then(|value| value.parse().ok())
         .ok_or_else(|| "commandstats has no rejected_calls (needs Redis 7.0+)".to_string())
+}
+
+/// 这些测试的 fixture 全是 UTF-8 的 key；扫描交回的是原始字节。
+fn utf8_key(key: Vec<u8>) -> String {
+    String::from_utf8(key).expect("fixture keys are UTF-8")
 }

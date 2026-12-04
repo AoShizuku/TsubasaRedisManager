@@ -84,10 +84,10 @@ async fn scan_all_matching_keys(
     let mut found = Vec::new();
     let mut executor = runtime.executor.lock().await;
     for _ in 0..1000 {
-        let (next_cursor, mut keys) = scan_one_page(&mut executor, &cursor, Some(pattern), 50)
+        let (next_cursor, keys) = scan_one_page(&mut executor, &cursor, Some(pattern), 50)
             .await
             .map_err(|err| format!("scan_one_page failed: {err}"))?;
-        found.append(&mut keys);
+        found.extend(keys.into_iter().map(utf8_key));
         if next_cursor == "0" {
             found.sort();
             found.dedup();
@@ -329,4 +329,9 @@ async fn phase3a_vds_task_registry_records_cancellation_status() {
 
     assert_eq!(cancelled.status, TaskStatus::Cancelled);
     assert_eq!(queried.status, TaskStatus::Cancelled);
+}
+
+/// 这些测试的 fixture 全是 UTF-8 的 key；扫描交回的是原始字节。
+fn utf8_key(key: Vec<u8>) -> String {
+    String::from_utf8(key).expect("fixture keys are UTF-8")
 }

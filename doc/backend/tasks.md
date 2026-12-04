@@ -173,7 +173,7 @@ e2e：`tests/redis_phase5b.rs` 的 `a_pattern_without_a_wildcard_deletes_exactly
 走同一条模式路径（`batch_patterns`，见「模式原样」）——原样使用、空模式丢弃，两者都空时拒绝启动。
 显式列表在前、模式在后；同一个 key 既被勾选又被模式命中时会写两行，导入时第二行按覆盖开关处理。
 
-显式列表收 `binary`：非 UTF-8 的 key 名只能从这里进来。模式扫回来的只能是 UTF-8，
+显式列表收 `binary`。模式扫回来的 key 是原始字节（`KeyBatch.keys`），非 UTF-8 的 key 名一样导出，
 见 [ipc-contract](ipc-contract.md)「写入参数是字节」。
 
 ### 按批 pipeline，落点一路留住

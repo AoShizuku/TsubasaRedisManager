@@ -176,7 +176,7 @@ async fn pattern_and_explicit_export_dumps_bytes_and_ttls_verbatim() {
     let binary_value = format!("transfer:{token}:bin").into_bytes();
     let hash = format!("transfer:{token}:hash").into_bytes();
     let unicode = format!("transfer:{token}:中文").into_bytes();
-    // 非 UTF-8 的 key 名只能从显式列表进来（SCAN 回来的必须是 UTF-8），而且不在模式里
+    // 非 UTF-8 的 key 名从显式列表进来，不在模式里（模式路径见 `redis_binary_keys.rs`）
     let mut binary_key = b"transfer-bin-\xff\x00:".to_vec();
     binary_key.extend_from_slice(token.to_string().as_bytes());
     let all = vec![

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { formatDuration } from './format'
 import { base64FromText } from './redisText'
 import {
+  ACK_REF_POLICIES,
+  ackDeleteNote,
   ackShortfallNote,
   claimShortfallNote,
   formatInactive,
@@ -223,5 +225,25 @@ describe('groupNamed', () => {
     expect(groupNamed(groups, base64FromText('g'))?.lastDeliveredId).toBe('0-0')
     expect(groupNamed(groups, '/w==')).toBe(groups[1])
     expect(groupNamed(groups, base64FromText('ff'))).toBeNull()
+  })
+})
+
+describe('ack and delete (XACKDEL)', () => {
+  it('defaults to acked, the only policy that leaves other groups alone', () => {
+    expect(ACK_REF_POLICIES[0]?.value).toBe('acked')
+    expect(ACK_REF_POLICIES.map((option) => option.value).sort()).toEqual(['acked', 'delRef', 'keepRef'])
+  })
+  it('counts referenced ones as acknowledged but kept', () => {
+    expect(ackDeleteNote({ deleted: 3, referenced: 0, missing: 0 })).toEqual({
+      level: 'ok',
+      title: '已确认并删除 3 条消息',
+      detail: undefined,
+    })
+    const kept = ackDeleteNote({ deleted: 1, referenced: 2, missing: 0 })
+    expect(kept.title).toBe('已确认 3 条消息，删除其中 1 条')
+    expect(kept.detail).toContain('2 条已确认，但还有其他消费组没读到或没确认')
+    const missing = ackDeleteNote({ deleted: 1, referenced: 0, missing: 1 })
+    expect(missing.level).toBe('warn')
+    expect(missing.detail).toContain('没有确认也没有删除')
   })
 })

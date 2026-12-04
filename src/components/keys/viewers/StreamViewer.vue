@@ -6,17 +6,26 @@ import VirtualTable, { type Column } from '@/components/ui/VirtualTable.vue'
 import ValueDrawer from './ValueDrawer.vue'
 import ValuePreview from './ValuePreview.vue'
 import StreamAddDialog from '@/components/dialogs/StreamAddDialog.vue'
+import StreamDeleteDialog from '@/components/dialogs/StreamDeleteDialog.vue'
 import StreamTrimDialog from '@/components/dialogs/StreamTrimDialog.vue'
 import StreamGroupsPanel from './StreamGroupsPanel.vue'
 import { toFault } from '@/api/invoke'
-import { deleteStreamEntries, getStreamEntries, getStreamGroups } from '@/api/redis'
+import { deleteStreamEntries, deleteStreamEntriesByPolicy, getStreamEntries, getStreamGroups } from '@/api/redis'
+import { capabilityBlockedReason } from '@/lib/capabilities'
 import { formatBytes, formatCount } from '@/lib/format'
 import { base64Of, bytesOf, textOf } from '@/lib/redisText'
 import { STREAM_KEY_MISSING, type GroupsState } from '@/lib/streamGroups'
-import { insertStreamEntry, streamInsertPosition } from '@/lib/streamWrite'
+import {
+  countOutcomes,
+  entryDeleteNote,
+  idsWithOutcome,
+  insertStreamEntry,
+  streamInsertPosition,
+} from '@/lib/streamWrite'
+import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
-import type { RedisText, StreamEntry, StreamPage, ValueRef } from '@/types/ipc'
+import type { RedisText, StreamDeleteOutcome, StreamEntry, StreamPage, ValueRef } from '@/types/ipc'
 
 /**
  * Stream 视图。
@@ -29,12 +38,16 @@ const props = defineProps<{ sessionId: string; keyName: string; readonly: boolea
 const emit = defineEmits<{
   /** 视图需要整体重挂（加载过的页作废）。XTRIM 发：裁掉的是哪一段，表里算不出来。 */
   changed: []
-  /** 表已经就地改好（XDEL 移除了行、XADD 插入了行），KeyTab 只需转正、刷新元信息，不重挂。 */
+  /**
+   * 表已经就地改好（XDEL / XDELEX / 消费组页的确认并删除移除了行、XADD 插入了行），
+   * KeyTab 只需转正、刷新元信息，不重挂。
+   */
   changedInPlace: []
   /** 后端说这个 Stream 已不存在（`redis.stream_key_missing`）：KeyTab 重取元信息，确认后切到失效态。 */
   vanished: []
 }>()
 
+const sessions = useSessionsStore()
 const settings = useSettingsStore()
 const ui = useUiStore()
 
@@ -163,18 +176,36 @@ function warningOf(state: GroupsState): string | null {
 /** 后端单次 XDEL 的上限，见 `values::MAX_STREAM_BATCH_IDS`。勾选只来自已加载的行，到这个量级已是误操作。 */
 const MAX_DELETE_IDS = 10_000
 
-/** 这些错误在发出任何 XDEL 之前就被拒了，表里的内容仍然准确，不必整体重读。 */
+/**
+ * 这些错误在发出任何 XDEL / XDELEX 之前就被拒了（能力不足要么是入口守卫拦下，要么是服务端不认这条命令），
+ * 表里的内容仍然准确，不必整体重读。
+ */
 const REJECTED_BEFORE_DELETE = new Set([
   'redis.stream_too_many_ids',
   'redis.stream_invalid_id',
+  'redis.capability_unsupported',
   'redis.readonly_write_rejected',
   'redis.connection_not_found',
 ])
+
+/** 带引用策略的删除（XDELEX）要 Redis 8.2（能力 streamRefPolicy）；不可用时走 `ui.confirm` + XDEL。 */
+const refPolicyBlocked = computed(() =>
+  capabilityBlockedReason(sessions.sessions.get(props.sessionId)?.capabilities, 'streamRefPolicy'),
+)
 
 /* ── 重读 ─────────────────────────────────────────────── */
 
 /** 表换了一批：旧的勾选与当前行都没有对应的行了。 */
 async function reload() {
+  groupsState.value = { status: 'loading' }
+  await Promise.all([reloadEntries(), loadGroups()])
+}
+
+/**
+ * 只重读条目，不动消费组：消费组页确认并删除中途失败时用 —— 那时消费组页自己在重读组表，
+ * 把组表切回 loading 会让消费组页整个闪成「正在读取」。
+ */
+async function reloadEntries() {
   epoch += 1
   loading.value = false
   entries.value = []
@@ -182,8 +213,7 @@ async function reload() {
   complete.value = false
   current.value = null
   checked.value = new Set()
-  groupsState.value = { status: 'loading' }
-  await Promise.all([loadMore(), loadGroups()])
+  await loadMore()
 }
 
 onMounted(reload)
@@ -275,6 +305,14 @@ function idsPreview(ids: string[]): string {
   return ids.length > 5 ? `${head}  …另 ${formatCount(ids.length - 5)} 条` : head
 }
 
+/** 删掉了的行从表里拿走，勾选与当前行里的也拿走。 */
+function dropRows(gone: ReadonlySet<string>) {
+  if (!gone.size) return
+  entries.value = entries.value.filter((entry) => !gone.has(entry.id))
+  checked.value = new Set([...checked.value].filter((id) => !gone.has(id)))
+  if (current.value !== null && gone.has(current.value)) current.value = null
+}
+
 async function deleteChecked() {
   if (props.readonly || deleting.value) return
   // 按表里的顺序取，确认框里列出的 ID 才和屏幕上一致
@@ -289,9 +327,31 @@ async function deleteChecked() {
   deleting.value = true
   try {
     // 确认前重读一次：警告要反映此刻的 PEL，不是打开这个 key 时的
-    const warning = warningOf(await loadGroups())
+    const state = await loadGroups()
+    const warning = warningOf(state)
     // 等待期间表被刷新或换了排序：勾选已经清空，不能再删一批屏幕上已经看不到勾选的行
     if (mine !== epoch) return
+
+    if (!refPolicyBlocked.value) {
+      // 有消费组（或不知道有没有）时策略才有区别，不论设置都弹带策略的对话框；
+      // 没有消费组时三种策略结果一样，同 XDEL 跟随 confirmDelete
+      const hasGroups = state.status !== 'ok' || state.groups.length > 0
+      if (settings.state.confirmDelete || warning || hasGroups) {
+        deleteTarget.value = { ids, warning }
+        return
+      }
+      let outcomes: StreamDeleteOutcome[]
+      try {
+        outcomes = await deleteStreamEntriesByPolicy(props.sessionId, props.keyName, ids, 'keepRef')
+      } catch (error) {
+        ui.notifyError(error, '删除失败')
+        if (!REJECTED_BEFORE_DELETE.has(toFault(error).code)) await reload()
+        return
+      }
+      onPolicyDeleted(ids, outcomes)
+      return
+    }
+
     // 有待确认消息（或者不知道有没有）时，不论设置都要确认：这句话必须被看到
     if (settings.state.confirmDelete || warning) {
       const ok = await ui.confirm({
@@ -315,10 +375,8 @@ async function deleteChecked() {
     }
 
     // 勾中的这些不论是被这次删掉、还是先一步被别处删掉，服务端上都已经没有了
-    const gone = new Set(ids)
-    entries.value = entries.value.filter((entry) => !gone.has(entry.id))
+    dropRows(new Set(ids))
     checked.value = new Set()
-    if (current.value !== null && gone.has(current.value)) current.value = null
     if (total.value !== null) total.value = Math.max(0, total.value - deleted)
 
     if (deleted < ids.length) {
@@ -334,6 +392,48 @@ async function deleteChecked() {
   } finally {
     deleting.value = false
   }
+}
+
+/** 带策略的删除对话框的快照：勾选的 ID（表里的顺序）与确认前重读得到的警告。 */
+const deleteTarget = shallowRef<{ ids: string[]; warning: string | null } | null>(null)
+
+/**
+ * XDELEX 成功：只移除真正不在了的行（`deleted`，以及 `missing` —— 已经被别处删掉，服务端上同样没有了），
+ * `referenced` 的条目还在，行留着。按 ID 移除，不看重读代数：对话框开着时表被重读过也一样对。
+ */
+function onPolicyDeleted(ids: string[], outcomes: StreamDeleteOutcome[]) {
+  deleteTarget.value = null
+  const counts = countOutcomes(outcomes)
+  dropRows(new Set(idsWithOutcome(ids, outcomes, ['deleted', 'missing'])))
+  checked.value = new Set()
+  if (total.value !== null) total.value = Math.max(0, total.value - counts.deleted)
+  const note = entryDeleteNote(counts)
+  ui.notify(note.level, note.title, note.detail)
+  emit('changedInPlace')
+}
+
+/** 对话框里已经写出了错误；可能已经删了一部分的（中途失败、超时）整体重读，对话框留着可以重试。 */
+function onPolicyDeleteFailed(code: string) {
+  if (!REJECTED_BEFORE_DELETE.has(code)) void reload()
+}
+
+/* ── 消费组页的确认并删除 ─────────────────────────────── */
+
+/**
+ * 消费组页的 XACKDEL 删掉了这些条目：已加载的行就地移除，不重读 —— 翻到第几页就是用户正在看的位置，
+ * 同 XDEL。计数重取 XLEN 而不是减去条数：确认并删除对条目早已不在的悬空引用同样回「删掉了」，
+ * 按条数减会多减。
+ */
+async function onEntriesDeletedByGroup(ids: string[]) {
+  dropRows(new Set(ids))
+  const mine = epoch
+  try {
+    const page = await getStreamEntries(props.sessionId, props.keyName, '+', '+', 1, false)
+    if (mine === epoch) total.value = page.total
+  } catch {
+    // 静默：行已经移除，计数差几条刷新就能对上
+  }
+  emit('changedInPlace')
 }
 
 /* ── XADD ─────────────────────────────────────────────── */
@@ -550,6 +650,8 @@ function onTrimmed(deleted: number) {
     :readonly="readonly"
     :groups-state="groupsState"
     :reload-groups="loadGroups"
+    @entries-deleted="onEntriesDeletedByGroup"
+    @entries-stale="reloadEntries"
   />
 
   <!-- Dlg 自带 Portal，放在哪儿都浮在最上层；放在子标签的条件外，切到消费组也不会把对话框卸掉 -->
@@ -559,6 +661,16 @@ function onTrimmed(deleted: number) {
     :key-name="keyName"
     @close="addOpen = false"
     @added="onAdded"
+  />
+  <StreamDeleteDialog
+    v-if="deleteTarget"
+    :session-id="sessionId"
+    :key-name="keyName"
+    :ids="deleteTarget.ids"
+    :pending-warning="deleteTarget.warning"
+    @close="deleteTarget = null"
+    @deleted="onPolicyDeleted"
+    @failed="onPolicyDeleteFailed"
   />
   <StreamTrimDialog
     v-if="trimOpen"

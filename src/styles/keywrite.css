@@ -31,10 +31,11 @@
 .keywrite-bytes .field-err { margin-top: 3px; }
 
 /* ============================================================
-   Stream 追加消息 / 裁剪 / 认领 / 批量认领 / 释放 / 新建消费组 / 设置读取位置对话框（StreamAddDialog、
-   StreamTrimDialog、StreamClaimDialog、StreamAutoclaimDialog、StreamNackDialog、StreamGroupCreateDialog、
-   StreamGroupSetIdDialog）
-   骨架与上面相同；裁剪多一行「方式」下的试算说明，认领、释放与两个组管理对话框借用同一套单选说明。
+   Stream 追加消息 / 裁剪 / 删除 / 认领 / 批量认领 / 释放 / 确认并删除 / 新建消费组 / 设置读取位置对话框
+   （StreamAddDialog、StreamTrimDialog、StreamDeleteDialog、StreamClaimDialog、StreamAutoclaimDialog、
+   StreamNackDialog、StreamAckDeleteDialog、StreamGroupCreateDialog、StreamGroupSetIdDialog）
+   骨架与上面相同；裁剪多一行「方式」下的试算说明，其余对话框与引用策略单选（StreamRefPolicyPicker）
+   借用同一套单选说明。
    ============================================================ */
 
 /* 试算与能力说明挂在单选项下面，左缩进对齐单选框之后的文字（14px 圆点 + 8px 间距）。 */

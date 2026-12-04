@@ -81,23 +81,29 @@ pickle 与 Java 序列化永远不进这条路（安全边界），界面上靠 
 
 ## Stream
 
-### Stream 的消费组与 PEL 只能去 CLI 管
+### 追加消息超时后不敢重试
 
-*一个消费组卡着几百条待确认消息，持有它们的消费者早就下线了。想看是谁持有、认领给别的消费者或者直接确认掉，
-只能去 CLI。删条目时界面会警告「待确认消息会悬空」，但没有办法先把它们处理掉。*
+*在界面上追加一条消息，请求超时了。ID 用的是 `*`，再点一次可能写进两条，不点又不知道写没写进去。*
 
-条目的追加、删除、裁剪已经有了（[frontend/stream-viewer](frontend/stream-viewer.md)），消费组页只读、只有
-`XINFO GROUPS` 的四个字段。剩下的分两层：
+现在的做法是不做「结果待确认」、由用户自己判断（[frontend/stream-viewer](frontend/stream-viewer.md)「不做」）：`*` 的新 ID
+由服务端生成，超时就拿不到，没有可核对的东西。Redis 8.6 的 `XADD … IDMP <pid> <iid>` / `IDMPAUTO <pid>` 让服务端按生产者与
+消息 ID 去重，重试就是安全的（[Stream 幂等](https://redis.io/docs/latest/develop/data-types/streams/idempotency/)）。
+按能力开放，不可用时保持现状；`pid` 用什么（每个会话一个，还是让用户填）要先定。
 
-- **v2**：查看与管理消费组——`XINFO CONSUMERS`、`XPENDING` 明细、创建 / 删除消费组、设置 group ID、删除消费者。
-- **v3**：恢复与清理工作流：`XACK`、`XAUTOCLAIM`、Redis 8.2 的 `XACKDEL` / `XDELEX`、8.8 的 `XNACK`；
-  以及 8.2 给 `XADD` / `XTRIM` 加的 `KEEPREF` / `DELREF` / `ACKED`，能从根上处理「删条目让 PEL 悬空」。
-  必须清楚标明会改变 PEL 或删除消息。
+### 看不到正在流入的消息
 
-`XADD` 高级选项按能力开放：8.2 引用清理策略；8.6 `IDMP` / `IDMPAUTO` 幂等生产；
-如果以后提供实时 `XREAD` / `XREADGROUP`，8.10 的 `MAXCOUNT` / `MAXSIZE` 限制总回复。
-参考：[Stream 幂等](https://redis.io/docs/latest/develop/data-types/streams/idempotency/)、
-[XREADGROUP](https://redis.io/docs/latest/commands/xreadgroup/)
+*排查消费者为什么没收到消息：想盯着一个 Stream 看新消息进来，或者以某个消费组的身份读一条试试，只能去 CLI 开 `XREAD BLOCK`。*
+
+查看器只有按 ID 区间的分页，刷新才看得到新条目。实时读要阻塞，得走 `open_dedicated_client`（同 Monitor / 订阅，
+不设响应超时）；以消费组身份读（`XREADGROUP`）会把消息记进 PEL，是写操作，只读会话不给。8.10 的 `MAXCOUNT` / `MAXSIZE`
+能限制一次回复的总量，大消息流里有用，按能力开放（[XREADGROUP](https://redis.io/docs/latest/commands/xreadgroup/)）。
+
+### 从待确认消息跳到条目
+
+*消费组里有一条投递了十几次还没确认的消息，想看它的内容：记下 ID、切到条目页、一页页往回翻去找。*
+
+PEL 里的 ID 可能早已不在已加载的条目页里，跳过去要按 ID 重新定位分页（从那个 ID 起读一页，而不是在已加载的行里找），
+条目也可能早已被删掉、只剩一条悬空引用，这时要说清楚而不是停在一张空表上。
 
 ## ZSet 的 Geo 子模式
 

@@ -1,14 +1,14 @@
 # Stream 查看器
 
-覆盖：`src/components/keys/viewers/StreamViewer.vue`、`src/components/keys/viewers/StreamGroupsPanel.vue`、`src/components/dialogs/StreamAddDialog.vue`、`src/components/dialogs/StreamTrimDialog.vue`、`src/components/dialogs/StreamClaimDialog.vue`、`src/components/dialogs/StreamConsumerPicker.vue`、`src/components/dialogs/StreamAutoclaimDialog.vue`、`src/components/dialogs/StreamNackDialog.vue`、`src/components/dialogs/StreamGroupCreateDialog.vue`、`src/components/dialogs/StreamGroupSetIdDialog.vue`、`src/lib/streamWrite.ts`、`src/lib/streamGroups.ts`、`src/lib/format.ts`（`formatDuration`）、`src/components/keys/KeyTab.vue`（`onChanged`、`onChangedInPlace`、`vanished`）、`src/styles/table.css`（`.stream-fields`、`.stream-groups-error`、`.sg-*`）、`src/styles/keywrite.css`（`.streamtrim-*`、`.streamclaim-*`、`.streamautoclaim-*`、`.streamnack-*`、`.streamgroup-*`）
+覆盖：`src/components/keys/viewers/StreamViewer.vue`、`src/components/keys/viewers/StreamGroupsPanel.vue`、`src/components/dialogs/StreamAddDialog.vue`、`src/components/dialogs/StreamTrimDialog.vue`、`src/components/dialogs/StreamDeleteDialog.vue`、`src/components/dialogs/StreamAckDeleteDialog.vue`、`src/components/dialogs/StreamRefPolicyPicker.vue`、`src/components/dialogs/StreamClaimDialog.vue`、`src/components/dialogs/StreamConsumerPicker.vue`、`src/components/dialogs/StreamAutoclaimDialog.vue`、`src/components/dialogs/StreamNackDialog.vue`、`src/components/dialogs/StreamGroupCreateDialog.vue`、`src/components/dialogs/StreamGroupSetIdDialog.vue`、`src/lib/streamWrite.ts`、`src/lib/streamGroups.ts`、`src/lib/format.ts`（`formatDuration`）、`src/components/keys/KeyTab.vue`（`onChanged`、`onChangedInPlace`、`vanished`）、`src/styles/table.css`（`.stream-fields`、`.stream-groups-error`、`.sg-*`）、`src/styles/keywrite.css`（`.streamtrim-*`、`.streamclaim-*`、`.streamautoclaim-*`、`.streamnack-*`、`.streamgroup-*`）
 
 条目按 ID 区间分页，端点与 `XREVRANGE` 的反序由后端处理，见 [backend/ipc-contract](../backend/ipc-contract.md)
 「参数形状按分页语义」。三个写命令（`XADD` / `XDEL` / `XTRIM`）的后端约定见同文「Stream 写命令」，
 消费组页用的四个读命令见同文「Stream 消费组读取」，确认与认领（`XACK` / `XCLAIM`）见同文「Stream 确认与认领」，
 组管理（`XGROUP CREATE` / `DESTROY` / `SETID` / `DELCONSUMER`）见同文「Stream 组管理」，批量认领闲置消息与释放
-（`XAUTOCLAIM` / `XNACK`）见同文「Stream 恢复」。
+（`XAUTOCLAIM` / `XNACK`）见同文「Stream 恢复」，带引用策略的删除（`XACKDEL` / `XDELEX` / `XTRIM` 的策略）见同文「Stream 引用策略」。
 
-写入口（追加消息、裁剪、删除勾选，消费组页的确认、认领、释放、批量认领与组管理）在只读会话下置灰并写明「该连接为只读模式」，不隐藏；
+写入口（追加消息、裁剪、删除勾选，消费组页的确认、认领、释放、确认并删除、批量认领与组管理）在只读会话下置灰并写明「该连接为只读模式」，不隐藏；
 只读依据只认会话，见 [backend/sessions](../backend/sessions.md)「只读属于会话」。
 
 ## 字段级选中
@@ -42,7 +42,8 @@
 条目总数是后端随每一页带回的 `XLEN`（`StreamPage.total`），不是「已加载数 +」。
 子标签的计数在第一页回来之前退回已加载数，没读完时带 `+`；工具条写「已加载 N / 共 M」。
 
-写操作之后计数各自更新，不等重读：`XDEL` 减去后端返回的实际删除数；`XADD` 用取回新条目那一页的 `XLEN`，
+写操作之后计数各自更新，不等重读：`XDEL` 减去后端返回的实际删除数，`XDELEX` 减去结局是 `deleted` 的条数，
+消费组页的 `XACKDEL` 重取 `XLEN`（见「确认并删除」）；`XADD` 用取回新条目那一页的 `XLEN`，
 取回失败时 +1（新条目已经由某次续页带回表里时不加：那一页的 `XLEN` 已经算上了它）。
 
 ## 消费组读不到不等于没有
@@ -119,7 +120,9 @@
 
 - **改筛选、刷新、换组、回到未选中都清空勾选**（PEL 表换了一批），「加载更多」不清。
 - 有勾选时表下方出现 `.dt-bulkbar`：「已选 N 条」「仅限已加载的 N 条」、「认领给…」、「释放…」（见「释放」）、
-  `dangerSolid` 的「确认 N 条」、「取消选择」。只读会话下勾选照常可用，写按钮置灰并写「该连接为只读模式」。
+  「确认并删除…」（见「确认并删除」）、`dangerSolid` 的「确认 N 条」、「取消选择」。只读会话下勾选照常可用，写按钮置灰并写「该连接为只读模式」。
+  「释放…」「确认并删除…」因能力不可用而置灰时，勾选条下面一个入口一行写出「「入口」不可用：reason」（`.sg-blocked-notes`），
+  见 [backend/capabilities](../backend/capabilities.md)「功能入口守卫」。
   一次至多 `MAX_PEL_WRITE_IDS` 条（与后端同一个上限）。
 - 这些操作都只发勾中的 ID，按表里的顺序；确认框与对话框里列出的 ID 与屏幕一致。
 
@@ -172,7 +175,8 @@
 组详情头的「认领闲置消息…」打开 `StreamAutoclaimDialog`：按闲置时间扫**整个组**的 PEL（`XAUTOCLAIM … JUSTID`），
 不看勾选。PEL 有几十万条时不可能先勾再认领，这是「某个消费者挂了，把它手上积压的转给别人」的那条路。
 
-- 依赖能力 `xautoclaim`：不可用时入口置灰，悬停原样显示后端的 `reason`（挂在外层，禁用的按钮收不到悬停）。
+- 依赖能力 `xautoclaim`：不可用时入口置灰，详情头下面一行原样写出后端的 `reason`（`.sg-blocked-notes`）；
+  悬停同样显示（挂在外层，禁用的按钮收不到悬停）。
 - **目标消费者**同「认领」（`StreamConsumerPicker`），默认选第一个已有的。
 - **最小闲置时间必填**（数字 + 秒 / 分钟 / 小时，`parseMinIdle`）：填 0 会把正在被处理的消息也抢过来，
   原持有者处理完再确认时消息已经在别人手里，所以要用户自己写出来；填 0 时说明里写出这个后果。
@@ -188,7 +192,7 @@
 
 ### 释放
 
-待确认勾选条的「释放…」打开 `StreamNackDialog`（`XNACK`）。依赖能力 `xnack`（Redis 8.8 起）：不可用时置灰，悬停原样显示 `reason`。
+待确认勾选条的「释放…」打开 `StreamNackDialog`（`XNACK`）。依赖能力 `xnack`（Redis 8.8 起）：不可用时置灰，勾选条下面写出 `reason`。
 打开时把勾中的行与当前组拍成快照，理由同「认领」。
 
 三种模式只差在投递次数，选项下面写出它变成多少（`NACK_MODES`）：
@@ -207,6 +211,51 @@
   已经释放过、还没人认领的再释放一次照样计。
 - 后端中途失败（`redis.stream_nack_partial`）时重读；重复释放不是无害的——「不计为失败」每次都会再减一次投递次数，
   文案提示重新加载后只勾没释放的（已释放的持有者为空）。
+
+## 引用策略
+
+`XDEL` 与不带策略的 `XTRIM` 只删条目，被删的消息如果还在某个组的待确认列表里，引用就悬空了（见「消费组警告」）。
+8.2 起删除可以带一个引用策略，三个入口共用一个单选组件 `StreamRefPolicyPicker`，每一项下面写出后果：
+
+| 入口 | 命令 | 能力 | 选项（文案） | 默认 |
+|---|---|---|---|---|
+| 条目页「删除勾选」 | `XDELEX` | `streamRefPolicy` | `ENTRY_REF_POLICIES` | `keepRef` |
+| 条目页「裁剪…」 | `XTRIM … POLICY` | `streamRefPolicy` | `ENTRY_REF_POLICIES` | `keepRef` |
+| 待确认消息「确认并删除…」 | `XACKDEL` | `xackdel` | `ACK_REF_POLICIES` | `acked` |
+
+- **同一个策略，两套文案。** 条目页说的是对「所有消费组」引用的处理；确认并删除先在这个组里确认，三者只差在条目删不删、
+  **其他组**的引用怎么办，所以文案写对其他组的影响。
+- **条目页默认 `keepRef`**：与能力不可用时的 `XDEL` / 不带策略的 `XTRIM` 行为一致，有没有这项能力，默认删出来的结果都一样。
+  **确认并删除默认 `acked`**：三者里唯一不动其他组的——别的组还没处理完的消息既不会悬空，也不会被一并丢弃。
+- 「还有引用」包括还没投递给某个组的条目，不只是 PEL 里的，见 [backend/ipc-contract](../backend/ipc-contract.md)「Stream 引用策略」。
+- **结果按逐 ID 的结局计数写出**（`countOutcomes`）：删了几条、几条因为还有引用没删、几条已不存在。有条目已经不在、
+  或一条都没删时用 `warn`；只是按 `acked` 留下了还有引用的，那是用户选的结果，照常 `ok` 并在正文里说出条数（`outcomeLevel`）。
+- 能力未知时禁用（理由见 [backend/capabilities](../backend/capabilities.md)「三态与 `usable`」）。
+
+### 确认并删除
+
+待确认勾选条的「确认并删除…」打开 `StreamAckDeleteDialog`（`XACKDEL`）：在这个组里确认，再按策略删除条目。
+入口是普通样式，执行按钮 `dangerSolid`「确认并删除 N 条」；打开时把勾中的行、当前组与「另有几个组」拍成快照，理由同「认领」。
+
+- 「在这个组」一节写确认的后果（同「确认」：不再投递给这个组的任何消费者，不可撤销），三种策略都会先确认。
+- 「条目与其他组」一节写出这个 Stream 另有几个消费组；没有其他组时说明三种策略的结果相同。
+
+| 选项 | 策略 | 对其他组 |
+|---|---|---|
+| 只删其他组也都已确认的（默认） | `acked` | 不受影响；还有组没读到或没确认的，在这个组确认掉、条目留着 |
+| 确认并删除，保留其他组的引用 | `keepRef` | 引用留着悬空，那些组的消费者之后认领到的是空条目 |
+| 确认并删除，移除其他组的引用 | `delRef` | 引用一并移除，那些组还没处理完的这些消息不会再投递 |
+
+- 页脚写「删除的条目不可恢复」与命令形状 `XACKDEL <key> <组> <策略> IDS <N> <N 个 ID>`。
+- 结果（`ackDeleteNote`）：`deleted` 与 `referenced` 都在这个组确认掉了，标题写「已确认并删除 N 条」或
+  「已确认 N 条，删除其中 M 条」；`missing` 是这个组的待确认列表里本来就没有的，既没确认也没删，多半是刚被别处确认了。
+- 成功后走 `reloadAfterWrite`。`XACKDEL` 对不存在的组不报错、逐个回 `missing`，组没了同样由重读组表认出来。
+- **条目页里真正删掉的行就地移除**（`entriesDeleted` → `onEntriesDeletedByGroup`），而不是标记「需要刷新」：结局逐 ID 说出了
+  哪些条目没了，就地移除与条目页自己的 `XDEL` 同一个做法，用户翻到的位置不丢；标记刷新则要用户回去自己点一次，
+  在那之前表里留着已经删掉的行。只移除 `deleted`：`missing` 说的是这个组的 PEL 里没有，条目在不在不知道；`referenced` 的条目还在。
+  计数重取 `XLEN` 而不是减去条数：对条目早已不在的悬空引用，`XACKDEL` 同样回「删掉了」，按条数减会多减。
+- 失败同「释放」（`pelDialogFailed`）；可能已经删了一部分的（中途失败 `redis.stream_ack_delete_partial`、超时）另外让条目页
+  只重读条目（`entriesStale` → `reloadEntries`）：哪些行还在说不准。不动组表的读取状态——切回 loading 会让消费组页整个闪成「正在读取」。
 
 ## 组管理
 
@@ -293,14 +342,26 @@
 - 有勾选时出现 `.dt-bulkbar`：「已选 N 条」「仅限已加载的 N 条」、`dangerSolid` 的「删除 N 条消息」、「取消选择」。
   勾的只可能是已加载的行，这与 [batch](batch.md)「已加载不等于全部匹配」同理。
 - 只读会话下勾选照常可用，只有删除按钮置灰。
-- 删除前**重读一次消费组**：警告要反映此刻的 PEL，不是打开这个 key 时的。确认框跟随设置 `confirmDelete`，
-  与 Hash / Set 的单条删除一致；**有消费组警告时不论设置都弹确认**，这句话必须被看到。
+- 删除前**重读一次消费组**：警告要反映此刻的 PEL，不是打开这个 key 时的。
   警告用这次重读自己的结论，不读共享状态：等待期间若被刷新抢先，共享状态还是「读取中」，会被当成没有警告。
   等待期间表被刷新或换了排序（`epoch` 变了）就放弃删除：勾选已被清空，屏幕上看不到要删的是哪些。
-- 成功后从表里移除**全部**勾中的 ID：返回数小于勾选数，说明差额已经被别处删掉，服务端上同样不在了。
+- 失败时**整体重读**：后端分块发，中途失败时前面的块已经删了（第一块超时也可能已在服务端执行），
+  表里哪些还在说不准。发送前就被拒的错误（ID 过多或不合法、能力不足、只读、连接不存在）不重读，表仍然准确。
+
+按能力 `streamRefPolicy` 走两条路：
+
+| 能力 | 确认 | 命令 |
+|---|---|---|
+| 不可用 | `ui.confirm`，跟随设置 `confirmDelete`；**有消费组警告时不论设置都弹**，这句话必须被看到 | `XDEL` |
+| 可用 | `StreamDeleteDialog`（带策略单选，见「引用策略」）：有消费组（或读取失败）、有警告、或 `confirmDelete` 开着时弹；三者都不满足时直接按 `keepRef` 删 | `XDELEX` |
+
+- 可用时**有消费组就不论设置都弹**：策略只在有消费组时才有区别，没有组时三种结果一样，才跟随 `confirmDelete`。
+- `StreamDeleteDialog` 的警告只在选 `keepRef` 时显示，后面接一句指向 `delRef`（「要连引用一起移除，选……」）：悬空只在保留引用时发生。
+  页脚摆出命令形状 `XDELEX <key> <策略> IDS <N> <N 个 ID>`；失败写在对话框里、不关窗，可能已经删了一部分的照样整体重读。
+- `XDEL` 成功后从表里移除**全部**勾中的 ID：返回数小于勾选数，说明差额已经被别处删掉，服务端上同样不在了。
   差额用 `warn` 通知说出来。
-- 失败时**整体重读**：后端分块发 `XDEL`，中途失败时前面的块已经删了（第一块超时也可能已在服务端执行），
-  表里哪些还在说不准。发送前就被拒的错误（ID 过多或不合法、只读、连接不存在）不重读，表仍然准确。
+- `XDELEX` 成功后只移除结局是 `deleted` 与 `missing`（已经被别处删掉）的行，`referenced` 的条目还在、行留着；
+  通知按结局计数（`entryDeleteNote`）。按 ID 移除，不看重读代数：对话框开着时表被重读过也一样对。
 
 ## 追加消息
 
@@ -344,15 +405,18 @@
 - `MINID` 的阈值接受 `<ms>` 或 `<ms>-<seq>`（`parseMinId`），只写毫秒时服务端按 `<ms>-0` 处理；该 ID 本身保留。
 - `MINID` 依赖能力 `xtrimMinId`：不可用时该选项置灰，提示原样用后端的 `reason`，
   见 [backend/capabilities](../backend/capabilities.md)「功能入口守卫」。
+- 「消费组里的引用」一节：能力 `streamRefPolicy` 可用时是策略单选（`ENTRY_REF_POLICIES`，默认 `keepRef`，见「引用策略」），
+  不可用时只写后端的 `reason`、不发策略。选 `acked` 时 `MAXLEN` 的试算只能给上限（同近似模式），试算句后面说明
+  「还有消费组没确认的跳过，裁剪后可能仍多于保留条数」——`acked` 跳过还有引用的条目，不在第一条处停住。
 - 近似（`~`）可选，默认精确：界面上的裁剪要可预期，`~` 的价值在高频写入路径上，不在这里。
 - 页脚用 `.bulk-cmd` 摆出命令形状（同 [batch](batch.md)「危险写在按钮上」），与后端实际发出的一致——
-  精确模式不带运算符，理由见 [backend/ipc-contract](../backend/ipc-contract.md)「Stream 写命令」。
+  精确模式不带运算符，理由见 [backend/ipc-contract](../backend/ipc-contract.md)「Stream 写命令」；策略写在阈值之后。
 - 执行按钮 `dangerSolid`，文案写明后果（「删除最早的 N 条」「删除早于该 ID 的全部条目」）。
   **对话框本身就是确认**，不再叠一层 `ui.confirm`，同 [batch](batch.md)「不做」。
 
 ## 消费组警告
 
-`XDEL` 与 `XTRIM` 只删条目，不动消费组的 PEL：被删的消息如果还在某个组的待确认列表里，
+`XDEL` 与 `XTRIM`（以及 `keepRef` 策略）只删条目，不动消费组的 PEL：被删的消息如果还在某个组的待确认列表里，
 消费者之后 `XCLAIM` / `XAUTOCLAIM` 拿到的是空条目。所以删除确认框与裁剪对话框都带同一句警告（`pendingWarning`）：
 
 | 消费组状态 | 警告 |
@@ -363,6 +427,9 @@
 
 `pending` 是整个组的待确认数，不是「被删的这几条里有多少在 PEL 里」——后者要逐条查 `XPENDING`，警告只说可能性。
 
+能选引用策略时（「引用策略」），警告只在选 `keepRef` 时显示，后面接一句指向 `delRef`；选了 `delRef` / `acked`，
+引用不会悬空，这句话就不成立了。
+
 ## 写后刷新
 
 各查看器写成功后发 `changed`，KeyTab 转正预览页、重取元信息并递增 `revision` 让视图重挂——加载过的页与
@@ -372,6 +439,8 @@
 |---|---|---|---|
 | `XADD` | 取回并插入新条目，更新计数（见「追加消息」） | `changedInPlace` | 转正、重取元信息，不重挂 |
 | `XDEL` | 移除行，清掉勾选与失效的当前行，更新计数 | `changedInPlace` | 同上 |
+| `XDELEX` | 同 `XDEL`，只移除 `deleted` / `missing` 的行 | `changedInPlace` | 同上 |
+| 消费组页的 `XACKDEL` | 移除 `deleted` 的行，重取 `XLEN`（见「确认并删除」） | `changedInPlace` | 同上 |
 | `XTRIM` | 不处理 | `changed` | 转正、重取元信息、重挂 |
 
 `XTRIM` 走 `changed`：裁掉的是哪一段，表里算不出来（`MINID` 不知道条数，近似模式连 `MAXLEN` 的条数也不确定）。
@@ -394,9 +463,10 @@ Hash / List / Set / ZSet 删到空，key 随之消失，KeyTab 重取元信息�
   核对只能逐条比内容。与 List 追加（`push_list_item`）一致。显式 ID 重试是安全的，第二次会被判为过小。
 - **`<ms>-*` 半自动 ID、`XADD` 内联裁剪、`NOMKSTREAM`、`XTRIM LIMIT`。** 没有用户；它们要新版本服务端，
   按规则不预先登记能力（[backend/capabilities](../backend/capabilities.md)「不做」）。
-- **确认并删除、带引用策略的删除与裁剪**（`XACKDEL` / `XDELEX`，8.2）。见
-  [backlog](../backlog.md)「Stream 的消费组与 PEL 只能去 CLI 管」，设计在 [proposals/stream-groups](../proposals/stream-groups.md)。
-- **从 PEL 行跳到条目**：PEL 里的 ID 可能早已不在已加载的条目页里，跳过去要按 ID 重新定位分页。
+- **`XADD` 的 `KEEPREF` / `DELREF` / `ACKED`**：它们只作用于 `XADD` 的内联裁剪，而界面不做内联裁剪（上一条）。
+  `IDMP` 幂等生产与实时 `XREADGROUP` 留在 [backlog](../backlog.md)「Stream」。
+- **从 PEL 行跳到条目**：PEL 里的 ID 可能早已不在已加载的条目页里，跳过去要按 ID 重新定位分页，
+  见 [backlog](../backlog.md)「从待确认消息跳到条目」。
 - **`XCLAIM` 的 `IDLE` / `TIME` / `RETRYCOUNT` / `FORCE` / `LASTID`、`XNACK` 的 `RETRYCOUNT` / `FORCE`**：文档标明是内部参数，见
   [backend/ipc-contract](../backend/ipc-contract.md)「Stream 确认与认领」「Stream 恢复」。
 - **`XGROUP CREATECONSUMER`**：认领给一个新名字时 `XCLAIM` 自己会建；一个空消费者没有用处。

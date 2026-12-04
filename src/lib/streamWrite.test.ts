@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   compareStreamIds,
+  countOutcomes,
+  ENTRY_REF_POLICIES,
+  entryDeleteNote,
   estimateMaxLenTrim,
+  idsWithOutcome,
   insertStreamEntry,
   parseMaxLen,
   parseMinId,
@@ -163,5 +167,36 @@ describe('compareStreamIds', () => {
     expect(compareStreamIds('5-5', '5-5')).toBe(0)
     expect(compareStreamIds('9007199254740993-0', '9007199254740992-0')).toBe(1)
     expect(compareStreamIds('1-18446744073709551615', '1-18446744073709551614')).toBe(1)
+  })
+})
+
+describe('ref-policy deletes', () => {
+  it('defaults to keepRef, the same thing XDEL does', () => {
+    expect(ENTRY_REF_POLICIES.map((option) => option.value)).toEqual(['keepRef', 'delRef', 'acked'])
+  })
+  it('counts outcomes and picks ids by outcome in request order', () => {
+    const ids = ['1-1', '2-1', '3-1', '4-1']
+    const outcomes = ['deleted', 'referenced', 'missing', 'deleted'] as const
+    expect(countOutcomes(outcomes)).toEqual({ deleted: 2, referenced: 1, missing: 1 })
+    expect(idsWithOutcome(ids, outcomes, ['deleted', 'missing'])).toEqual(['1-1', '3-1', '4-1'])
+    expect(idsWithOutcome(ids, outcomes, ['deleted'])).toEqual(['1-1', '4-1'])
+  })
+  it('never removes a row whose outcome is unknown', () => {
+    expect(idsWithOutcome(['1-1', '2-1'], ['deleted'], ['deleted', 'missing'])).toEqual(['1-1'])
+  })
+  it('writes what was deleted, what was kept for references and what was already gone', () => {
+    expect(entryDeleteNote({ deleted: 3, referenced: 0, missing: 0 })).toEqual({
+      level: 'ok',
+      title: '已删除 3 条消息',
+      detail: undefined,
+    })
+    const kept = entryDeleteNote({ deleted: 2, referenced: 1, missing: 0 })
+    // 按 acked 留下的是用户选的结果，不是警告
+    expect(kept.level).toBe('ok')
+    expect(kept.detail).toContain('1 条还有消费组没读到或没确认')
+    const gone = entryDeleteNote({ deleted: 1, referenced: 0, missing: 2 })
+    expect(gone.level).toBe('warn')
+    expect(gone.detail).toContain('2 条已经不存在')
+    expect(entryDeleteNote({ deleted: 0, referenced: 3, missing: 0 }).level).toBe('warn')
   })
 })

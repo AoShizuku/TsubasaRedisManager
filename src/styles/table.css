@@ -147,6 +147,12 @@ button.dt-fttl:hover { background: var(--bg-active); }
               overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 包住可能被能力挡住的按钮，承载悬停说明（禁用的按钮收不到悬停）；inline-flex 不多出行高 */
 .sg-gate { display: inline-flex; flex: none; }
+/* 因能力不可用而置灰的入口，原因写在看得见的地方：组详情头下面、勾选操作条下面，一个入口一行。
+   同底色、不加上边线。悬停说明只是补充 —— 见 doc/backend/capabilities.md「功能入口守卫」 */
+.sg-blocked-notes { flex: none; display: flex; flex-direction: column; gap: 2px; padding: 0 12px 6px;
+                    font-size: var(--fs-11); color: var(--fg-4); background: var(--bg-subtle); overflow-wrap: anywhere; }
+/* 详情头自带下边线，这一条接在线下面，所以自己留上边距、再画一条下边线 */
+.sg-blocked-notes.is-head { padding-top: 4px; border-bottom: 1px solid var(--bd); }
 /* XNACK FATAL 的标记：状态词，界面字体 */
 .sg-fatal { font-size: var(--fs-11); font-weight: 500; color: var(--warn); white-space: nowrap; }
 

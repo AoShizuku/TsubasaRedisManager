@@ -4,6 +4,7 @@ import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import Seg from '@/components/ui/Seg.vue'
 import VirtualTable, { type Column } from '@/components/ui/VirtualTable.vue'
+import StreamAckDeleteDialog from '@/components/dialogs/StreamAckDeleteDialog.vue'
 import StreamAutoclaimDialog from '@/components/dialogs/StreamAutoclaimDialog.vue'
 import StreamClaimDialog from '@/components/dialogs/StreamClaimDialog.vue'
 import StreamGroupCreateDialog from '@/components/dialogs/StreamGroupCreateDialog.vue'
@@ -22,6 +23,7 @@ import { capabilityBlockedReason } from '@/lib/capabilities'
 import { formatCount, formatDuration } from '@/lib/format'
 import { base64Of, textOf } from '@/lib/redisText'
 import {
+  ackDeleteNote,
   ackShortfallNote,
   claimShortfallNote,
   formatInactive,
@@ -40,11 +42,13 @@ import {
   STREAM_NO_GROUP,
   type GroupsState,
 } from '@/lib/streamGroups'
+import { countOutcomes, idsWithOutcome } from '@/lib/streamWrite'
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
 import type {
   StreamConsumer,
+  StreamDeleteOutcome,
   StreamGroup,
   StreamNackMode,
   StreamPendingEntry,
@@ -52,9 +56,9 @@ import type {
 } from '@/types/ipc'
 
 /**
- * Stream 的消费组页：组表 + 选中组的详情（消费者、待确认消息），待确认消息上的确认、认领与释放，
- * 批量认领闲置消息，以及组管理（新建、设置读取位置、删除组、删除消费者）。
- * 见 doc/frontend/stream-viewer.md「消费组页」「确认与认领」「恢复」「组管理」。
+ * Stream 的消费组页：组表 + 选中组的详情（消费者、待确认消息），待确认消息上的确认、认领、释放与
+ * 确认并删除，批量认领闲置消息，以及组管理（新建、设置读取位置、删除组、删除消费者）。
+ * 见 doc/frontend/stream-viewer.md「消费组页」「确认与认领」「恢复」「确认并删除」「组管理」。
  *
  * 组表的状态归 StreamViewer：条目页删除与裁剪前要重读它来写警告。这里只读 `groupsState`，
  * 刷新时调 `reloadGroups`；选中的组与详情是这一页自己的。
@@ -67,6 +71,12 @@ const props = defineProps<{
   groupsState: GroupsState
   /** StreamViewer 的 `loadGroups`：返回这一次读到的结论，不切回 loading。 */
   reloadGroups: () => Promise<GroupsState>
+}>()
+const emit = defineEmits<{
+  /** 确认并删除删掉了这些条目：条目页把已加载的这几行移除，见 doc/frontend/stream-viewer.md「确认并删除」。 */
+  entriesDeleted: [ids: string[]]
+  /** 确认并删除中途失败：哪些条目已经删了说不准，条目页整体重读条目（不动消费组）。 */
+  entriesStale: []
 }>()
 
 const sessions = useSessionsStore()
@@ -197,12 +207,34 @@ const idleBlocked = computed(() =>
   capabilityBlockedReason(sessions.sessions.get(props.sessionId)?.capabilities, 'xpendingIdle'),
 )
 const idleFilter = computed(() => parseIdleFilter(idleText.value, idleUnit.value))
-/** 批量认领与释放各自依赖一项能力；不可用时入口置灰，原因原样用后端的 reason。 */
+/**
+ * 批量认领、释放、确认并删除各自依赖一项能力；不可用时入口置灰，原因原样用后端的 reason，
+ * 写在看得见的地方（`blockedNotes`），不只放在悬停提示里。
+ */
 const autoclaimBlocked = computed(() =>
   capabilityBlockedReason(sessions.sessions.get(props.sessionId)?.capabilities, 'xautoclaim'),
 )
 const nackBlocked = computed(() =>
   capabilityBlockedReason(sessions.sessions.get(props.sessionId)?.capabilities, 'xnack'),
+)
+const ackDeleteBlocked = computed(() =>
+  capabilityBlockedReason(sessions.sessions.get(props.sessionId)?.capabilities, 'xackdel'),
+)
+
+/**
+ * 被能力挡住的入口各写一行「「入口」不可用：reason」。只读会话下不写：那时入口本来就因为只读置灰，
+ * 再列一串能力原因是噪音。
+ */
+function blockedNotes(entries: [label: string, reason: string | null][]): string[] {
+  if (props.readonly) return []
+  return entries.flatMap(([label, reason]) => (reason ? [`「${label}」不可用：${reason}`] : []))
+}
+const headBlockedNotes = computed(() => blockedNotes([['认领闲置消息…', autoclaimBlocked.value]]))
+const bulkBlockedNotes = computed(() =>
+  blockedNotes([
+    ['释放…', nackBlocked.value],
+    ['确认并删除…', ackDeleteBlocked.value],
+  ]),
 )
 /** 生效的最小闲置时间。不可用时不带：能力在运行时降级后，已填的值不能再发出去。 */
 const minIdleMs = computed(() => (idleBlocked.value || !idleFilter.value.ok ? null : idleFilter.value.ms))
@@ -542,6 +574,50 @@ async function onNacked(released: number, mode: StreamNackMode) {
 function onNackFailed(code: string) {
   const target = nackTarget.value
   if (target) void pelDialogFailed(code, target.group, () => (nackTarget.value = null))
+}
+
+/* ── 确认并删除（XACKDEL） ─────────────────────────────── */
+
+/** 确认并删除对话框打开时的快照，理由同 `claimTarget`；另记打开时还有几个别的组，对话框据此写策略的影响。 */
+const ackDeleteTarget = shallowRef<{ group: StreamGroup; entries: StreamPendingEntry[]; otherGroups: number } | null>(
+  null,
+)
+
+function openAckDelete() {
+  const group = selectedGroup.value
+  if (props.readonly || ackDeleteBlocked.value || !group) return
+  const entries = checkedEntries.value
+  if (!entries.length || tooMany(entries.length, '确认并删除')) return
+  ackDeleteTarget.value = { group, entries, otherGroups: Math.max(0, groups.value.length - 1) }
+}
+
+/**
+ * 成功：真正删掉（`deleted`）的条目告诉条目页移除；`missing` 是这个组的待确认列表里没有，条目在不在不知道，
+ * `referenced` 的条目还在，这两种都不动条目页。之后照常重读组表、消费者、汇总与 PEL。
+ */
+async function onAckDeleted(outcomes: StreamDeleteOutcome[]) {
+  const target = ackDeleteTarget.value
+  ackDeleteTarget.value = null
+  if (!target) return
+  const removed = idsWithOutcome(
+    target.entries.map((entry) => entry.id),
+    outcomes,
+    ['deleted'],
+  )
+  if (removed.length) emit('entriesDeleted', removed)
+  if (!(await reloadAfterWrite(base64Of(target.group.name), textOf(target.group.name)))) return
+  const note = ackDeleteNote(countOutcomes(outcomes))
+  ui.notify(note.level, note.title, note.detail)
+}
+
+function onAckDeleteFailed(code: string) {
+  const target = ackDeleteTarget.value
+  if (!target) return
+  // 可能已经删了一部分条目（中途失败、超时）：条目页说不准哪些行还在，交给它整体重读
+  if (!REJECTED_BEFORE_PEL_WRITE.has(code) && code !== STREAM_NO_GROUP && code !== STREAM_KEY_MISSING) {
+    emit('entriesStale')
+  }
+  void pelDialogFailed(code, target.group, () => (ackDeleteTarget.value = null))
 }
 
 /** 批量认领对话框的组：它扫的是整个组的 PEL，不看勾选。对话框执行后不关（可能要「继续」）。 */
@@ -893,6 +969,9 @@ const cappedGroupsHeight = computed(
           </Btn>
           <Btn size="sm" variant="ghost" icon="x" icon-only title="收起详情" @click="clearSelection" />
         </div>
+        <div v-if="headBlockedNotes.length" class="sg-blocked-notes is-head">
+          <span v-for="note in headBlockedNotes" :key="note">{{ note }}</span>
+        </div>
 
         <!-- 消费者 -->
         <template v-if="segment === 'consumers'">
@@ -1069,6 +1148,15 @@ const cappedGroupsHeight = computed(
             <span class="sg-gate" :title="readonly ? '该连接为只读模式' : (nackBlocked ?? undefined)">
               <Btn size="sm" :disabled="readonly || acking || !!nackBlocked" @click="openNack">释放…</Btn>
             </span>
+            <!-- 入口是普通样式，危险色留给对话框里真正执行的按钮，同「释放…」 -->
+            <span
+              class="sg-gate"
+              :title="readonly ? '该连接为只读模式' : (ackDeleteBlocked ?? '确认这些消息，并按策略删除 Stream 里的条目')"
+            >
+              <Btn size="sm" icon="trash" :disabled="readonly || acking || !!ackDeleteBlocked" @click="openAckDelete">
+                确认并删除…
+              </Btn>
+            </span>
             <Btn
               size="sm"
               variant="dangerSolid"
@@ -1080,6 +1168,9 @@ const cappedGroupsHeight = computed(
               <span class="num">确认 {{ formatCount(checked.size) }} 条</span>
             </Btn>
             <Btn size="sm" variant="ghost" @click="checked = new Set()">取消选择</Btn>
+          </div>
+          <div v-if="checked.size && bulkBlockedNotes.length" class="sg-blocked-notes">
+            <span v-for="note in bulkBlockedNotes" :key="note">{{ note }}</span>
           </div>
         </template>
       </section>
@@ -1106,6 +1197,17 @@ const cappedGroupsHeight = computed(
       @close="nackTarget = null"
       @released="onNacked"
       @failed="onNackFailed"
+    />
+    <StreamAckDeleteDialog
+      v-if="ackDeleteTarget"
+      :session-id="sessionId"
+      :key-name="keyName"
+      :group-name="ackDeleteTarget.group.name"
+      :entries="ackDeleteTarget.entries"
+      :other-groups="ackDeleteTarget.otherGroups"
+      @close="ackDeleteTarget = null"
+      @done="onAckDeleted"
+      @failed="onAckDeleteFailed"
     />
     <StreamAutoclaimDialog
       v-if="autoclaimTarget"

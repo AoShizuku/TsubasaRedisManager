@@ -1,7 +1,14 @@
 import type { AppFault } from '@/api/invoke'
 import { base64Of } from './redisText'
 import { formatCount, formatDuration } from './format'
-import { compareStreamIds, parseStreamId } from './streamWrite'
+import {
+  compareStreamIds,
+  outcomeLevel,
+  parseStreamId,
+  type OutcomeCounts,
+  type OutcomeNote,
+  type RefPolicyOption,
+} from './streamWrite'
 import type { StreamGroup, StreamNackMode, StreamPendingEntry, StreamPendingSummary } from '@/types/ipc'
 
 /**
@@ -98,7 +105,7 @@ export function parseIdleFilter(text: string, unitMs: number): IdleFilter {
 export const MAX_PEL_WRITE_IDS = 10_000
 
 /**
- * 这些错误在发出任何 XACK / XCLAIM / XAUTOCLAIM / XNACK 之前就被拒了（能力不足要么是入口守卫拦下，
+ * 这些错误在发出任何 XACK / XCLAIM / XAUTOCLAIM / XNACK / XACKDEL 之前就被拒了（能力不足要么是入口守卫拦下，
  * 要么是服务端不认这条命令），服务端什么都没变，表仍然准确，不必重读。
  * 其余失败（含中途失败、超时）都可能已经写了一部分，要整体重读。
  */
@@ -211,6 +218,52 @@ export const NACK_MODES: readonly { value: StreamNackMode; label: string; effect
 export function nackShortfallNote(missing: number): string | null {
   if (missing <= 0) return null
   return `另外 ${formatCount(missing)} 条已经不在待确认列表里：可能刚被别处确认，没有释放。`
+}
+
+/**
+ * 待确认消息「确认并删除…」的三种策略（XACKDEL）。这个组里一律先确认，三者只差在条目删不删、
+ * **其他组**的引用怎么办，所以文案都写对其他组的影响。
+ *
+ * 默认 `acked`：三者里唯一不动其他组的 —— 别的组还没处理完的消息既不会悬空，也不会被一并丢弃。
+ */
+export const ACK_REF_POLICIES: readonly RefPolicyOption[] = [
+  {
+    value: 'acked',
+    label: '只删其他组也都已确认的',
+    effect: '其他消费组都已读到并确认的才删除；还有组没读到或没确认的，在这个组确认掉、条目留着，其他组不受影响。',
+  },
+  {
+    value: 'keepRef',
+    label: '确认并删除，保留其他组的引用',
+    effect: '条目一律删除；其他组待确认列表里对它们的引用留着，那些组的消费者之后认领到的是空条目。',
+  },
+  {
+    value: 'delRef',
+    label: '确认并删除，移除其他组的引用',
+    effect: '条目一律删除，并从所有组的待确认列表里移除对它们的引用：其他组还没处理完的这些消息一并丢弃，不会再投递。',
+  },
+]
+
+/**
+ * 确认并删除（XACKDEL）之后的通知。`deleted` 与 `referenced` 都在这个组里确认掉了，
+ * `missing` 是这个组的待确认列表里本来就没有：既没确认也没删。
+ */
+export function ackDeleteNote(counts: OutcomeCounts): OutcomeNote {
+  const acked = counts.deleted + counts.referenced
+  const parts: string[] = []
+  if (counts.referenced) {
+    parts.push(`${formatCount(counts.referenced)} 条已确认，但还有其他消费组没读到或没确认，按策略保留在 Stream 里。`)
+  }
+  if (counts.missing) {
+    parts.push(`${formatCount(counts.missing)} 条已经不在这个组的待确认列表里，没有确认也没有删除：可能刚被别处确认。`)
+  }
+  return {
+    level: outcomeLevel(counts),
+    title: counts.referenced
+      ? `已确认 ${formatCount(acked)} 条消息，删除其中 ${formatCount(counts.deleted)} 条`
+      : `已确认并删除 ${formatCount(counts.deleted)} 条消息`,
+    detail: parts.length ? parts.join('') : undefined,
+  }
 }
 
 /* ── 组管理 ───────────────────────────────────────────── */

@@ -156,6 +156,28 @@ key 标签页在窗口聚焦、倒计时归零时会自动重取元信息（[fro
 
 ## 会话与连接
 
+### CLI 里改连接状态的命令会弄坏整个会话
+
+*在可写连接的 CLI 里敲了 `MULTI` 忘了 `EXEC`，之后打开 key、保存值全都卡住或返回 `QUEUED`，侧栏看起来一切正常。*
+
+CLI 与功能路径共用会话的 executor（[backend/sessions](backend/sessions.md)「CLI 不能切库」）。切库那一类
+（`SELECT` / `RESET`）已经在 `execute_cli` 里拒了，但还有一批命令改的是连接级状态，同样会波及同一会话上的
+标签页与任务：
+
+| 命令 | 对共用连接的影响 |
+|---|---|
+| `MULTI`（以及 `WATCH`） | 之后功能路径的命令被排进事务队列而不执行，直到有人发 `EXEC` / `DISCARD` |
+| `SUBSCRIBE` / `PSUBSCRIBE` / `MONITOR` | 连接进入推送模式，正常的请求 / 应答全部失效 |
+| `CLIENT REPLY OFF` / `SKIP` | 服务端不再回复，下一条功能路径命令挂到响应超时 |
+| `HELLO 3` | 连接切到 RESP3，功能路径按 RESP2 写的解析可能读错回包 |
+| `AUTH` / `HELLO … AUTH` | 整个会话换成另一个 ACL 用户，功能路径的权限跟着变 |
+| `CLIENT SETNAME` / `TRACKING` / `NO-EVICT`，集群上的 `READONLY` / `READWRITE` | 改的是整个会话的连接属性，影响较轻 |
+
+要做的是按影响分档：前四行与切库同理在 `execute_cli` 里拒绝（订阅与 Monitor 有专门的标签页，走
+`open_dedicated_client`）；`AUTH` 要想清楚是拒绝还是引导去改连接配置；最后一行可以放行。
+表里的影响由读代码与协议推断，**未实测**（redis-rs 的多路复用连接对其中几条可能另有反应），
+做之前先逐条用 e2e 确认。
+
 ### 非 UTF-8 的 key 名扫不出来
 
 *库里只要有一个二进制 key 名，侧栏那一页就报错，同一页里的其他 key 也看不到。*

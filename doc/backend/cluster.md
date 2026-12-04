@@ -99,6 +99,8 @@ CROSSSLOT 是真的报错，MOVED 不是——这正是两件事的区别。
 批量 TTL 的集群用例：`tests/redis_phase5a.rs` 的 `cluster_batch_ttl_routes_each_page_to_the_node_it_came_from`
 与 `cluster_batch_ttl_falls_back_to_one_key_at_a_time_without_a_node`。导出与导入：`tests/redis_import_export.rs` 的
 `cluster_export_and_import_route_every_command_to_the_node_that_owns_the_key`，导出的模式与显式列表两条路、导入的逐行 `RESTORE` 都断言 `rejected_calls` 不变。
+非 UTF-8 的 key：`tests/redis_binary_keys.rs` 的 `cluster_batches_route_binary_keys_by_their_bytes`，批量 TTL 与批量删除按扫描给的落点整批发出，
+断言 `rejected_calls` 不变——落点与槽位都按原始字节算。
 
 ## 不做
 

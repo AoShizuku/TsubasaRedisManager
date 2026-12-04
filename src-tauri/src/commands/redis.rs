@@ -344,7 +344,8 @@ pub async fn redis_get_stream_pending_summary(
     values::get_stream_pending_summary(state.inner(), &connection_id, &key, &group_base64).await
 }
 
-/// PEL 明细，ID 区间分页（与条目分页同一个开区间语义）。`minIdleMs` 依赖能力 `xpendingIdle`。
+/// PEL 明细，ID 区间分页（与条目分页同一个开区间语义）。最小闲置由后端分批读出后筛，
+/// 一次调用的扫描量有上限，续页从返回的 `next` 接着读。
 #[tauri::command]
 pub async fn redis_get_stream_pending(
     state: State<'_, AppState>,
@@ -352,7 +353,7 @@ pub async fn redis_get_stream_pending(
     key: String,
     group_base64: String,
     query: values::StreamPendingQuery,
-) -> AppResult<Vec<values::StreamPendingEntry>> {
+) -> AppResult<values::StreamPendingPage> {
     values::get_stream_pending(state.inner(), &connection_id, &key, &group_base64, &query).await
 }
 

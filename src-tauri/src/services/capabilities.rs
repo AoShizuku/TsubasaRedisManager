@@ -131,7 +131,6 @@ pub enum CapabilityId {
     XtrimMinId,
     HashFieldTtl,
     HashSetEx,
-    XpendingIdle,
     Xautoclaim,
     Xnack,
     Xackdel,
@@ -273,21 +272,6 @@ const REGISTRY: &[Entry] = &[
             since: &[
                 (ServerFlavor::Redis, Since::Version(8, 0)),
                 (ServerFlavor::Valkey, Since::Version(9, 0)),
-            ],
-        },
-        when_unknown: WhenUnknown::Allow,
-    },
-    // 用户：Stream 消费组页 PEL 明细的「最小闲置时间」筛选（values.rs 的 `get_stream_pending`，
-    // `XPENDING … IDLE`）。未知时允许：不认 IDLE 的服务端（5.x / 6.0）按参数个数对整条 XPENDING
-    // 报语法错误，不会把阈值当成 ID 静默过滤错（并且会触发运行时降级）。
-    Entry {
-        id: CapabilityId::XpendingIdle,
-        label: "按闲置时间筛选待确认消息（XPENDING IDLE）",
-        criterion: Criterion::Argument {
-            command: "XPENDING",
-            since: &[
-                (ServerFlavor::Redis, Since::Version(6, 2)),
-                (ServerFlavor::Valkey, Since::Always),
             ],
         },
         when_unknown: WhenUnknown::Allow,
@@ -724,51 +708,6 @@ mod tests {
         ));
     }
 
-    /// IDLE 与 MINID 同在 6.2 加入：6.0 有 XPENDING 却不认这个参数。
-    #[test]
-    fn xpending_idle_starts_at_redis_6_2() {
-        use CapabilityState::{Supported, Unknown, Unsupported};
-        let cases = [
-            (
-                "redis_version:5.0.14
-",
-                Unsupported,
-            ),
-            (
-                "redis_version:6.0.20
-",
-                Unsupported,
-            ),
-            (REDIS_6, Supported),
-            (REDIS_8, Supported),
-            (VALKEY_8, Supported),
-            (KEYDB, Unknown),
-            (DRAGONFLY, Unknown),
-        ];
-        for (info, expected) in cases {
-            let idle = capability(
-                &ServerIdentity::parse(info),
-                &all_listed(),
-                CapabilityId::XpendingIdle,
-            );
-            assert_eq!(idle.state, expected, "{info}: {}", idle.reason);
-            // 没登记的实现照常尝试：不支持时服务端对整条命令报语法错误
-            assert_eq!(idle.usable, expected != Unsupported, "{info}");
-        }
-        let redis5 = ServerIdentity::parse(
-            "redis_version:5.0.14
-",
-        );
-        assert_eq!(
-            capability(&redis5, &all_listed(), CapabilityId::XpendingIdle).reason,
-            "Redis 5.0.14，按闲置时间筛选待确认消息（XPENDING IDLE）需要 Redis 6.2 及以上"
-        );
-        assert!(looks_unsupported(
-            CapabilityId::XpendingIdle,
-            "ERR syntax error"
-        ));
-    }
-
     /// 命令级判据：只看 COMMAND INFO，与版本号无关。XAUTOCLAIM 是 6.2 加的，XNACK 是 Redis 8.8 加的。
     #[test]
     fn xautoclaim_and_xnack_follow_command_info() {
@@ -956,7 +895,6 @@ mod tests {
                 "XTRIM",
                 "HPERSIST",
                 "HSETEX",
-                "XPENDING",
                 "XAUTOCLAIM",
                 "XNACK",
                 "XACKDEL",
@@ -969,7 +907,6 @@ mod tests {
             info.clone(),
             info.clone(),
             redis::Value::Nil,
-            info.clone(),
             info.clone(),
             info.clone(),
             info.clone(),
@@ -987,7 +924,6 @@ mod tests {
                 "XTRIM",
                 "HPERSIST",
                 "HSETEX",
-                "XPENDING",
                 "XAUTOCLAIM"
             ])
         );
@@ -1007,7 +943,6 @@ mod tests {
             info.clone(),
             info.clone(),
             redis::Value::Nil,
-            info.clone(),
             info.clone(),
             info.clone(),
             info.clone(),

@@ -198,7 +198,6 @@ export const CAPABILITY_IDS = {
   xtrimMinId: 'xtrimMinId',
   hashFieldTtl: 'hashFieldTtl',
   hashSetEx: 'hashSetEx',
-  xpendingIdle: 'xpendingIdle',
   xautoclaim: 'xautoclaim',
   xnack: 'xnack',
   xackdel: 'xackdel',
@@ -511,12 +510,24 @@ export interface StreamPendingSummary {
 export interface StreamPendingEntry {
   id: string
   consumer: RedisText
+  /** 闲置毫秒数。被 XNACK 释放、还没被人认领的是 -1。 */
   idleMs: number
   /**
    * 投递次数。可能是 `LLONG_MAX`（`XNACK FATAL` 的标记），超出 `Number.MAX_SAFE_INTEGER`，
    * 到 JS 里已经失真，不要当精确数字展示。
    */
   deliveries: number
+}
+
+/** `redis_get_stream_pending` 的一页。 */
+export interface StreamPendingPage {
+  entries: StreamPendingEntry[]
+  /**
+   * 这次扫描到的最后一个 ID：下一页以 `(${next}` 为 `start` 接着读；区间已经扫完时为 null。
+   * 按闲置筛选时一次调用的扫描量有上限，页可能不满甚至是空的而 `next` 不是 null ——
+   * 读没读完只看它，不看这页满没满。
+   */
+  next: string | null
 }
 
 /** `redis_stream_autoclaim` 的结果。 */
@@ -551,14 +562,14 @@ export type StreamDeleteOutcome = 'deleted' | 'missing' | 'referenced'
 
 /** `redis_get_stream_pending` 的查询：ID 区间 + 筛选，改筛选即重读。 */
 export interface StreamPendingQuery {
-  /** `-` / `+` / ID；续页从上一批最后一个 ID 开排他：`(${lastId}`。 */
+  /** `-` / `+` / ID；续页从上一页的 `next` 开排他：`(${next}`。 */
   start: string
   end: string
   /** 1 … 1000，越界后端报 `redis.stream_invalid_count`。 */
   count: number
   /** 只看这个消费者持有的：`base64Of(consumer.name)`。 */
   consumerBase64?: string | null
-  /** `XPENDING … IDLE`，依赖能力 xpendingIdle。 */
+  /** 只看闲置至少这么久的（毫秒）。后端分批读出后自己筛，所有版本可用；0 与不给等价。 */
   minIdleMs?: number | null
 }
 

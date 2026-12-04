@@ -83,8 +83,6 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
   挡住的代价只是少一组操作。Hash 保存不看它的 `usable` 而看 `state`，见「Hash 保存」。
 - `hashSetEx` 未知时允许：不认 `HSETEX` 的服务端报 unknown command 或语法错误，不会静默清掉字段 TTL
   （并且会触发运行时降级）。
-- `xpendingIdle` 未知时允许：不认 `IDLE` 的服务端（5.x / 6.0）按参数个数对整条 `XPENDING` 报语法错误，
-  不会把阈值当成 ID 静默过滤错（并且会触发运行时降级）。
 - `xautoclaim`、`xnack` 未知时允许：命令级判据，不认这条命令的服务端对整条命令报 unknown command，
   不会认领错或释放错东西（并且会触发运行时降级）。
 - `xackdel`、`streamRefPolicy` 未知时禁用：不认的服务端同样只会大声报错，但用户选了 `acked` 是因为预期它
@@ -116,16 +114,16 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
 
 **「显示 `reason`」是写在看得见的地方**：置灰的控件旁边或下面一行原样写出它，悬停提示只是补充。禁用的控件收不到悬停
 （要包一层外壳才挂得上 `title`），而且悬停要用户先想到去试；看不出为什么灰，用户只会以为是坏了。对话框里的选项写在选项下面
-（`StreamTrimDialog` 的「删除早于」与引用策略），工具条与操作条上的按钮写在那一条下面，一个入口一行（消费组页的
-`.sg-blocked-notes`）。只读会话下不写能力原因：那时入口本来就因为只读置灰。现有的守卫点：
+（`StreamTrimDialog` 的「删除早于」与引用策略），工具条与操作条上的按钮写在那一条下面，一个入口一行「「入口」不可用：reason」
+（`layout.css` 的 `.blocked-notes`；消费组页、`ListViewer`、`StringViewer` 共用）。只读会话下不写能力原因：那时入口本来就因为
+只读置灰。现有的守卫点：
 
 | 能力 | 后端入口 | 界面 |
 |---|---|---|
 | `expireConditions` | `start_batch_ttl_task`（带条件时，试算也拦） | `BatchTtlDialog` 条件区置灰，提示用 `reason` |
-| `scripting` | `create_key`、`delete_list_item`、克隆的 `prepare`（源与目标） | `KeyWriteDialog` 横幅与提交按钮；`ListViewer` 删除按钮 |
-| `setKeepTtl` | `set_string_value`，见下一节 | `StringViewer` 保存按钮（仅在它与 `scripting` 都不可用时置灰） |
+| `scripting` | `create_key`、`delete_list_item`、克隆的 `prepare`（源与目标） | `KeyWriteDialog` 横幅与提交按钮；`ListViewer` 删除按钮，原因写在工具条下面 |
+| `setKeepTtl` | `set_string_value`，见下一节 | `StringViewer` 保存按钮（仅在它与 `scripting` 都不可用时置灰），原因写在工具条下面 |
 | `xtrimMinId` | `stream_trim`（仅 `MinId`） | `StreamTrimDialog`「删除早于」选项置灰，提示用 `reason` |
-| `xpendingIdle` | `get_stream_pending`（带 `minIdleMs` 时），结果包 `guard`。见 [ipc-contract](ipc-contract.md)「Stream 消费组读取」 | 消费组页 PEL 明细的「最小闲置时间」筛选 |
 | `xautoclaim` | `stream_autoclaim`，每一轮的结果包 `guard`。见 [ipc-contract](ipc-contract.md)「Stream 恢复」 | 组详情头的「认领闲置消息…」，原因写在详情头下面 |
 | `xnack` | `stream_nack`，分块发送的结果包 `guard`（第一块的 unknown command 原样穿过错误翻译） | 待确认勾选条的「释放…」，原因写在勾选条下面 |
 | `xackdel` | `stream_ack_delete`，同 `xnack`。见 [ipc-contract](ipc-contract.md)「Stream 引用策略」 | 待确认勾选条的「确认并删除…」，原因写在勾选条下面 |

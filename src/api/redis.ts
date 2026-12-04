@@ -32,7 +32,7 @@ import type {
   StreamGroup,
   StreamNackMode,
   StreamPage,
-  StreamPendingEntry,
+  StreamPendingPage,
   StreamPendingQuery,
   StreamPendingSummary,
   StreamRefPolicy,
@@ -228,16 +228,16 @@ export function getStreamPendingSummary(
 }
 
 /**
- * PEL 明细，按 ID 升序，ID 区间分页：续页的 `start` 是 `(` 加上一批最后一个 ID，后端换成相邻 ID
- * （5.x / 6.0 不认 `(`）。`count` 1 … 1000。`minIdleMs` 依赖能力 `xpendingIdle`，
- * 不可用时后端拒绝（`redis.capability_unsupported`）。
+ * PEL 明细，按 ID 升序，ID 区间分页：续页的 `start` 是 `(` 加上一页的 `next`，后端换成相邻 ID
+ * （5.x / 6.0 不认 `(`）；`next` 为 null 时读完了。`count` 1 … 1000。`minIdleMs` 由后端分批读出后筛，
+ * 一次调用至多扫一万行，所以按它筛时页可能不满（甚至为空）而没读完。
  */
 export function getStreamPending(
   connectionId: string,
   key: string,
   groupBase64: string,
   query: StreamPendingQuery,
-): Promise<StreamPendingEntry[]> {
+): Promise<StreamPendingPage> {
   return call('redis_get_stream_pending', {
     connectionId,
     key,

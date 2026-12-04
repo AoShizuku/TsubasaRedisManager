@@ -252,10 +252,6 @@ async fn valkey_is_judged_by_its_own_version() {
             state_of(&opened, CapabilityId::XtrimMinId),
             CapabilityState::Supported
         );
-        assert_eq!(
-            state_of(&opened, CapabilityId::XpendingIdle),
-            CapabilityState::Supported
-        );
         // 字段 TTL 与 HSETEX 都是 Valkey 9 加的；按 redis_version 7.2.4 判两个版本都会判成没有
         let hash = if major == "9." {
             CapabilityState::Supported
@@ -290,9 +286,6 @@ async fn keydb_is_recognised_and_unregistered_arguments_stay_unknown() {
     let trim = &opened.capabilities[&CapabilityId::XtrimMinId];
     assert_eq!(trim.state, CapabilityState::Unknown);
     assert!(trim.usable);
-    let idle = &opened.capabilities[&CapabilityId::XpendingIdle];
-    assert_eq!(idle.state, CapabilityState::Unknown, "{}", idle.reason);
-    assert!(idle.usable);
     // 没有这两条命令：COMMAND INFO 把结论推到不支持，不必等 since 表
     assert_eq!(
         state_of(&opened, CapabilityId::HashFieldTtl),
@@ -336,10 +329,6 @@ async fn dragonfly_is_recognised_by_its_own_version_field() {
     let trim = &opened.capabilities[&CapabilityId::XtrimMinId];
     assert_eq!(trim.state, CapabilityState::Unknown, "{}", trim.reason);
     assert!(trim.usable);
-    // XPENDING 同理：命令在，参数级结论 unknown，未知时照常尝试
-    let idle = &opened.capabilities[&CapabilityId::XpendingIdle];
-    assert_eq!(idle.state, CapabilityState::Unknown, "{}", idle.reason);
-    assert!(idle.usable);
     // 有 HEXPIRE、HTTL，却没有 HPERSIST：按 HPERSIST 判，字段 TTL 不可用
     let field_ttl = &opened.capabilities[&CapabilityId::HashFieldTtl];
     assert_eq!(field_ttl.state, CapabilityState::Unsupported);
@@ -384,10 +373,6 @@ async fn redis_5_saves_through_the_script_and_keeps_the_ttl() {
     let trim = &opened.capabilities[&CapabilityId::XtrimMinId];
     assert_eq!(trim.state, CapabilityState::Unsupported);
     assert!(!trim.usable);
-    // XPENDING 的 IDLE 也是 6.2 加的
-    let idle = &opened.capabilities[&CapabilityId::XpendingIdle];
-    assert_eq!(idle.state, CapabilityState::Unsupported);
-    assert!(!idle.usable);
     // XAUTOCLAIM 是 6.2 加的命令，XNACK 是 8.8，XACKDEL / XDELEX 是 8.2
     for id in [
         CapabilityId::Xautoclaim,
@@ -523,13 +508,9 @@ async fn redis_6_has_keepttl_but_no_expire_conditions() {
         state_of(&opened, CapabilityId::SetKeepTtl),
         CapabilityState::Supported
     );
-    // redis:6-alpine 是 6.2.x，MINID 与 XPENDING 的 IDLE 正好在这个版本加入
+    // redis:6-alpine 是 6.2.x，MINID 正好在这个版本加入
     assert_eq!(
         state_of(&opened, CapabilityId::XtrimMinId),
-        CapabilityState::Supported
-    );
-    assert_eq!(
-        state_of(&opened, CapabilityId::XpendingIdle),
         CapabilityState::Supported
     );
     assert_eq!(

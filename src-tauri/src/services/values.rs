@@ -20,7 +20,7 @@ use crate::error::{AppError, AppResult};
 use crate::models::{RedisText, TtlCondition, TtlMode};
 use crate::services::capabilities::{self, Capability, CapabilityId, CapabilityState};
 use crate::services::connection::{session_runtime, writable_runtime};
-use crate::services::executor::{PipelineTarget, RedisExecutor};
+use crate::services::executor::{command_name, PipelineTarget, RedisExecutor};
 use crate::services::redis_values::{
     optional_bytes, text_from_bytes, text_from_bytes_limited, text_from_window, DEFAULT_VALUE_LIMIT,
 };
@@ -177,9 +177,22 @@ pub struct StreamPendingConsumer {
 pub struct StreamPendingEntry {
     pub id: String,
     pub consumer: RedisText,
+    /// 闲置毫秒数。被 `XNACK` 释放、还没被人认领的是 -1（最后投递时间被置 0）。
     pub idle_ms: i64,
     /// 投递次数。可能是 `i64::MAX`（`XNACK FATAL` 的标记），超出 JS 的安全整数。
     pub deliveries: u64,
+}
+
+/// `redis_get_stream_pending` 的一页。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamPendingPage {
+    pub entries: Vec<StreamPendingEntry>,
+    /// 这次扫描到的最后一个 ID：下一页以 `(next` 为 `start` 接着读。区间已经扫完时为 `None`。
+    ///
+    /// 按闲置筛选时它不一定是 `entries` 的最后一条：扫描量到上限、却没凑满一页时，
+    /// 页可能是空的而 `next` 不是 —— 没读完与读完了不能靠「这页满没满」来判断。
+    pub next: Option<String>,
 }
 
 /// PEL 明细的一次查询。筛选（持有者、最小闲置）与区间一起变，所以打成一个参数。
@@ -190,10 +203,11 @@ pub struct StreamPendingQuery {
     pub start: String,
     pub end: String,
     pub count: usize,
-    /// 只看这个消费者持有的。
+    /// 只看这个消费者持有的（服务端筛：`XPENDING` 的 `consumer` 参数）。
     #[serde(default)]
     pub consumer_base64: Option<String>,
-    /// `XPENDING … IDLE`，能力 `xpendingIdle`。
+    /// 只看闲置至少这么久的。由后端逐批读出后自己筛，**不发** `XPENDING … IDLE`，
+    /// 见 `get_stream_pending`。0 与不给等价。
     #[serde(default)]
     pub min_idle_ms: Option<u64>,
 }
@@ -1762,11 +1776,30 @@ pub async fn get_stream_entries(
 
 /// 一次 `redis_get_stream_pending` 最多取的 PEL 条数。PEL 可能有几十万条，界面按 ID 区间续页。
 const MAX_STREAM_PENDING_COUNT: usize = 1_000;
+/// 按闲置筛选时每条 `XPENDING` 读多少行。
+const PENDING_SCAN_BATCH: usize = 1_000;
+/// 按闲置筛选时一次调用最多扫多少行 PEL。满足条件的稀疏时，凑满一页可能要扫完整个 PEL；
+/// 设上限是为了一次「加载更多」的耗时有界（同 `BITPOS_SCAN_LIMIT`、`MAX_AUTOCLAIM_ROUNDS`），
+/// 没扫完由前端从 `next` 接着读。
+const MAX_PENDING_SCAN: usize = 10_000;
 
 /// `XINFO` 的一行是一串 field/value 对（RESP3 下是 map），字段顺序不保证，所以按名字取。
 /// 认不出的字段跳过：新版本会加字段（7.0 的 `entries-read`、7.2 的 `inactive`）。
+///
+/// RESP2 的扁平数组按位置两两配对，**不经** `flatten_pairs`：那会把任何一个恰好是 2 元素数组的
+/// 值拆成两格，让后面的字段全部错位 —— 将来哪个版本加一个数组值的字段，组名就读成了别的东西。
 fn info_fields(row: redis::Value) -> Vec<(String, redis::Value)> {
-    let mut items = as_map_entries(row).into_iter();
+    let items = match row {
+        redis::Value::Map(entries) => {
+            return entries
+                .into_iter()
+                .map(|(name, value)| (plain_string(Some(&name)), value))
+                .collect()
+        }
+        redis::Value::Array(items) => items,
+        _ => return Vec::new(),
+    };
+    let mut items = items.into_iter();
     let mut fields = Vec::new();
     while let (Some(name), Some(value)) = (items.next(), items.next()) {
         fields.push((plain_string(Some(&name)), value));
@@ -1921,19 +1954,7 @@ fn parse_xpending_entries(value: redis::Value) -> AppResult<Vec<StreamPendingEnt
         .collect()
 }
 
-/// 拼 `XPENDING key group [IDLE ms] start end count [consumer]`；`None` 表示区间必然为空。
-///
-/// `IDLE` 必须在 `start` 之前 —— 写在别处服务端会把它当成 ID 或消费者名。
-/// 开区间与条目分页同一条路径（`close_exclusive_bound`）：5.x / 6.0 不认 `(`。
-fn build_xpending(
-    key: &str,
-    group: &[u8],
-    start: &str,
-    end: &str,
-    count: usize,
-    consumer: Option<&[u8]>,
-    min_idle_ms: Option<u64>,
-) -> AppResult<Option<redis::Cmd>> {
+fn check_pending_count(count: usize) -> AppResult<()> {
     if count == 0 || count > MAX_STREAM_PENDING_COUNT {
         return Err(stream_fault(
             "invalid_count",
@@ -1942,22 +1963,40 @@ fn build_xpending(
             ),
         ));
     }
+    Ok(())
+}
+
+/// 拼 `XPENDING key group start end count [consumer]`；`None` 表示区间必然为空。
+///
+/// 不发 `IDLE`（见 `get_stream_pending`）。开区间与条目分页同一条路径（`close_exclusive_bound`）：
+/// 5.x / 6.0 不认 `(`。
+fn build_xpending(
+    key: &str,
+    group: &[u8],
+    start: &str,
+    end: &str,
+    count: usize,
+    consumer: Option<&[u8]>,
+) -> Option<redis::Cmd> {
     let (Some(start), Some(end)) = (
         close_exclusive_bound(start, true),
         close_exclusive_bound(end, false),
     ) else {
-        return Ok(None);
+        return None;
     };
     let mut command = redis::cmd("XPENDING");
-    command.arg(key).arg(group);
-    if let Some(idle) = min_idle_ms {
-        command.arg("IDLE").arg(idle);
-    }
-    command.arg(start).arg(end).arg(count);
+    command.arg(key).arg(group).arg(start).arg(end).arg(count);
     if let Some(consumer) = consumer {
         command.arg(consumer);
     }
-    Ok(Some(command))
+    Some(command)
+}
+
+/// 最小闲置筛选的判据，与服务端 `XPENDING … IDLE` 一致：被 `XNACK` 释放的条目（闲置回 -1）
+/// 算作满足任何阈值 —— 服务端拿「现在 − 最后投递时间」比，而释放把最后投递时间置成了 0
+/// （Redis 8.12 e2e 实测：`IDLE 999999999` 照样回它们）。这也与「任何认领都能立刻拿到它们」一致。
+fn idle_at_least(entry: &StreamPendingEntry, min_idle_ms: u64) -> bool {
+    entry.idle_ms < 0 || entry.idle_ms as u64 >= min_idle_ms
 }
 
 /// 读写消费组时认得出的两种「对象不在了」：组被别处删掉（`NOGROUP`），key 被删掉
@@ -2039,53 +2078,84 @@ pub async fn get_stream_pending_summary(
     parse_xpending_summary(value)
 }
 
-/// PEL 明细，按 ID 升序、ID 区间分页。`minIdleMs` 依赖能力 `xpendingIdle`。
+/// PEL 明细，按 ID 升序、ID 区间分页。
+///
+/// 最小闲置在这里筛，不发 `XPENDING … IDLE`：带 `IDLE` 时不满足的条目不消耗 `COUNT`，
+/// 满足条件的稀疏时单条命令会扫完整个区间，在几十万条的 PEL 上阻塞实例。这里逐批读
+/// （每条至多 `PENDING_SCAN_BATCH` 行），直到凑满 `count` 条、本次扫描到 `MAX_PENDING_SCAN` 行、
+/// 或区间扫完，返回 `next` 让前端接着读 —— 一次调用的服务端工作量有界。顺带在不认 `IDLE` 的
+/// 5.x / 6.0 上照样能筛。每批单独借一次连接，批与批之间交互命令可以插队。
+///
+/// 不筛闲置时一条命令就够：每一行都算数，`COUNT` 本身就是上界。
 pub async fn get_stream_pending(
     state: &AppState,
     connection_id: &str,
     key: &str,
     group_base64: &str,
     query: &StreamPendingQuery,
-) -> AppResult<Vec<StreamPendingEntry>> {
+) -> AppResult<StreamPendingPage> {
     let group = decode_arg(group_base64)?;
     let consumer = query
         .consumer_base64
         .as_deref()
         .map(decode_arg)
         .transpose()?;
-    let command = build_xpending(
-        key,
-        &group,
-        &query.start,
-        &query.end,
-        query.count,
-        consumer.as_deref(),
-        query.min_idle_ms,
-    )?;
-
+    check_pending_count(query.count)?;
+    let min_idle = query.min_idle_ms.filter(|ms| *ms > 0);
     let runtime = session_runtime(state, connection_id).await?;
-    let by_idle = query.min_idle_ms.is_some();
-    if by_idle {
-        capabilities::require(&runtime, CapabilityId::XpendingIdle)?;
-    }
-    let Some(command) = command else {
-        return Ok(Vec::new());
+
+    let mut page = StreamPendingPage {
+        entries: Vec::new(),
+        next: None,
     };
-    let mut executor = runtime.executor.lock().await;
-    let result = executor.query_raw(command).await;
-    let value = if by_idle {
-        capabilities::guard(
-            state,
-            connection_id,
-            &runtime,
-            CapabilityId::XpendingIdle,
-            result,
-        )
-    } else {
-        result
+    let mut start = query.start.clone();
+    let mut scanned = 0;
+    loop {
+        let batch = match min_idle {
+            None => query.count - page.entries.len(),
+            Some(_) => PENDING_SCAN_BATCH.min(MAX_PENDING_SCAN - scanned),
+        };
+        let Some(command) =
+            build_xpending(key, &group, &start, &query.end, batch, consumer.as_deref())
+        else {
+            return Ok(page);
+        };
+        let reply = {
+            let mut executor = runtime.executor.lock().await;
+            executor.query_raw(command).await
+        };
+        let rows = parse_xpending_entries(reply.map_err(translate_group_error)?)?;
+        // 回得比要的少：区间扫完了
+        let exhausted = rows.len() < batch;
+        scanned += rows.len();
+        let mut last = None;
+        let mut rows = rows.into_iter().peekable();
+        while let Some(entry) = rows.next() {
+            let id = entry.id.clone();
+            if min_idle.is_none_or(|min| idle_at_least(&entry, min)) {
+                page.entries.push(entry);
+            }
+            if page.entries.len() == query.count {
+                // 这一批后面还有没看的行、或区间没扫完：从这一行之后接着读
+                if !exhausted || rows.peek().is_some() {
+                    page.next = Some(id);
+                }
+                return Ok(page);
+            }
+            last = Some(id);
+        }
+        let Some(last) = last else {
+            return Ok(page);
+        };
+        if exhausted {
+            return Ok(page);
+        }
+        if scanned >= MAX_PENDING_SCAN {
+            page.next = Some(last);
+            return Ok(page);
+        }
+        start = format!("({last}");
     }
-    .map_err(translate_group_error)?;
-    parse_xpending_entries(value)
 }
 
 /* ── STREAM 写入 ──────────────────────────────────────── */
@@ -2225,6 +2295,18 @@ fn stream_id_chunks<'a>(
     Ok(ids.chunks(STREAM_ID_CHUNK))
 }
 
+/// 去掉重复的 ID，保留第一次出现的顺序。只用在回复是条数或 ID 清单的命令上：
+/// `XNACK` 对同一个 ID 写几次就释放几次（`silent` 每次都把投递次数再减一、计数也算几次），
+/// `XCLAIM … JUSTID` 把它在回复里列几次（e2e 实测 8.12）；`XACK` / `XDEL` 重复无害，一并去掉，
+/// 条数才与「勾了几条」可比。逐 ID 回结局的 `XACKDEL` / `XDELEX` 不去重：结局按下标对应 `ids`。
+fn unique_ids(ids: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    ids.iter()
+        .filter(|id| seen.insert(id.as_str()))
+        .cloned()
+        .collect()
+}
+
 /// 校验并分块拼 `XDEL`。
 fn build_xdel_chunks(key: &str, ids: &[String]) -> AppResult<Vec<redis::Cmd>> {
     Ok(stream_id_chunks(ids, "删除")?
@@ -2236,11 +2318,17 @@ fn build_xdel_chunks(key: &str, ids: &[String]) -> AppResult<Vec<redis::Cmd>> {
         .collect())
 }
 
+/// 超时、断线：命令可能已经在服务端执行了，只是回复没回来。
+fn outcome_unknown(error: &redis::RedisError) -> bool {
+    error.is_io_error() || error.is_timeout() || error.is_connection_dropped()
+}
+
 /// 逐块发送同一个 key 上的分块命令，`absorb` 把每块的回复并进累计值 `done`。
 /// 单 key，集群下每一块都落在同一个节点。
 ///
 /// - 第一块就失败：什么都没确认，原样返回（经 `translate`）——权限、类型、组不存在这些分类
-///   不能被「中途失败」吞掉。超时 / 断线时这一块仍可能已在服务端执行，所以前端失败后整体重读。
+///   不能被「中途失败」吞掉。超时 / 断线时这一块仍可能已在服务端执行，所以前端失败后整体重读；
+///   重复执行不是无害的命令（`XNACK`）再经 `unknown_first` 把这一点说出来。
 /// - 之后的块失败：失败那一块同样可能已经执行，`partial` 只报已确认的部分。
 ///   回复形状不对也归这一种：命令已经执行了，只是说不清结果。
 async fn send_stream_chunks<T>(
@@ -2249,16 +2337,22 @@ async fn send_stream_chunks<T>(
     mut done: T,
     absorb: impl Fn(&mut T, redis::Value) -> AppResult<()>,
     translate: fn(AppError) -> AppError,
+    unknown_first: fn(AppError) -> AppError,
     partial: impl FnOnce(&T, AppError) -> AppError,
 ) -> AppResult<T> {
     for (sent, command) in commands.into_iter().enumerate() {
-        let error = match executor.query_raw(command).await {
+        let name = command_name(&command);
+        let error = match executor.query_raw_detailed(command).await {
             Ok(value) => match absorb(&mut done, value) {
                 Ok(()) => continue,
                 Err(error) => error,
             },
-            Err(error) if sent == 0 => return Err(translate(error)),
-            Err(error) => translate(error),
+            Err(error) if sent == 0 => {
+                let unknown = outcome_unknown(&error);
+                let error = translate(AppError::from_redis(&name, &error));
+                return Err(if unknown { unknown_first(error) } else { error });
+            }
+            Err(error) => translate(AppError::from_redis(&name, &error)),
         };
         return Err(partial(&done, error));
     }
@@ -2300,7 +2394,7 @@ pub async fn stream_delete(
     key: &str,
     ids: &[String],
 ) -> AppResult<u64> {
-    let commands = build_xdel_chunks(key, ids)?;
+    let commands = build_xdel_chunks(key, &unique_ids(ids))?;
     if commands.is_empty() {
         return Ok(0);
     }
@@ -2311,6 +2405,7 @@ pub async fn stream_delete(
         commands,
         0,
         add_count,
+        std::convert::identity,
         std::convert::identity,
         |deleted, error| partial_delete_fault(*deleted, error),
     )
@@ -2526,7 +2621,7 @@ pub async fn stream_ack(
     ids: &[String],
 ) -> AppResult<u64> {
     let group = decode_arg(group_base64)?;
-    let commands = build_xack_chunks(key, &group, ids)?;
+    let commands = build_xack_chunks(key, &group, &unique_ids(ids))?;
     if commands.is_empty() {
         return Ok(0);
     }
@@ -2538,6 +2633,7 @@ pub async fn stream_ack(
         0,
         add_count,
         translate_group_error,
+        std::convert::identity,
         |acked, error| partial_ack_fault(*acked, error),
     )
     .await
@@ -2559,7 +2655,7 @@ pub async fn stream_claim(
 ) -> AppResult<Vec<String>> {
     let group = decode_arg(group_base64)?;
     let consumer = decode_arg(consumer_base64)?;
-    let commands = build_xclaim_chunks(key, &group, &consumer, min_idle_ms, ids)?;
+    let commands = build_xclaim_chunks(key, &group, &consumer, min_idle_ms, &unique_ids(ids))?;
     if commands.is_empty() {
         return Ok(Vec::new());
     }
@@ -2571,6 +2667,7 @@ pub async fn stream_claim(
         Vec::new(),
         absorb_claimed,
         translate_group_error,
+        std::convert::identity,
         |claimed, error| partial_claim_fault(claimed.len(), error),
     )
     .await
@@ -2855,7 +2952,13 @@ pub async fn stream_autoclaim(
     // 游标只往前走，同一条按说不会被报两次；万一服务端重复报，悬空引用的计数也不能翻倍
     let mut seen_deleted = std::collections::HashSet::new();
     for round in 0..MAX_AUTOCLAIM_ROUNDS {
-        let count = AUTOCLAIM_BATCH.min(limit - done.claimed.len());
+        // 认领数到 limit 时循环已经停了；万一服务端回得比 COUNT 多，这里也不下溢、不发 COUNT 0
+        // （已认领的照实带回，不截断 —— 那些消息确实已经转给了 consumer）
+        let remaining = limit.saturating_sub(done.claimed.len());
+        if remaining == 0 {
+            break;
+        }
+        let count = AUTOCLAIM_BATCH.min(remaining);
         let command = build_xautoclaim(key, &group, &consumer, min_idle_ms, &done.next, count);
         let reply = {
             let mut executor = runtime.executor.lock().await;
@@ -2941,6 +3044,21 @@ fn partial_nack_fault(released: u64, error: AppError) -> AppError {
     )
 }
 
+/// 第一块（或唯一一块）超时、断线：这一块可能已经释放了，和中途失败同一个风险，但一条都确认不了。
+/// **code 保留原错误的**（不改成 `nack_partial`）：调用方按 code 分类的逻辑不受影响，
+/// 只是 `message` 把风险说出来，原错误进 `detail`。
+fn unknown_nack_fault(error: AppError) -> AppError {
+    let cause = error.payload();
+    AppError::StreamFailed {
+        code: cause.code,
+        message: "释放的结果未知：请求超时或连接中断，这些消息可能已经释放了。请重新加载后看持有者是否已为空再决定（重复释放不是无害的，「不计为失败」每次都会再减一次投递次数）".into(),
+        detail: Some(match cause.detail {
+            Some(detail) => format!("{}：{detail}", cause.message),
+            None => cause.message,
+        }),
+    }
+}
+
 /// XNACK，返回放回 PEL 的条数：不在 PEL 里的不计。已经没有持有者的照样计（再释放一次）。
 ///
 /// 成功后这些消息没有持有者、最后投递时间置 0（之后任何认领都能立刻拿到），排到 PEL 头部优先再投递；
@@ -2954,7 +3072,7 @@ pub async fn stream_nack(
     mode: StreamNackMode,
 ) -> AppResult<u64> {
     let group = decode_arg(group_base64)?;
-    let commands = build_xnack_chunks(key, &group, mode, ids)?;
+    let commands = build_xnack_chunks(key, &group, mode, &unique_ids(ids))?;
     if commands.is_empty() {
         return Ok(0);
     }
@@ -2968,6 +3086,7 @@ pub async fn stream_nack(
             0,
             add_count,
             translate_group_error,
+            unknown_nack_fault,
             |released, error| partial_nack_fault(*released, error),
         )
         .await
@@ -3145,6 +3264,7 @@ pub async fn stream_ack_delete(
             Vec::with_capacity(total),
             |outcomes, value| absorb_outcomes(outcomes, value, total, "XACKDEL"),
             translate_group_error,
+            std::convert::identity,
             |outcomes, error| {
                 partial_outcomes_fault("ack_delete_partial", "确认并删除", outcomes, error)
             },
@@ -3185,6 +3305,7 @@ pub async fn stream_delete_ex(
             commands,
             Vec::with_capacity(total),
             |outcomes, value| absorb_outcomes(outcomes, value, total, "XDELEX"),
+            std::convert::identity,
             std::convert::identity,
             |outcomes, error| partial_outcomes_fault("delete_ex_partial", "删除", outcomes, error),
         )
@@ -4512,6 +4633,14 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_ids_are_dropped_keeping_the_first_occurrence_order() {
+        let list = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let ids = list(&["3-1", "1-1", "3-1", "2-1", "1-1"]);
+        assert_eq!(unique_ids(&ids), list(&["3-1", "1-1", "2-1"]));
+        assert!(unique_ids(&[]).is_empty());
+    }
+
+    #[test]
     fn xack_is_chunked_like_xdel_with_the_group_as_raw_bytes() {
         assert!(build_xack_chunks("events", b"g", &[]).unwrap().is_empty());
         let chunks = build_xack_chunks("events", &[0xff, 0x00], &ids(2_500)).unwrap();
@@ -4828,6 +4957,38 @@ mod tests {
             "{}",
             payload.message
         );
+    }
+
+    /// 第一块超时：说出「可能已经释放」，但 code 与原错误一致，原话进 detail。
+    #[test]
+    fn an_unknown_first_nack_keeps_the_original_code() {
+        let payload = unknown_nack_fault(command_failed("timed out")).payload();
+        assert_eq!(payload.code, "redis.command_failed");
+        assert!(
+            payload.message.contains("可能已经释放"),
+            "{}",
+            payload.message
+        );
+        assert_eq!(
+            payload.detail.as_deref(),
+            Some("Redis command failed：timed out")
+        );
+    }
+
+    #[test]
+    fn only_io_and_timeouts_leave_the_outcome_unknown() {
+        let timeout = redis::RedisError::from(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "timed out",
+        ));
+        assert!(outcome_unknown(&timeout));
+        let dropped = redis::RedisError::from(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "reset",
+        ));
+        assert!(outcome_unknown(&dropped));
+        let refused = redis::RedisError::from((redis::ErrorKind::Client, "client side"));
+        assert!(!outcome_unknown(&refused));
     }
 
     #[test]
@@ -5179,6 +5340,34 @@ mod tests {
         assert_eq!((groups[0].pending, groups[0].lag), (1, Some(0)));
     }
 
+    /// 某个字段的值恰好是 2 元素数组时，后面的字段不能错位（不按 RESP3 的成对数组拆）。
+    #[test]
+    fn xinfo_rows_with_an_array_value_stay_aligned() {
+        let reply = redis::Value::Array(vec![info_row(vec![
+            ("name", bulk(b"g")),
+            (
+                "some-future-field",
+                redis::Value::Array(vec![bulk(b"a"), bulk(b"b")]),
+            ),
+            ("consumers", int(2)),
+            ("pending", int(7)),
+            ("last-delivered-id", bulk(b"9-1")),
+        ])]);
+        let groups = parse_xinfo_groups(reply);
+        assert_eq!(groups[0].name.text.as_deref(), Some("g"));
+        assert_eq!((groups[0].consumers, groups[0].pending), (2, 7));
+        assert_eq!(groups[0].last_delivered_id, "9-1");
+
+        let reply = redis::Value::Array(vec![info_row(vec![
+            ("idle", redis::Value::Array(vec![int(1), int(2)])),
+            ("name", bulk(b"alice")),
+            ("pending", int(3)),
+        ])]);
+        let consumers = parse_xinfo_consumers(reply);
+        assert_eq!(consumers[0].name.text.as_deref(), Some("alice"));
+        assert_eq!(consumers[0].pending, 3);
+    }
+
     /// 7.2 加了 `inactive`，-1 是「从未成功交互」，原样给出。
     #[test]
     fn xinfo_consumers_fill_inactive_only_when_the_reply_has_it() {
@@ -5268,15 +5457,9 @@ mod tests {
         assert!(parse_xpending_entries(int(1)).is_err());
     }
 
-    fn xpending_args(
-        start: &str,
-        end: &str,
-        consumer: Option<&[u8]>,
-        min_idle_ms: Option<u64>,
-    ) -> Vec<Vec<u8>> {
-        let command = build_xpending("events", b"g", start, end, 10, consumer, min_idle_ms)
-            .expect("count is in range")
-            .expect("range is not empty");
+    fn xpending_args(start: &str, end: &str, consumer: Option<&[u8]>) -> Vec<Vec<u8>> {
+        let command =
+            build_xpending("events", b"g", start, end, 10, consumer).expect("range is not empty");
         arg_bytes(&command)
     }
 
@@ -5284,34 +5467,27 @@ mod tests {
         args.iter().map(|arg| arg.as_bytes().to_vec()).collect()
     }
 
-    /// `IDLE` 必须在 `start` 之前，消费者在最后；名字按原始字节发。
+    /// 从不发 `IDLE`（闲置在后端筛）；消费者在最后，名字按原始字节发。
     #[test]
-    fn xpending_puts_idle_before_the_range_and_the_consumer_last() {
+    fn xpending_never_sends_idle_and_puts_the_consumer_last() {
         assert_eq!(
-            xpending_args("-", "+", None, None),
+            xpending_args("-", "+", None),
             strings(&["XPENDING", "events", "g", "-", "+", "10"])
         );
-        assert_eq!(
-            xpending_args("-", "+", None, Some(60_000)),
-            strings(&["XPENDING", "events", "g", "IDLE", "60000", "-", "+", "10"])
-        );
-        let mut expected = strings(&["XPENDING", "events", "g", "IDLE", "0", "-", "+", "10"]);
+        let mut expected = strings(&["XPENDING", "events", "g", "-", "+", "10"]);
         expected.push(vec![0xff, 0x00]);
-        assert_eq!(
-            xpending_args("-", "+", Some(&[0xff, 0x00]), Some(0)),
-            expected
-        );
+        assert_eq!(xpending_args("-", "+", Some(&[0xff, 0x00])), expected);
     }
 
     /// 续页的 `(` 换成相邻 ID：5.x / 6.0 不认开区间。
     #[test]
     fn xpending_turns_exclusive_bounds_into_adjacent_ids() {
         assert_eq!(
-            xpending_args("(5-3", "+", Some(b"c"), None),
+            xpending_args("(5-3", "+", Some(b"c")),
             strings(&["XPENDING", "events", "g", "5-4", "+", "10", "c"])
         );
         assert_eq!(
-            xpending_args("-", "(5-0", None, None),
+            xpending_args("-", "(5-0", None),
             strings(&[
                 "XPENDING",
                 "events",
@@ -5322,31 +5498,34 @@ mod tests {
             ])
         );
         // 区间必然为空：不发命令
-        let empty = build_xpending("events", b"g", "-", "(0-0", 10, None, None).unwrap();
-        assert!(empty.is_none());
+        assert!(build_xpending("events", b"g", "-", "(0-0", 10, None).is_none());
     }
 
     #[test]
     fn xpending_count_must_be_within_one_page() {
         for count in [0, MAX_STREAM_PENDING_COUNT + 1] {
-            let error = build_xpending("events", b"g", "-", "+", count, None, None)
-                .expect_err("count out of range");
+            let error = check_pending_count(count).expect_err("count out of range");
             assert_eq!(
                 error.payload().code,
                 "redis.stream_invalid_count",
                 "{count}"
             );
         }
-        assert!(build_xpending(
-            "events",
-            b"g",
-            "-",
-            "+",
-            MAX_STREAM_PENDING_COUNT,
-            None,
-            None
-        )
-        .is_ok());
+        assert!(check_pending_count(MAX_STREAM_PENDING_COUNT).is_ok());
+    }
+
+    /// 被释放的条目（闲置 -1）满足任何阈值，与服务端 `XPENDING … IDLE` 一致。
+    #[test]
+    fn released_entries_pass_any_idle_threshold() {
+        let entry = |idle_ms: i64| StreamPendingEntry {
+            id: "1-1".into(),
+            consumer: RedisText::default(),
+            idle_ms,
+            deliveries: 1,
+        };
+        assert!(idle_at_least(&entry(1_000), 1_000));
+        assert!(!idle_at_least(&entry(999), 1_000));
+        assert!(idle_at_least(&entry(-1), u64::MAX));
     }
 
     #[test]

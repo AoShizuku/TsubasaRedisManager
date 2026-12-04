@@ -5,7 +5,8 @@
 //!
 //! 纯函数部分（回复解析、命令拼装、开区间换算、分块）在 `services/values.rs` 有单元测试；
 //! 这里验的是只有真实服务端才说得清的事：各版本 XINFO 多出哪些字段、空 PEL 的汇总形状、
-//! 续页在不认 `(` 的 Redis 5 上照样走通、非 UTF-8 的组名与消费者名原样往返、Redis 5 不认 `IDLE`、
+//! 续页在不认 `(` 的 Redis 5 上照样走通、非 UTF-8 的组名与消费者名原样往返、最小闲置筛选的扫描上限与
+//! 已释放条目的判法、
 //! 认领已删除条目与建出消费者的版本差异。
 //! 凡是两个版本都该成立的，Redis 7（`TEST_REDIS_PORT`）与 Redis 5（`TEST_REDIS_5_PORT`）各跑一次；
 //! Redis 5 没有的命令（XAUTOCLAIM 6.2、XNACK 8.8、XACKDEL / XDELEX 8.2）在 Redis 7 / Redis 8（`TEST_REDIS_8_PORT`）上跑。
@@ -235,18 +236,29 @@ async fn pel_pages_resume_exclusively_and_filter_by_consumer() {
         seed(&state, conn, &key).await;
         let group = b64(b"g");
 
-        // 续页从上一批最后一个 ID 开排他：Redis 5 不认 `(`，后端换成相邻 ID
+        // 续页从 `next` 开排他：Redis 5 不认 `(`，后端换成相邻 ID。不筛闲置时一页就是一条命令，
+        // 满页的 `next` 是最后一条，回得不满（区间扫完）才是 None
         let mut seen = Vec::new();
         let mut start = "-".to_string();
+        let mut calls = 0;
         loop {
+            calls += 1;
             let page = get_stream_pending(&state, conn, &key, &group, &query(&start, 2))
                 .await
                 .unwrap_or_else(|err| panic!("{server}: XPENDING from {start} failed: {err:?}"));
-            assert!(page.len() <= 2, "{server}");
-            let Some(last) = page.last() else { break };
-            start = format!("({}", last.id);
-            seen.extend(page);
+            assert!(page.entries.len() <= 2, "{server}");
+            if let Some(next) = &page.next {
+                assert_eq!(
+                    Some(next),
+                    page.entries.last().map(|entry| &entry.id),
+                    "{server}"
+                );
+            }
+            seen.extend(page.entries);
+            let Some(next) = page.next else { break };
+            start = format!("({next}");
         }
+        assert_eq!(calls, 3, "{server}");
         assert_eq!(ids(&seen), ["1-1", "2-1", "3-1", "4-1", "5-1"], "{server}");
         let holders: Vec<&str> = seen.iter().map(|entry| text(&entry.consumer)).collect();
         assert_eq!(
@@ -264,18 +276,20 @@ async fn pel_pages_resume_exclusively_and_filter_by_consumer() {
         let bob = get_stream_pending(&state, conn, &key, &group, &by_bob)
             .await
             .unwrap();
-        assert_eq!(ids(&bob), ["4-1", "5-1"], "{server}");
+        assert_eq!(ids(&bob.entries), ["4-1", "5-1"], "{server}");
+        assert_eq!(bob.next, None, "{server}");
         by_bob.start = "(4-1".into();
         let bob = get_stream_pending(&state, conn, &key, &group, &by_bob)
             .await
             .unwrap();
-        assert_eq!(ids(&bob), ["5-1"], "{server}");
+        assert_eq!(ids(&bob.entries), ["5-1"], "{server}");
 
         // 再投递一次：投递次数加一
         cli(&state, conn, &format!("XCLAIM {key} g carol 0 1-1")).await;
         let first = get_stream_pending(&state, conn, &key, &group, &query("-", 1))
             .await
-            .unwrap();
+            .unwrap()
+            .entries;
         assert_eq!(text(&first[0].consumer), "carol", "{server}");
         assert_eq!(first[0].deliveries, 2, "{server}");
 
@@ -423,7 +437,8 @@ async fn non_utf8_group_and_consumer_names_round_trip_as_bytes() {
         mine.consumer_base64 = Some(consumer.clone());
         let pending = get_stream_pending(&state, conn, &key, &group, &mine)
             .await
-            .unwrap();
+            .unwrap()
+            .entries;
         assert_eq!(ids(&pending), ["1-1"], "{server}");
         assert_eq!(
             pending[0].consumer.base64.as_deref(),
@@ -436,129 +451,190 @@ async fn non_utf8_group_and_consumer_names_round_trip_as_bytes() {
     }
 }
 
-/* ── 最小闲置时间（XPENDING IDLE，6.2） ───────────────── */
+/* ── 最小闲置时间（后端筛，不发 XPENDING IDLE） ─────────── */
 
+/// 最小闲置在后端筛：不依赖 6.2 的 `IDLE`，Redis 5 上照样能用。
 #[tokio::test]
 #[serial]
 #[ignore = "requires the e2e.ps1 server matrix"]
-async fn idle_filters_on_redis_7() {
+async fn idle_filters_on_every_version() {
+    for server in SERVERS {
+        let state = AppState::default();
+        let opened = open(&state, server).await;
+        let conn = &opened.connection_id;
+        let key = test_key("idle");
+        for ms in 1..=3 {
+            cli(&state, conn, &format!("XADD {key} {ms}-1 f v")).await;
+        }
+        cli(&state, conn, &format!("XGROUP CREATE {key} g 0")).await;
+        cli(
+            &state,
+            conn,
+            &format!("XREADGROUP GROUP g old COUNT 2 STREAMS {key} >"),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        cli(
+            &state,
+            conn,
+            &format!("XREADGROUP GROUP g new STREAMS {key} >"),
+        )
+        .await;
+        let group = b64(b"g");
+
+        let mut stale = query("-", 10);
+        stale.min_idle_ms = Some(300);
+        let page = get_stream_pending(&state, conn, &key, &group, &stale)
+            .await
+            .unwrap_or_else(|err| panic!("{server}: {err:?}"));
+        assert_eq!(ids(&page.entries), ["1-1", "2-1"], "{server}");
+        assert_eq!(page.next, None, "{server}");
+        // 与消费者、续页一起用
+        stale.consumer_base64 = Some(b64(b"old"));
+        stale.start = "(1-1".into();
+        let page = get_stream_pending(&state, conn, &key, &group, &stale)
+            .await
+            .unwrap();
+        assert_eq!(ids(&page.entries), ["2-1"], "{server}");
+        // 凑满一页就停：`next` 是凑满的那一条，后面还没看
+        let mut one = query("-", 1);
+        one.min_idle_ms = Some(300);
+        let page = get_stream_pending(&state, conn, &key, &group, &one)
+            .await
+            .unwrap();
+        assert_eq!(ids(&page.entries), ["1-1"], "{server}");
+        assert_eq!(page.next.as_deref(), Some("1-1"), "{server}");
+
+        // 0 与不筛等价
+        let mut all = query("-", 10);
+        all.min_idle_ms = Some(0);
+        assert_eq!(
+            get_stream_pending(&state, conn, &key, &group, &all)
+                .await
+                .unwrap()
+                .entries
+                .len(),
+            3,
+            "{server}"
+        );
+
+        cli(&state, conn, &format!("DEL {key}")).await;
+        close_connection(&state, conn).await.unwrap();
+    }
+}
+
+/// 满足条件的稀疏时，一次调用扫到上限（10,000 行）就停，带回 `next` 让前端接着读 ——
+/// 页可能是空的，「没读完」只看 `next`。
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn a_sparse_idle_filter_stops_at_the_scan_limit_and_resumes_from_next() {
+    const TOTAL: usize = 10_050;
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_PORT").await;
     let conn = &opened.connection_id;
-    assert_eq!(
-        opened.capabilities[&CapabilityId::XpendingIdle].state,
-        CapabilityState::Supported
-    );
-    let key = test_key("idle-7");
-    for ms in 1..=3 {
-        cli(&state, conn, &format!("XADD {key} {ms}-1 f v")).await;
+    let key = test_key("idle-sparse");
+    let mut raw = direct("TEST_REDIS_PORT").await;
+    let mut pipe = redis::pipe();
+    for ms in 1..=TOTAL {
+        pipe.cmd("XADD")
+            .arg(&key)
+            .arg(format!("{ms}-1"))
+            .arg("f")
+            .arg("v")
+            .ignore();
     }
+    let _: () = pipe.query_async(&mut raw).await.unwrap();
     cli(&state, conn, &format!("XGROUP CREATE {key} g 0")).await;
-    cli(
-        &state,
-        conn,
-        &format!("XREADGROUP GROUP g old COUNT 2 STREAMS {key} >"),
-    )
-    .await;
+    let _: redis::Value = redis::cmd("XREADGROUP")
+        .arg("GROUP")
+        .arg("g")
+        .arg("old")
+        .arg("COUNT")
+        .arg(TOTAL)
+        .arg("STREAMS")
+        .arg(&key)
+        .arg(">")
+        .query_async(&mut raw)
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(400)).await;
-    cli(
-        &state,
-        conn,
-        &format!("XREADGROUP GROUP g new STREAMS {key} >"),
-    )
-    .await;
-    let group = b64(b"g");
-
-    let mut stale = query("-", 10);
-    stale.min_idle_ms = Some(300);
-    let entries = get_stream_pending(&state, conn, &key, &group, &stale)
-        .await
-        .unwrap();
-    assert_eq!(ids(&entries), ["1-1", "2-1"]);
-    // IDLE 与消费者、续页一起用
-    stale.consumer_base64 = Some(b64(b"old"));
-    stale.start = "(1-1".into();
-    let entries = get_stream_pending(&state, conn, &key, &group, &stale)
-        .await
-        .unwrap();
-    assert_eq!(ids(&entries), ["2-1"]);
-
-    let mut all = query("-", 10);
-    all.min_idle_ms = Some(0);
-    assert_eq!(
-        get_stream_pending(&state, conn, &key, &group, &all)
+    // 除了最后三条，都认领一次把闲置清零：满足条件的只剩扫描上限之外的三条
+    let fresh: Vec<String> = (1..=TOTAL - 3).map(|ms| format!("{ms}-1")).collect();
+    for chunk in fresh.chunks(1_000) {
+        let _: redis::Value = redis::cmd("XCLAIM")
+            .arg(&key)
+            .arg("g")
+            .arg("old")
+            .arg(0)
+            .arg(chunk)
+            .arg("JUSTID")
+            .query_async(&mut raw)
             .await
-            .unwrap()
-            .len(),
-        3
-    );
+            .unwrap();
+    }
+    let group = b64(b"g");
+    let mut stale = query("-", 100);
+    stale.min_idle_ms = Some(300);
+
+    let first = get_stream_pending(&state, conn, &key, &group, &stale)
+        .await
+        .unwrap();
+    assert!(first.entries.is_empty(), "{:?}", ids(&first.entries));
+    assert_eq!(first.next.as_deref(), Some("10000-1"));
+
+    stale.start = format!("({}", first.next.unwrap());
+    let second = get_stream_pending(&state, conn, &key, &group, &stale)
+        .await
+        .unwrap();
+    assert_eq!(ids(&second.entries), ["10048-1", "10049-1", "10050-1"]);
+    assert_eq!(second.next, None);
 
     cli(&state, conn, &format!("DEL {key}")).await;
     close_connection(&state, conn).await.unwrap();
 }
 
+/// 被 XNACK 释放的条目（闲置回 -1）满足任何最小闲置，与服务端 `XPENDING … IDLE` 的判法一致
+/// （它拿「现在 − 最后投递时间」比，释放把最后投递时间置成了 0）。XNACK 是 Redis 8.8 加的。
 #[tokio::test]
 #[serial]
 #[ignore = "requires the e2e.ps1 server matrix"]
-async fn idle_is_refused_on_redis_5_and_a_wrong_guess_degrades() {
+async fn released_entries_pass_any_idle_filter_like_the_server_does() {
     let state = AppState::default();
-    let opened = open(&state, "TEST_REDIS_5_PORT").await;
+    let opened = open(&state, "TEST_REDIS_8_PORT").await;
     let conn = &opened.connection_id;
-    let capability = opened.capabilities[&CapabilityId::XpendingIdle].clone();
-    assert_eq!(capability.state, CapabilityState::Unsupported);
-    assert!(!capability.usable);
-    assert!(
-        capability.reason.contains("需要 Redis 6.2 及以上"),
-        "{}",
-        capability.reason
-    );
-    let key = test_key("idle-5");
+    let key = test_key("idle-released");
     seed(&state, conn, &key).await;
     let group = b64(b"g");
-    let mut stale = query("-", 10);
-    stale.min_idle_ms = Some(0);
+    stream_nack(
+        &state,
+        conn,
+        &key,
+        &group,
+        &id_list(&["2-1"]),
+        StreamNackMode::Fail,
+    )
+    .await
+    .unwrap();
 
-    // 入口守卫在发命令之前拦下，原因原样是能力的 reason
-    let refused = fault(get_stream_pending(&state, conn, &key, &group, &stale).await);
-    assert_eq!(refused.code, "redis.capability_unsupported");
-    assert_eq!(refused.message, capability.reason);
-    // 不带 IDLE 照常读
-    assert_eq!(
-        get_stream_pending(&state, conn, &key, &group, &query("-", 10))
-            .await
-            .unwrap()
-            .len(),
-        5
-    );
-
-    // 判断错了的情形（认不出的兼容实现得 unknown、照常发）：Redis 5 对整条 XPENDING 报语法错误，
-    // 本次按能力不足报告并在会话内降级
-    {
-        let sessions = state.sessions.lock().await;
-        sessions.get(conn.as_str()).unwrap().runtime.set_capability(
-            CapabilityId::XpendingIdle,
-            Capability {
-                state: CapabilityState::Unknown,
-                usable: true,
-                reason: "forced by test".into(),
-            },
-        );
-    }
-    let rejected = fault(get_stream_pending(&state, conn, &key, &group, &stale).await);
-    assert_eq!(
-        rejected.code, "redis.capability_unsupported",
-        "{rejected:?}"
-    );
-    let degraded = {
-        let sessions = state.sessions.lock().await;
-        sessions
-            .get(conn.as_str())
-            .unwrap()
-            .runtime
-            .capability(CapabilityId::XpendingIdle)
+    let mut far = query("-", 10);
+    far.min_idle_ms = Some(999_999_999);
+    let page = get_stream_pending(&state, conn, &key, &group, &far)
+        .await
+        .unwrap();
+    assert_eq!(ids(&page.entries), ["2-1"]);
+    assert_eq!(page.entries[0].idle_ms, -1);
+    // 对照服务端自己的 IDLE：同一个阈值回同一批
+    let server = cli(
+        &state,
+        conn,
+        &format!("XPENDING {key} g IDLE 999999999 - + 10"),
+    )
+    .await;
+    let RedisValue::Array(rows) = server else {
+        panic!("XPENDING IDLE reply: {server:?}")
     };
-    assert_eq!(degraded.state, CapabilityState::Unsupported);
-    assert!(!degraded.usable);
+    assert_eq!(rows.len(), 1, "{rows:?}");
 
     cli(&state, conn, &format!("DEL {key}")).await;
     close_connection(&state, conn).await.unwrap();
@@ -604,6 +680,7 @@ async fn a_readonly_session_reads_groups_and_the_pel() {
         get_stream_pending(&state, conn, &key, &group, &query("-", 10))
             .await
             .unwrap()
+            .entries
             .len(),
         5
     );
@@ -622,6 +699,7 @@ async fn pel(state: &AppState, conn: &str, key: &str, group: &str) -> Vec<Stream
     get_stream_pending(state, conn, key, group, &query("-", 1_000))
         .await
         .unwrap_or_else(|err| panic!("XPENDING failed: {err:?}"))
+        .entries
 }
 
 fn owners(entries: &[StreamPendingEntry]) -> Vec<(&str, &str)> {
@@ -1106,6 +1184,7 @@ async fn deliver(
     get_stream_pending(state, conn, key, &b64(group.as_bytes()), &mine)
         .await
         .unwrap_or_else(|err| panic!("XPENDING failed: {err:?}"))
+        .entries
         .into_iter()
         .map(|entry| entry.id)
         .collect()
@@ -1914,6 +1993,55 @@ async fn nack_releases_holders_and_sets_deliveries_by_mode() {
         .await,
     );
     assert_eq!(gone.code, "redis.stream_no_group", "{gone:?}");
+    close_connection(&state, conn).await.unwrap();
+}
+
+/// 同一个 ID 写几次，服务端就释放几次（SILENT 每次减一）、认领回复里就列几次；后端去重，只算一次。
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn duplicate_ids_are_released_and_claimed_once() {
+    let state = AppState::default();
+    let opened = open(&state, "TEST_REDIS_8_PORT").await;
+    let conn = &opened.connection_id;
+    let key = test_key("dup-ids");
+    seed(&state, conn, &key).await;
+    let group = b64(b"g");
+    // 1-1 再投递一次：投递次数 2，SILENT 释放一次应当回到 1
+    cli(&state, conn, &format!("XCLAIM {key} g alice 0 1-1")).await;
+
+    let released = stream_nack(
+        &state,
+        conn,
+        &key,
+        &group,
+        &id_list(&["1-1", "1-1", "1-1"]),
+        StreamNackMode::Silent,
+    )
+    .await
+    .unwrap();
+    assert_eq!(released, 1);
+    let entry = pel(&state, conn, &key, &group)
+        .await
+        .into_iter()
+        .find(|entry| entry.id == "1-1")
+        .unwrap();
+    assert_eq!(entry.deliveries, 1, "{entry:?}");
+
+    let claimed = stream_claim(
+        &state,
+        conn,
+        &key,
+        &group,
+        &b64(b"carol"),
+        0,
+        &id_list(&["2-1", "2-1", "3-1"]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(claimed, id_list(&["2-1", "3-1"]));
+
+    cli(&state, conn, &format!("DEL {key}")).await;
     close_connection(&state, conn).await.unwrap();
 }
 

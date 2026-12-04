@@ -77,7 +77,6 @@ const opened = {
       usable: false,
       reason: 'Redis 7.2.4，保存 Hash 字段时保留过期时间（HSETEX）需要 Redis 8.0 及以上',
     },
-    xpendingIdle: supported('Redis 7.2.4，按闲置时间筛选待确认消息（XPENDING IDLE）可用'),
     xautoclaim: supported('服务端提供 `XAUTOCLAIM`，批量认领闲置消息（XAUTOCLAIM）可用'),
     xnack: {
       state: 'unsupported',

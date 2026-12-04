@@ -213,7 +213,7 @@ HASH 字段 TTL 段，e2e 是 `tests/redis_hash_field_ttl.rs`。
 - **都是单 key 命令**，不走 pipeline，集群下按 key 的槽位路由，不涉及 `PipelineTarget` 与 CROSSSLOT。
 - **`XDEL` 在一个命令内部分块**（`STREAM_ID_CHUNK`），每一块都是完整的 `XDEL key id…`，同一个 key 的块全部落在
   同一个节点。一次调用的 ID 数有上限（`MAX_STREAM_BATCH_IDS`）：勾选只来自已加载的行，到这个量级已经是误操作，
-  所以它是命令而不是任务。返回实际删除数，不存在的 ID 不计。ID 校验与分块（`stream_id_chunks`）、逐块发送与
+  所以它是命令而不是任务。返回实际删除数，不存在的 ID 不计，重复的 ID 先去掉（`unique_ids`）。ID 校验与分块（`stream_id_chunks`）、逐块发送与
   中途失败（`send_stream_chunks`）与「Stream 确认与认领」的两个命令、「Stream 恢复」的 `XNACK`、「Stream 引用策略」的
   `XACKDEL` / `XDELEX` 共用。
 - **`XADD` 不带 `NOMKSTREAM`**：key 刚被别处删掉时会重新建出来，与 List 追加（`push_list_item`）一致。
@@ -235,7 +235,8 @@ HASH 字段 TTL 段，e2e 是 `tests/redis_hash_field_ttl.rs`。
   文案必须说清这一点，否则用户会对着「明明比最大的那条大」的 ID 想不通。`0-0` 在新版本上单独报 `id_zero`，
   在 Redis 5 上服务端归到「不大于栈顶」那一句，得到的是 `id_too_small`；前端两种都原样显示。
 - **`delete_partial`**：已经有块删成功之后才失败。只报「已确认」的条数——失败那一块可能已经在服务端执行（超时、断线）；
-  `XDEL` 重复执行无害。**第一块就失败时原样返回原错误**：那时什么都没删，权限、类型错误各自的 code 不能被它吞掉。
+  `XDEL` 重复执行无害。**第一块就失败时原样返回原错误**：权限、类型错误各自的 code 不能被它吞掉。超时、断线时
+  这一块仍可能已在服务端执行，前端照样整体重读；重复执行有害的 `XNACK` 另把这一点写进 `message`，见「Stream 恢复」。
   回复形状不对同样按中途失败报：命令已经执行了，只是说不清结果。`ack_partial` / `claim_partial` / `nack_partial` /
   `ack_delete_partial` / `delete_ex_partial` / `autoclaim_partial` 同理（后者按轮而不是按块，见「Stream 恢复」）。
 - **`entry_missing` / `field_mismatch`** 是字段重取的两种对不上，见「完整值重取」。
@@ -253,7 +254,7 @@ e2e：`tests/redis_stream_write.rs`，凡是两个版本都该成立的在 Redis
 | `redis_get_stream_groups` | `(connectionId, key) → StreamGroup[]`：`{ name: RedisText, consumers, pending, lastDeliveredId, entriesRead, lag }`（`XINFO GROUPS`） |
 | `redis_get_stream_consumers` | `(connectionId, key, groupBase64) → StreamConsumer[]`：`{ name: RedisText, pending, idleMs, inactiveMs }`（`XINFO CONSUMERS`） |
 | `redis_get_stream_pending_summary` | `(connectionId, key, groupBase64) → StreamPendingSummary`：`{ count, minId, maxId, consumers: { name: RedisText, count }[] }`（`XPENDING key group`） |
-| `redis_get_stream_pending` | `(connectionId, key, groupBase64, query) → StreamPendingEntry[]`：`{ id, consumer: RedisText, idleMs, deliveries }`；`query` 是 `StreamPendingQuery { start, end, count, consumerBase64?, minIdleMs? }` |
+| `redis_get_stream_pending` | `(connectionId, key, groupBase64, query) → StreamPendingPage { entries: StreamPendingEntry[], next }`：行是 `{ id, consumer: RedisText, idleMs, deliveries }`；`query` 是 `StreamPendingQuery { start, end, count, consumerBase64?, minIdleMs? }` |
 
 - **名字是字节。** 组名、消费者名是任意字节，而且要原样发回服务端，所以读侧是不截断的 `RedisText`
   （`totalBytes` 恒为空），参数是 `groupBase64` / `consumerBase64`，与「写入参数是字节」同一条规矩。
@@ -261,19 +262,27 @@ e2e：`tests/redis_stream_write.rs`，凡是两个版本都该成立的在 Redis
 - **版本差异按「回复里有就填」处理，不按版本号判断。** `entriesRead` / `lag` 是 7.0 加的字段，`lag` 在服务端算不出时
   回 nil，两种情况都是 `null`；`inactiveMs` 是 7.2 加的，`-1` 表示从未成功交互过。7.2 同时改了 `idle` 的含义
   （从「上次被投递」变成「上次尝试交互」），`idleMs` 是原值，不替它统一解释。XINFO 里认不出的字段跳过。
-- **PEL 明细按 ID 升序、ID 区间分页，与条目分页同一个语义。** 续页从上一批最后一个 ID 开排他，`(` 前缀由
-  `close_exclusive_bound` 换成相邻 ID（5.x / 6.0 不认 `(`），区间必然为空时不发命令。`count` 是 1 至
-  `MAX_STREAM_PENDING_COUNT`，越界报 `redis.stream_invalid_count`，什么都不发。回复形状不对时整次报错而不是跳过那一行：
-  续页从最后一行的 ID 接着读，悄悄少一行会让界面以为读全了。
-- **`minIdleMs` 是 `XPENDING` 的 `IDLE` 参数**，由能力 `xpendingIdle` 守入口并包 `guard`。`IDLE` 必须写在 `start`
-  之前（`build_xpending`），写在别处服务端会把它当成 ID 或消费者名。
+- **PEL 明细按 ID 升序、ID 区间分页，与条目分页同一个语义。** `next` 是这次扫描到的最后一个 ID，续页以 `(next`
+  为 `start` 开排他，`(` 前缀由 `close_exclusive_bound` 换成相邻 ID（5.x / 6.0 不认 `(`），区间必然为空时不发命令；
+  `next` 为 null 表示区间扫完了。**读没读完只看 `next`，不看这页满没满**：按闲置筛选时页可能不满甚至为空而没读完。
+  `count` 是 1 至 `MAX_STREAM_PENDING_COUNT`，越界报 `redis.stream_invalid_count`，什么都不发。回复形状不对时整次报错
+  而不是跳过那一行：悄悄少一行会让界面以为读全了。
+- **`minIdleMs` 由后端筛，不发 `XPENDING … IDLE`**（`get_stream_pending`）。带 `IDLE` 时不满足的条目不消耗 `COUNT`，
+  满足条件的稀疏时单条命令会扫完整个区间、在几十万条的 PEL 上阻塞实例。后端逐批发不带 `IDLE` 的
+  `XPENDING key group start end COUNT n [consumer]`（每批 `PENDING_SCAN_BATCH` 行），在本地按闲置过滤，直到凑满 `count`、
+  本次扫描到 `MAX_PENDING_SCAN` 行、或区间扫完；与 `XAUTOCLAIM`、`redis_bitpos` 同一原则——一次调用的服务端工作量有界，
+  没扫完由 `next` 接着读。凑满时 `next` 是凑满的那一行（同一批后面的行下次重扫）。每批单独借一次连接。不筛闲置时一条命令
+  就够，`COUNT` 本身就是上界。`0` 与不给等价。顺带所有版本都能筛（`IDLE` 是 6.2 才有的），没有能力项。
+- **已释放的条目（闲置 `-1`）满足任何最小闲置**，与服务端 `IDLE` 的判法一致：服务端拿「现在 − 最后投递时间」比，
+  释放把最后投递时间置成了 0（Redis 8.12 e2e 实测：`IDLE 999999999` 照样回它们）。这也与「任何认领都能立刻拿到它们」一致。
 - **`deliveries` 可能是 `LLONG_MAX`**（`XNACK FATAL` 的标记），超出 JS 的安全整数，到前端已经失真。
 - **被 `XNACK` 释放、还没被人认领的条目**：`consumer` 是空串、`idleMs` 是 `-1`（最后投递时间被置 0），
   汇总的 `consumers` 里不算在任何消费者头上，所以各消费者的条数之和可以小于 `count`。
 - **对象不在了有专门的 code**（`translate_group_error`）：组被删掉是 `redis.stream_no_group`；key 被删掉时
   `XINFO` 报 `redis.stream_key_missing`，而 `XPENDING` 对不存在的 key 回的也是 `NOGROUP`，得到 `redis.stream_no_group`。
 
-e2e：`tests/redis_stream_groups.rs`，老语法在 Redis 7 与 Redis 5 上各跑一次；非 UTF-8 的组名与消费者名用旁路直连按字节造。
+e2e：`tests/redis_stream_groups.rs`，老语法与最小闲置筛选在 Redis 7 与 Redis 5 上各跑一次；扫描上限与 `next` 续查用一万多条的
+PEL 验证；已释放条目的判法在 Redis 8 上与服务端自己的 `IDLE` 对照；非 UTF-8 的组名与消费者名用旁路直连按字节造。
 
 ## Stream 确认与认领
 
@@ -288,6 +297,8 @@ e2e：`tests/redis_stream_groups.rs`，老语法在 Redis 7 与 Redis 5 上各�
 - **ID 校验、上限、分块、中途失败与 `XDEL` 一致**（见「Stream 写命令」）：只收完整 ID，一次至多 `MAX_STREAM_BATCH_IDS` 个，
   按 `STREAM_ID_CHUNK` 分块；第一块失败原样返回，之后失败报 `redis.stream_ack_partial` / `redis.stream_claim_partial`，
   只说已确认的部分。`XCLAIM` 每一块都带 `JUSTID`。
+- **重复的 ID 先去掉**（`unique_ids`，保留第一次出现的顺序）：`XCLAIM … JUSTID` 会把重复的 ID 在回复里列几次
+  （e2e 实测 8.12），认领数就虚高了；`XACK` 重复无害，一并去掉，返回的条数才与「勾了几条」可比。
 - **认领只带 `JUSTID`**：不递增投递次数。界面上把消息转给另一个消费者是管理动作，不是一次投递；投递次数是死信判断的依据。
   `XCLAIM` 的 `IDLE` / `TIME` / `RETRYCOUNT` / `FORCE` / `LASTID` 是文档标明的内部参数，不发。认领会把闲置时间清零。
 - **`minIdleMs` 是乐观并发检查。** 闲置只会增长，除非消息被重新投递或被别人认领；按读取时看到的闲置时间认领，等于
@@ -355,7 +366,8 @@ e2e：`tests/redis_stream_groups.rs`，在 Redis 7 与 Redis 5 上各跑一次�
   [capabilities](capabilities.md)「功能入口守卫」。
 - **`XAUTOCLAIM` 一次调用有界、返回续查位置**，与 `redis_bitpos` 的 `scannedToByte` 同理：后端循环发
   `XAUTOCLAIM … COUNT n JUSTID`，每轮 `COUNT` 是 `AUTOCLAIM_BATCH`（最后一轮取到 `limit` 的剩余量），直到游标回到
-  `0-0`、认领数到 `limit`，或轮数到 `MAX_AUTOCLAIM_ROUNDS`。服务端每轮至多扫 `COUNT × 10` 条 PEL，所以单条命令的阻塞
+  `0-0`、认领数到 `limit`，或轮数到 `MAX_AUTOCLAIM_ROUNDS`。万一服务端回得比 `COUNT` 多，剩余量饱和到 0 就停，
+  不发 `COUNT 0`；多认领的照实带回、不截断（它们确实已经转走了）。服务端每轮至多扫 `COUNT × 10` 条 PEL，所以单条命令的阻塞
   与一次调用的总耗时都有上界。每轮单独借一次连接，轮与轮之间交互命令可以插队。`next` 是下一次的 `start`。
 - **参数在拼命令时就拒绝**：`start` 只收完整 ID（从头是 `0-0`，`redis.stream_invalid_id`）；`limit` 是 1 至
   `MAX_AUTOCLAIM_LIMIT`（`redis.stream_invalid_count`）；目标消费者名不能为空（`redis.stream_invalid_consumer`，同认领）。
@@ -369,8 +381,11 @@ e2e：`tests/redis_stream_groups.rs`，在 Redis 7 与 Redis 5 上各跑一次�
   之后失败报 `redis.stream_autoclaim_partial`，只说已认领与已清理的部分——前几轮已经生效，不能当没发生。重做是安全的：
   已认领的闲置已经清零，`JUSTID` 也不加投递次数。
 - **`XNACK` 的 ID 校验、上限、分块与中途失败同 `XACK`**（`stream_id_chunks` / `send_stream_chunks`），每一块自带
-  `IDS n`。不发 `RETRYCOUNT` / `FORCE`：文档标明是内部参数。中途失败报 `redis.stream_nack_partial`；**重复释放不是
-  无害的**——`silent` 每次都把投递次数再减一，所以文案提示重新加载后只勾没释放的。
+  `IDS n`，重复的 ID 先去掉（同一条命令里写几次就释放几次，`silent` 每次都减一，e2e 实测）。不发 `RETRYCOUNT` / `FORCE`：
+  文档标明是内部参数。中途失败报 `redis.stream_nack_partial`；**重复释放不是无害的**——`silent` 每次都把投递次数再减一，
+  所以文案提示重新加载后只勾没释放的。**第一块（或唯一一块）超时、断线**时同样可能已经释放了：`message` 换成说明这一点的
+  中文（`unknown_nack_fault`），**`code` 保留原错误的**（通常是 `redis.command_failed`），原话进 `detail`；其它错误
+  （`NOGROUP`、权限、类型）照原样。判据是 redis-rs 的 `is_io_error` / `is_timeout` / `is_connection_dropped`（`outcome_unknown`）。
 
 实测的 `XNACK` 行为（Redis 8.12）：
 

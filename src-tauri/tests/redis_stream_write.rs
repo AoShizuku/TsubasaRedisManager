@@ -78,7 +78,7 @@ fn field(name: &[u8], value: &[u8]) -> StreamFieldInput {
 fn locator(key: &str, id: &str, index: usize, name: &[u8]) -> ValueRef {
     serde_json::from_value(serde_json::json!({
         "kind": "streamField",
-        "key": key,
+        "keyBase64": STANDARD.encode(key),
         "id": id,
         "index": index,
         "fieldBase64": STANDARD.encode(name),

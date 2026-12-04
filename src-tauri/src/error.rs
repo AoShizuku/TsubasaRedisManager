@@ -124,6 +124,9 @@ pub enum AppError {
     },
     #[error("Invalid command")]
     InvalidCommand(String),
+    /// IPC 上的 key 名不是合法 base64（`redis_values::decode_key`）。前端的 bug，不是用户输错。
+    #[error("Invalid key")]
+    InvalidKey(String),
     #[error("Native operation failed")]
     NativeFailed(String),
     #[error("Task not found")]
@@ -253,6 +256,12 @@ impl AppError {
             AppError::InvalidCommand(detail) => AppErrorPayload {
                 code: "redis.invalid_command".into(),
                 message: "Invalid command".into(),
+                detail: Some(detail.clone()),
+                recoverable: true,
+            },
+            AppError::InvalidKey(detail) => AppErrorPayload {
+                code: "redis.invalid_key".into(),
+                message: "Invalid key".into(),
                 detail: Some(detail.clone()),
                 recoverable: true,
             },

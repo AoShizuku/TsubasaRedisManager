@@ -22,7 +22,8 @@ use crate::services::capabilities::{self, Capability, CapabilityId, CapabilitySt
 use crate::services::connection::{session_runtime, writable_runtime};
 use crate::services::executor::{command_name, PipelineTarget, RedisExecutor};
 use crate::services::redis_values::{
-    optional_bytes, text_from_bytes, text_from_bytes_limited, text_from_window, DEFAULT_VALUE_LIMIT,
+    decode_key, optional_bytes, text_from_bytes, text_from_bytes_limited, text_from_window,
+    DEFAULT_VALUE_LIMIT,
 };
 use crate::state::AppState;
 
@@ -322,7 +323,7 @@ fn pairs_to_entries(items: Vec<redis::Value>) -> Vec<HashEntry> {
     entries
 }
 
-async fn count_of(executor: &mut RedisExecutor, command: &str, key: &str) -> AppResult<u64> {
+async fn count_of(executor: &mut RedisExecutor, command: &str, key: &[u8]) -> AppResult<u64> {
     let mut size = redis::cmd(command);
     size.arg(key);
     let value = executor.query_raw(size).await?;
@@ -344,7 +345,7 @@ async fn count_of(executor: &mut RedisExecutor, command: &str, key: &str) -> App
 /// 单独抽出来是为了能单测：`GETRANGE` 的区间是**闭区间**，末下标写成
 /// `start + length` 只会安静地多搬一个字节，而单元测试能看见。
 /// `length` 由调用方保证非零。
-fn string_window_probe(key: &str, start: u64, length: u64) -> redis::Pipeline {
+fn string_window_probe(key: &[u8], start: u64, length: u64) -> redis::Pipeline {
     let mut probe = redis::pipe();
     probe.cmd("STRLEN").arg(key);
     probe
@@ -359,13 +360,13 @@ fn string_window_probe(key: &str, start: u64, length: u64) -> redis::Pipeline {
 /// `get_full_value` 的 string 分支共用，只差 `limit`。
 async fn windowed_string_value(
     executor: &mut RedisExecutor,
-    key: &str,
+    key: &[u8],
     limit: usize,
 ) -> AppResult<RedisText> {
     let reply = executor
         .query_pipeline_raw(
             string_window_probe(key, 0, limit as u64),
-            PipelineTarget::Key(key.as_bytes()),
+            PipelineTarget::Key(key),
         )
         .await?;
     // GETRANGE 那一格是值本身，它的错误（WRONGTYPE、ACL）要如实抛出，
@@ -384,8 +385,9 @@ async fn windowed_string_value(
 pub async fn get_string_value(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
 ) -> AppResult<RedisText> {
+    let key = key.as_ref();
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
     windowed_string_value(&mut executor, key, DEFAULT_VALUE_LIMIT).await
@@ -410,9 +412,10 @@ return 'OK'
 pub async fn set_string_value(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     value_base64: &str,
 ) -> AppResult<()> {
+    let key = key.as_ref();
     let bytes = decode_arg(value_base64)?;
     let runtime = writable_runtime(state, connection_id, "SET").await?;
     let keep_ttl = runtime.capability(CapabilityId::SetKeepTtl);
@@ -463,7 +466,12 @@ const HLL_INSPECT_FETCH_LIMIT: usize = 64 * 1024;
 /// PFCOUNT。技术上它会回写头部的 8 字节基数缓存（物理字节变、逻辑值不变），
 /// ACL 归类是 `@read`，所以走读路径、只读会话照常可用。
 /// 对非 HLL 值服务端会报 WRONGTYPE —— 原样透传，前端靠它进入回退态。
-pub async fn get_hll_count(state: &AppState, connection_id: &str, key: &str) -> AppResult<u64> {
+pub async fn get_hll_count(
+    state: &AppState,
+    connection_id: &str,
+    key: impl AsRef<[u8]>,
+) -> AppResult<u64> {
+    let key = key.as_ref();
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
     count_of(&mut executor, "PFCOUNT", key).await
@@ -473,9 +481,10 @@ pub async fn get_hll_count(state: &AppState, connection_id: &str, key: &str) -> 
 pub async fn add_hll_elements(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     elements_base64: &[String],
 ) -> AppResult<bool> {
+    let key = key.as_ref();
     if elements_base64.is_empty() {
         return Err(AppError::InvalidCommand(
             "PFADD requires at least one element".into(),
@@ -499,14 +508,15 @@ pub async fn add_hll_elements(
 pub async fn inspect_hll(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
 ) -> AppResult<crate::services::hll::HllInspect> {
+    let key = key.as_ref();
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
     let reply = executor
         .query_pipeline_raw(
             string_window_probe(key, 0, HLL_INSPECT_FETCH_LIMIT as u64),
-            PipelineTarget::Key(key.as_bytes()),
+            PipelineTarget::Key(key),
         )
         .await?;
     let actual_bytes =
@@ -602,10 +612,11 @@ fn check_bit(bit: u8) -> AppResult<()> {
 pub async fn get_string_range(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     offset: u64,
     length: u64,
 ) -> AppResult<StringRange> {
+    let key = key.as_ref();
     if length == 0 || length > STRING_RANGE_MAX_LENGTH {
         return Err(AppError::InvalidCommand(format!(
             "length must be between 1 and {STRING_RANGE_MAX_LENGTH}, got {length}"
@@ -621,7 +632,7 @@ pub async fn get_string_range(
     let reply = executor
         .query_pipeline_raw(
             string_window_probe(key, offset, length),
-            PipelineTarget::Key(key.as_bytes()),
+            PipelineTarget::Key(key),
         )
         .await?;
     if let Some(redis::Value::ServerError(error)) = reply.first() {
@@ -645,10 +656,11 @@ pub async fn get_string_range(
 pub async fn set_bit(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     offset: u64,
     value: u8,
 ) -> AppResult<u8> {
+    let key = key.as_ref();
     check_setbit_offset(offset)?;
     check_bit(value)?;
     let runtime = writable_runtime(state, connection_id, "SETBIT").await?;
@@ -668,10 +680,11 @@ pub async fn set_bit(
 pub async fn bitpos(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     bit: u8,
     start_byte: u64,
 ) -> AppResult<BitposResult> {
+    let key = key.as_ref();
     check_bit(bit)?;
     let runtime = session_runtime(state, connection_id).await?;
     let strlen = {
@@ -710,7 +723,12 @@ pub async fn bitpos(
 /// 只接受不超过 `BITMAP_CHUNK_BYTES` 的值，更大的走任务 `bitcount`（`start_bitcount_task`）。
 /// `BITCOUNT` 带着范围发，服务端的工作量因此恒有上界——先 `STRLEN` 再决定发不发，
 /// 中间值被别人写大了，一条不带范围的 `BITCOUNT` 就会扫过整个大值。
-pub async fn bitcount(state: &AppState, connection_id: &str, key: &str) -> AppResult<u64> {
+pub async fn bitcount(
+    state: &AppState,
+    connection_id: &str,
+    key: impl AsRef<[u8]>,
+) -> AppResult<u64> {
+    let key = key.as_ref();
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
     let mut probe = redis::pipe();
@@ -721,7 +739,7 @@ pub async fn bitcount(state: &AppState, connection_id: &str, key: &str) -> AppRe
         .arg(0)
         .arg(BITMAP_CHUNK_BYTES - 1);
     let reply = executor
-        .query_pipeline_raw(probe, PipelineTarget::Key(key.as_bytes()))
+        .query_pipeline_raw(probe, PipelineTarget::Key(key))
         .await?;
     if let Some(redis::Value::ServerError(error)) = reply.first() {
         return Err(AppError::from_server_error("STRLEN", error));
@@ -743,11 +761,12 @@ pub async fn bitcount(state: &AppState, connection_id: &str, key: &str) -> AppRe
 pub async fn get_hash_entries(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     cursor: &str,
     pattern: Option<String>,
     count: Option<usize>,
 ) -> AppResult<HashPage> {
+    let key = key.as_ref();
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
 
@@ -799,7 +818,7 @@ pub async fn get_hash_entries(
 }
 
 /// 一页字段的 `HTTL`。每页一条，不是每字段一条，见 doc/backend/ipc-contract.md「Hash 字段 TTL」。
-fn build_httl(key: &str, fields: &[Vec<u8>]) -> redis::Cmd {
+fn build_httl(key: &[u8], fields: &[Vec<u8>]) -> redis::Cmd {
     let mut command = redis::cmd("HTTL");
     command.arg(key).arg("FIELDS").arg(fields.len()).arg(fields);
     command
@@ -911,7 +930,7 @@ pub fn hash_ttl_command_name(mode: TtlMode) -> &'static str {
 /// `HPERSIST key FIELDS n f…` 没有值也没有条件。
 fn build_hash_ttl_commands(
     mode: TtlMode,
-    key: &str,
+    key: &[u8],
     value: Option<i64>,
     condition: Option<TtlCondition>,
     fields: &[Vec<u8>],
@@ -1004,12 +1023,13 @@ fn parse_hash_ttl_outcomes(
 pub async fn set_hash_field_ttl(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     fields_base64: &[String],
     mode: TtlMode,
     value: Option<i64>,
     condition: Option<TtlCondition>,
 ) -> AppResult<Vec<HashFieldTtlOutcome>> {
+    let key = key.as_ref();
     let fields = decode_args(fields_base64)?;
     let commands = build_hash_ttl_commands(
         mode,
@@ -1186,7 +1206,7 @@ return 1
 /// 带过期时间写值的那一条命令。`path` 只会是 `SetEx` 或 `Script`。
 fn build_set_hash_field_with_ttl(
     path: HashWritePath,
-    key: &str,
+    key: &[u8],
     field: &[u8],
     value: &[u8],
     ttl: HashFieldInitialTtl,
@@ -1224,7 +1244,7 @@ fn build_set_hash_field_with_ttl(
 async fn set_hash_field_with_ttl(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: &[u8],
     field: Vec<u8>,
     value: Vec<u8>,
     ttl: HashFieldInitialTtl,
@@ -1265,11 +1285,12 @@ async fn set_hash_field_with_ttl(
 pub async fn set_hash_field(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     field_base64: &str,
     value_base64: &str,
     ttl: Option<HashFieldInitialTtl>,
 ) -> AppResult<()> {
+    let key = key.as_ref();
     if let Some(ttl) = ttl {
         let field = decode_arg(field_base64)?;
         let value = decode_arg(value_base64)?;
@@ -1345,11 +1366,12 @@ pub async fn set_hash_field(
 pub async fn rename_hash_field(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     old_field_base64: &str,
     new_field_base64: &str,
     value_base64: &str,
 ) -> AppResult<()> {
+    let key = key.as_ref();
     let old_field = decode_arg(old_field_base64)?;
     let new_field = decode_arg(new_field_base64)?;
     if old_field == new_field {
@@ -1411,9 +1433,10 @@ pub async fn rename_hash_field(
 pub async fn delete_hash_fields(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     fields_base64: &[String],
 ) -> AppResult<u64> {
+    let key = key.as_ref();
     let fields = decode_args(fields_base64)?;
     if fields.is_empty() {
         return Ok(0);
@@ -1434,11 +1457,12 @@ pub async fn delete_hash_fields(
 pub async fn get_set_members(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     cursor: &str,
     pattern: Option<String>,
     count: Option<usize>,
 ) -> AppResult<MemberPage> {
+    let key = key.as_ref();
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
 
@@ -1460,9 +1484,10 @@ pub async fn get_set_members(
 pub async fn add_set_members(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     members_base64: &[String],
 ) -> AppResult<u64> {
+    let key = key.as_ref();
     let members = decode_args(members_base64)?;
     if members.is_empty() {
         return Ok(0);
@@ -1481,9 +1506,10 @@ pub async fn add_set_members(
 pub async fn delete_set_members(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     members_base64: &[String],
 ) -> AppResult<u64> {
+    let key = key.as_ref();
     let members = decode_args(members_base64)?;
     if members.is_empty() {
         return Ok(0);
@@ -1504,10 +1530,11 @@ pub async fn delete_set_members(
 pub async fn get_list_range(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     start: i64,
     stop: i64,
 ) -> AppResult<ListPage> {
+    let key = key.as_ref();
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
 
@@ -1531,10 +1558,11 @@ pub async fn get_list_range(
 pub async fn set_list_item(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     index: i64,
     value_base64: &str,
 ) -> AppResult<()> {
+    let key = key.as_ref();
     let bytes = decode_arg(value_base64)?;
     let runtime = writable_runtime(state, connection_id, "LSET").await?;
     let mut executor = runtime.executor.lock().await;
@@ -1547,10 +1575,11 @@ pub async fn set_list_item(
 pub async fn push_list_item(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     value_base64: &str,
     tail: bool,
 ) -> AppResult<u64> {
+    let key = key.as_ref();
     let bytes = decode_arg(value_base64)?;
     let intent = if tail { "RPUSH" } else { "LPUSH" };
     let runtime = writable_runtime(state, connection_id, intent).await?;
@@ -1580,9 +1609,10 @@ return 1
 pub async fn delete_list_item(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     index: i64,
 ) -> AppResult<bool> {
+    let key = key.as_ref();
     let runtime = writable_runtime(state, connection_id, "LREM").await?;
     capabilities::require(&runtime, CapabilityId::Scripting)?;
     let mut executor = runtime.executor.lock().await;
@@ -1611,11 +1641,12 @@ pub async fn delete_list_item(
 pub async fn get_zset_range(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     start: i64,
     stop: i64,
     rev: bool,
 ) -> AppResult<ZSetPage> {
+    let key = key.as_ref();
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
 
@@ -1647,10 +1678,11 @@ pub async fn get_zset_range(
 pub async fn add_zset_member(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     member_base64: &str,
     score: &str,
 ) -> AppResult<()> {
+    let key = key.as_ref();
     let member = decode_arg(member_base64)?;
     let runtime = writable_runtime(state, connection_id, "ZADD").await?;
     let mut executor = runtime.executor.lock().await;
@@ -1663,9 +1695,10 @@ pub async fn add_zset_member(
 pub async fn delete_zset_members(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     members_base64: &[String],
 ) -> AppResult<u64> {
+    let key = key.as_ref();
     let members = decode_args(members_base64)?;
     if members.is_empty() {
         return Ok(0);
@@ -1715,12 +1748,13 @@ fn close_exclusive_bound(bound: &str, is_start: bool) -> Option<String> {
 pub async fn get_stream_entries(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     start: &str,
     end: &str,
     count: Option<usize>,
     rev: bool,
 ) -> AppResult<StreamPage> {
+    let key = key.as_ref();
     let start = close_exclusive_bound(start, true);
     let end = close_exclusive_bound(end, false);
 
@@ -1971,7 +2005,7 @@ fn check_pending_count(count: usize) -> AppResult<()> {
 /// 不发 `IDLE`（见 `get_stream_pending`）。开区间与条目分页同一条路径（`close_exclusive_bound`）：
 /// 5.x / 6.0 不认 `(`。
 fn build_xpending(
-    key: &str,
+    key: &[u8],
     group: &[u8],
     start: &str,
     end: &str,
@@ -2024,8 +2058,9 @@ fn translate_group_error(error: AppError) -> AppError {
 pub async fn get_stream_groups(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
 ) -> AppResult<Vec<StreamGroup>> {
+    let key = key.as_ref();
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
 
@@ -2042,9 +2077,10 @@ pub async fn get_stream_groups(
 pub async fn get_stream_consumers(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     group_base64: &str,
 ) -> AppResult<Vec<StreamConsumer>> {
+    let key = key.as_ref();
     let group = decode_arg(group_base64)?;
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
@@ -2062,9 +2098,10 @@ pub async fn get_stream_consumers(
 pub async fn get_stream_pending_summary(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     group_base64: &str,
 ) -> AppResult<StreamPendingSummary> {
+    let key = key.as_ref();
     let group = decode_arg(group_base64)?;
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
@@ -2090,10 +2127,11 @@ pub async fn get_stream_pending_summary(
 pub async fn get_stream_pending(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     group_base64: &str,
     query: &StreamPendingQuery,
 ) -> AppResult<StreamPendingPage> {
+    let key = key.as_ref();
     let group = decode_arg(group_base64)?;
     let consumer = query
         .consumer_base64
@@ -2198,7 +2236,7 @@ pub struct StreamFieldInput {
 
 /// 拼 `XADD`。字段允许重名（Redis 允许，新建 key 时也不去重）；行数与总字节的上限
 /// 与新建 key 共用一份，追加一条消息和新建时写第一条是同一件事。
-fn build_xadd(key: &str, id: &str, fields: &[StreamFieldInput]) -> AppResult<redis::Cmd> {
+fn build_xadd(key: &[u8], id: &str, fields: &[StreamFieldInput]) -> AppResult<redis::Cmd> {
     if id != "*" && parse_stream_id(id).is_none() {
         return Err(stream_fault(
             "invalid_id",
@@ -2257,10 +2295,11 @@ fn translate_xadd_error(error: AppError) -> AppError {
 pub async fn stream_add(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     id: &str,
     fields: &[StreamFieldInput],
 ) -> AppResult<String> {
+    let key = key.as_ref();
     let command = build_xadd(key, id, fields)?;
     let runtime = writable_runtime(state, connection_id, "XADD").await?;
     let mut executor = runtime.executor.lock().await;
@@ -2308,7 +2347,7 @@ fn unique_ids(ids: &[String]) -> Vec<String> {
 }
 
 /// 校验并分块拼 `XDEL`。
-fn build_xdel_chunks(key: &str, ids: &[String]) -> AppResult<Vec<redis::Cmd>> {
+fn build_xdel_chunks(key: &[u8], ids: &[String]) -> AppResult<Vec<redis::Cmd>> {
     Ok(stream_id_chunks(ids, "删除")?
         .map(|chunk| {
             let mut command = redis::cmd("XDEL");
@@ -2391,9 +2430,10 @@ fn partial_delete_fault(deleted: u64, error: AppError) -> AppError {
 pub async fn stream_delete(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     ids: &[String],
 ) -> AppResult<u64> {
+    let key = key.as_ref();
     let commands = build_xdel_chunks(key, &unique_ids(ids))?;
     if commands.is_empty() {
         return Ok(0);
@@ -2423,7 +2463,7 @@ pub enum StreamTrimStrategy {
 }
 
 fn build_xtrim(
-    key: &str,
+    key: &[u8],
     strategy: StreamTrimStrategy,
     threshold: &str,
     approximate: bool,
@@ -2473,12 +2513,13 @@ fn build_xtrim(
 pub async fn stream_trim(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     strategy: StreamTrimStrategy,
     threshold: &str,
     approximate: bool,
     policy: Option<StreamRefPolicy>,
 ) -> AppResult<u64> {
+    let key = key.as_ref();
     let command = build_xtrim(key, strategy, threshold, approximate, policy)?;
     let runtime = writable_runtime(state, connection_id, "XTRIM").await?;
     let by_id = strategy == StreamTrimStrategy::MinId;
@@ -2517,7 +2558,7 @@ pub async fn stream_trim(
 /* ── STREAM 消费组：确认与认领 ────────────────────────── */
 
 /// 校验并分块拼 `XACK key group id…`。
-fn build_xack_chunks(key: &str, group: &[u8], ids: &[String]) -> AppResult<Vec<redis::Cmd>> {
+fn build_xack_chunks(key: &[u8], group: &[u8], ids: &[String]) -> AppResult<Vec<redis::Cmd>> {
     Ok(stream_id_chunks(ids, "确认")?
         .map(|chunk| {
             let mut command = redis::cmd("XACK");
@@ -2533,7 +2574,7 @@ fn build_xack_chunks(key: &str, group: &[u8], ids: &[String]) -> AppResult<Vec<r
 /// 投递次数是死信判断的依据，管理员挪一次就加一，会让消息更早进死信。
 /// `IDLE` / `TIME` / `RETRYCOUNT` / `FORCE` / `LASTID` 是文档标明的内部参数，不发。
 fn build_xclaim_chunks(
-    key: &str,
+    key: &[u8],
     group: &[u8],
     consumer: &[u8],
     min_idle_ms: u64,
@@ -2616,10 +2657,11 @@ fn partial_claim_fault(claimed: usize, error: AppError) -> AppError {
 pub async fn stream_ack(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     group_base64: &str,
     ids: &[String],
 ) -> AppResult<u64> {
+    let key = key.as_ref();
     let group = decode_arg(group_base64)?;
     let commands = build_xack_chunks(key, &group, &unique_ids(ids))?;
     if commands.is_empty() {
@@ -2647,12 +2689,13 @@ pub async fn stream_ack(
 pub async fn stream_claim(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     group_base64: &str,
     consumer_base64: &str,
     min_idle_ms: u64,
     ids: &[String],
 ) -> AppResult<Vec<String>> {
+    let key = key.as_ref();
     let group = decode_arg(group_base64)?;
     let consumer = decode_arg(consumer_base64)?;
     let commands = build_xclaim_chunks(key, &group, &consumer, min_idle_ms, &unique_ids(ids))?;
@@ -2694,7 +2737,7 @@ fn check_group_position(id: &str) -> AppResult<()> {
 /// 不带 `MKSTREAM`：查看器开着说明 key 在；key 刚被别处删掉时报错，不悄悄建一个空 Stream。
 /// 组名不能为空：各版本服务端都收空名字并真的建出一个叫 "" 的组（e2e 实测），界面上它没法被认出来。
 /// 已经存在的空名字组照样能删、能设位置 —— 那是清理别处建出来的东西。
-fn build_xgroup_create(key: &str, group: &[u8], start: &str) -> AppResult<redis::Cmd> {
+fn build_xgroup_create(key: &[u8], group: &[u8], start: &str) -> AppResult<redis::Cmd> {
     if group.is_empty() {
         return Err(stream_fault("invalid_group", "消费组名不能为空"));
     }
@@ -2706,7 +2749,7 @@ fn build_xgroup_create(key: &str, group: &[u8], start: &str) -> AppResult<redis:
 
 /// 拼 `XGROUP SETID key group id`。不发 7.0 的 `ENTRIESREAD`：它是服务端算 `lag` 用的内部状态，
 /// 手填只会把 `lag` 算错。
-fn build_xgroup_setid(key: &str, group: &[u8], id: &str) -> AppResult<redis::Cmd> {
+fn build_xgroup_setid(key: &[u8], group: &[u8], id: &str) -> AppResult<redis::Cmd> {
     check_group_position(id)?;
     let mut command = redis::cmd("XGROUP");
     command.arg("SETID").arg(key).arg(group).arg(id);
@@ -2719,10 +2762,11 @@ fn build_xgroup_setid(key: &str, group: &[u8], id: &str) -> AppResult<redis::Cmd
 pub async fn stream_create_group(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     group_base64: &str,
     start: &str,
 ) -> AppResult<()> {
+    let key = key.as_ref();
     let group = decode_arg(group_base64)?;
     let command = build_xgroup_create(key, &group, start)?;
     let runtime = writable_runtime(state, connection_id, "XGROUP CREATE").await?;
@@ -2738,9 +2782,10 @@ pub async fn stream_create_group(
 pub async fn stream_destroy_group(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     group_base64: &str,
 ) -> AppResult<bool> {
+    let key = key.as_ref();
     let group = decode_arg(group_base64)?;
     let runtime = writable_runtime(state, connection_id, "XGROUP DESTROY").await?;
     let mut executor = runtime.executor.lock().await;
@@ -2758,10 +2803,11 @@ pub async fn stream_destroy_group(
 pub async fn stream_set_group_id(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     group_base64: &str,
     id: &str,
 ) -> AppResult<()> {
+    let key = key.as_ref();
     let group = decode_arg(group_base64)?;
     let command = build_xgroup_setid(key, &group, id)?;
     let runtime = writable_runtime(state, connection_id, "XGROUP SETID").await?;
@@ -2778,10 +2824,11 @@ pub async fn stream_set_group_id(
 pub async fn stream_delete_consumer(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     group_base64: &str,
     consumer_base64: &str,
 ) -> AppResult<u64> {
+    let key = key.as_ref();
     let group = decode_arg(group_base64)?;
     let consumer = decode_arg(consumer_base64)?;
     let runtime = writable_runtime(state, connection_id, "XGROUP DELCONSUMER").await?;
@@ -2883,7 +2930,7 @@ fn check_autoclaim(consumer: &[u8], start: &str, limit: usize) -> AppResult<()> 
 ///
 /// 只带 `JUSTID`，理由同 `build_xclaim_chunks`：管理员挪消息不是一次投递，不该递增投递次数。
 fn build_xautoclaim(
-    key: &str,
+    key: &[u8],
     group: &[u8],
     consumer: &[u8],
     min_idle_ms: u64,
@@ -2932,13 +2979,14 @@ fn partial_autoclaim_fault(done: &StreamAutoclaimResult, error: AppError) -> App
 pub async fn stream_autoclaim(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     group_base64: &str,
     consumer_base64: &str,
     min_idle_ms: u64,
     start: &str,
     limit: usize,
 ) -> AppResult<StreamAutoclaimResult> {
+    let key = key.as_ref();
     let group = decode_arg(group_base64)?;
     let consumer = decode_arg(consumer_base64)?;
     check_autoclaim(&consumer, start, limit)?;
@@ -3015,7 +3063,7 @@ impl StreamNackMode {
 ///
 /// 不发 `RETRYCOUNT` / `FORCE`：文档标明是内部参数。
 fn build_xnack_chunks(
-    key: &str,
+    key: &[u8],
     group: &[u8],
     mode: StreamNackMode,
     ids: &[String],
@@ -3066,11 +3114,12 @@ fn unknown_nack_fault(error: AppError) -> AppError {
 pub async fn stream_nack(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     group_base64: &str,
     ids: &[String],
     mode: StreamNackMode,
 ) -> AppResult<u64> {
+    let key = key.as_ref();
     let group = decode_arg(group_base64)?;
     let commands = build_xnack_chunks(key, &group, mode, &unique_ids(ids))?;
     if commands.is_empty() {
@@ -3175,7 +3224,7 @@ fn absorb_outcomes(
 /// 校验并分块拼 `XACKDEL key group POLICY IDS n id…`。策略总是写出来（`keepRef` 也写），
 /// 与界面上摆出的命令形状一致。
 fn build_xackdel_chunks(
-    key: &str,
+    key: &[u8],
     group: &[u8],
     policy: StreamRefPolicy,
     ids: &[String],
@@ -3197,7 +3246,7 @@ fn build_xackdel_chunks(
 
 /// 校验并分块拼 `XDELEX key POLICY IDS n id…`。
 fn build_xdelex_chunks(
-    key: &str,
+    key: &[u8],
     policy: StreamRefPolicy,
     ids: &[String],
 ) -> AppResult<Vec<redis::Cmd>> {
@@ -3243,11 +3292,12 @@ fn partial_outcomes_fault(
 pub async fn stream_ack_delete(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     group_base64: &str,
     ids: &[String],
     policy: StreamRefPolicy,
 ) -> AppResult<Vec<StreamDeleteOutcome>> {
+    let key = key.as_ref();
     let group = decode_arg(group_base64)?;
     let commands = build_xackdel_chunks(key, &group, policy, ids)?;
     if commands.is_empty() {
@@ -3287,10 +3337,11 @@ pub async fn stream_ack_delete(
 pub async fn stream_delete_ex(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     ids: &[String],
     policy: StreamRefPolicy,
 ) -> AppResult<Vec<StreamDeleteOutcome>> {
+    let key = key.as_ref();
     let commands = build_xdelex_chunks(key, policy, ids)?;
     if commands.is_empty() {
         return Ok(Vec::new());
@@ -3341,22 +3392,22 @@ pub async fn stream_delete_ex(
 )]
 pub enum ValueRef {
     String {
-        key: String,
+        key_base64: String,
     },
     HashField {
-        key: String,
+        key_base64: String,
         /// field 可以是任意字节，所以跟写入参数一样走 base64。
         field_base64: String,
     },
     ListIndex {
-        key: String,
+        key_base64: String,
         index: i64,
     },
     /// 按 entry 内的**下标**定位：字段允许重名，按名字会取到第一个同名字段。
     /// `field_base64` 只用来校验该位置的字段名 —— key 被删掉再用显式 ID 重建后，
     /// 同一个 `id + index` 会指向另一条内容。
     StreamField {
-        key: String,
+        key_base64: String,
         id: String,
         index: usize,
         field_base64: String,
@@ -3375,24 +3426,30 @@ fn full_value_command(target: &ValueRef) -> AppResult<redis::Cmd> {
         ValueRef::String { .. } => Err(AppError::InvalidCommand(
             "string locators take the windowed pipeline path".into(),
         )),
-        ValueRef::HashField { key, field_base64 } => {
+        ValueRef::HashField {
+            key_base64,
+            field_base64,
+        } => {
+            let key = decode_key(key_base64)?;
             // 必须按原始字节发：拿界面上显示的那串十六进制去 HGET，取回来的永远是 nil
             let field = decode_arg(field_base64)?;
             let mut command = redis::cmd("HGET");
             command.arg(key).arg(field);
             Ok(command)
         }
-        ValueRef::ListIndex { key, index } => {
+        ValueRef::ListIndex { key_base64, index } => {
+            let key = decode_key(key_base64)?;
             let mut command = redis::cmd("LINDEX");
             command.arg(key).arg(*index);
             Ok(command)
         }
         ValueRef::StreamField {
-            key,
+            key_base64,
             id,
             field_base64,
             ..
         } => {
+            let key = decode_key(key_base64)?;
             // `-` / `+` 之类的区间端点会取到别的条目，只收完整 ID
             if parse_stream_id(id).is_none() {
                 return Err(stream_fault(
@@ -3464,10 +3521,11 @@ pub async fn get_full_value(
 ) -> AppResult<RedisText> {
     // string 走与 get_string_value 同一条窗口路径，只是上限放大到
     // FULL_VALUE_LIMIT；成员值没有范围读命令，仍是取回后截断
-    if let ValueRef::String { key } = target {
+    if let ValueRef::String { key_base64 } = target {
+        let key = decode_key(key_base64)?;
         let runtime = session_runtime(state, connection_id).await?;
         let mut executor = runtime.executor.lock().await;
-        return windowed_string_value(&mut executor, key, FULL_VALUE_LIMIT).await;
+        return windowed_string_value(&mut executor, &key, FULL_VALUE_LIMIT).await;
     }
     // 命令先拼好：base64 是坏的就该在借到连接之前失败
     let command = full_value_command(target)?;
@@ -3658,11 +3716,12 @@ pub fn build_ttl_command(
 pub async fn set_key_ttl(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     mode: TtlMode,
     value: Option<i64>,
 ) -> AppResult<()> {
-    let command = build_ttl_command(mode, key.as_bytes(), value, None)?;
+    let key = key.as_ref();
+    let command = build_ttl_command(mode, key, value, None)?;
     let runtime = writable_runtime(state, connection_id, ttl_command_name(mode)).await?;
     let mut executor = runtime.executor.lock().await;
     executor.query_raw(command).await?;
@@ -3672,9 +3731,11 @@ pub async fn set_key_ttl(
 pub async fn rename_key(
     state: &AppState,
     connection_id: &str,
-    key: &str,
-    new_key: &str,
+    key: impl AsRef<[u8]>,
+    new_key: impl AsRef<[u8]>,
 ) -> AppResult<()> {
+    let key = key.as_ref();
+    let new_key = new_key.as_ref();
     if new_key.is_empty() {
         return Err(AppError::InvalidCommand(
             "The new key name must not be empty".into(),
@@ -3688,7 +3749,11 @@ pub async fn rename_key(
     Ok(())
 }
 
-pub async fn delete_keys(state: &AppState, connection_id: &str, keys: &[String]) -> AppResult<u64> {
+pub async fn delete_keys<K: AsRef<[u8]>>(
+    state: &AppState,
+    connection_id: &str,
+    keys: &[K],
+) -> AppResult<u64> {
     if keys.is_empty() {
         return Ok(0);
     }
@@ -3700,7 +3765,7 @@ pub async fn delete_keys(state: &AppState, connection_id: &str, keys: &[String])
         let mut deleted = 0;
         for key in keys {
             let mut command = redis::cmd("DEL");
-            command.arg(key);
+            command.arg(key.as_ref());
             let value = executor.query_raw(command).await?;
             deleted +=
                 crate::services::redis_values::optional_value::<u64>(Some(&value)).unwrap_or(0);
@@ -3710,7 +3775,7 @@ pub async fn delete_keys(state: &AppState, connection_id: &str, keys: &[String])
 
     let mut command = redis::cmd("DEL");
     for key in keys {
-        command.arg(key);
+        command.arg(key.as_ref());
     }
     let value = executor.query_raw(command).await?;
     Ok(crate::services::redis_values::optional_value::<u64>(Some(&value)).unwrap_or(0))
@@ -3796,7 +3861,7 @@ mod tests {
     fn hash_ttl_commands_put_the_condition_before_fields() {
         let both = fields(&["a", "b"]);
         let relative =
-            build_hash_ttl_commands(TtlMode::Relative, "h", Some(60), None, &both, NOW).unwrap();
+            build_hash_ttl_commands(TtlMode::Relative, b"h", Some(60), None, &both, NOW).unwrap();
         assert_eq!(relative.len(), 1);
         assert_eq!(
             args_text(&relative[0]),
@@ -3812,7 +3877,7 @@ mod tests {
             let at = NOW + 3600;
             let commands = build_hash_ttl_commands(
                 TtlMode::Absolute,
-                "h",
+                b"h",
                 Some(at),
                 Some(condition),
                 &both,
@@ -3836,7 +3901,7 @@ mod tests {
 
         // HPERSIST 不带值：传了也不发
         let persist =
-            build_hash_ttl_commands(TtlMode::Persist, "h", Some(60), None, &both, NOW).unwrap();
+            build_hash_ttl_commands(TtlMode::Persist, b"h", Some(60), None, &both, NOW).unwrap();
         assert_eq!(
             args_text(&persist[0]),
             ["HPERSIST", "h", "FIELDS", "2", "a", "b"]
@@ -3847,7 +3912,7 @@ mod tests {
     fn hash_ttl_fields_are_raw_bytes_and_split_into_chunks_of_a_thousand() {
         let binary = vec![vec![0x1f, 0x8b, 0x08]];
         let command =
-            build_hash_ttl_commands(TtlMode::Persist, "h", None, None, &binary, NOW).unwrap();
+            build_hash_ttl_commands(TtlMode::Persist, b"h", None, None, &binary, NOW).unwrap();
         assert_eq!(
             arg_bytes(&command[0]).last().unwrap(),
             &vec![0x1f, 0x8b, 0x08]
@@ -3855,7 +3920,7 @@ mod tests {
 
         let many: Vec<Vec<u8>> = (0..2_500).map(|i| i.to_string().into_bytes()).collect();
         let commands =
-            build_hash_ttl_commands(TtlMode::Relative, "h", Some(60), None, &many, NOW).unwrap();
+            build_hash_ttl_commands(TtlMode::Relative, b"h", Some(60), None, &many, NOW).unwrap();
         assert_eq!(commands.len(), 3);
         let counts: Vec<String> = commands.iter().map(|c| args_text(c)[4].clone()).collect();
         assert_eq!(counts, ["1000", "1000", "500"]);
@@ -3864,7 +3929,7 @@ mod tests {
         assert_eq!(last.last().unwrap(), "2499");
 
         assert!(
-            build_hash_ttl_commands(TtlMode::Relative, "h", Some(60), None, &[], NOW)
+            build_hash_ttl_commands(TtlMode::Relative, b"h", Some(60), None, &[], NOW)
                 .unwrap()
                 .is_empty()
         );
@@ -3894,7 +3959,7 @@ mod tests {
             (TtlMode::Relative, Some(i64::MAX), None),
         ];
         for (mode, value, condition) in refused {
-            let result = build_hash_ttl_commands(mode, "h", value, condition, &one, NOW);
+            let result = build_hash_ttl_commands(mode, b"h", value, condition, &one, NOW);
             assert!(
                 matches!(result, Err(AppError::InvalidCommand(_))),
                 "{mode:?} {value:?} {condition:?} should be refused"
@@ -3906,7 +3971,7 @@ mod tests {
             (TtlMode::Absolute, NOW + 1),
             (TtlMode::Absolute, MAX_FIELD_EXPIRY_UNIX),
         ] {
-            assert!(build_hash_ttl_commands(mode, "h", Some(value), None, &one, NOW).is_ok());
+            assert!(build_hash_ttl_commands(mode, b"h", Some(value), None, &one, NOW).is_ok());
         }
     }
 
@@ -3963,7 +4028,7 @@ mod tests {
     #[test]
     fn httl_sends_one_command_for_the_page_with_raw_field_bytes() {
         let page = vec![b"a".to_vec(), vec![0xff, 0x00]];
-        let command = build_httl("h", &page);
+        let command = build_httl(b"h", &page);
         assert_eq!(
             arg_bytes(&command),
             [
@@ -4045,7 +4110,7 @@ mod tests {
             mode: HashFieldTtlMode::Relative,
             value: 60,
         };
-        let hsetex = build_set_hash_field_with_ttl(SetEx, "h", b"f", b"v", relative);
+        let hsetex = build_set_hash_field_with_ttl(SetEx, b"h", b"f", b"v", relative);
         assert_eq!(
             args_text(&hsetex),
             ["HSETEX", "h", "EX", "60", "FIELDS", "1", "f", "v"]
@@ -4054,10 +4119,10 @@ mod tests {
             mode: HashFieldTtlMode::Absolute,
             value: NOW + 60,
         };
-        let hsetex = build_set_hash_field_with_ttl(SetEx, "h", b"f", b"v", absolute);
+        let hsetex = build_set_hash_field_with_ttl(SetEx, b"h", b"f", b"v", absolute);
         assert_eq!(args_text(&hsetex)[2..4], ["EXAT", &(NOW + 60).to_string()]);
 
-        let script = build_set_hash_field_with_ttl(Script, "h", b"f", b"v", absolute);
+        let script = build_set_hash_field_with_ttl(Script, b"h", b"f", b"v", absolute);
         let args = args_text(&script);
         assert_eq!(args[0], "EVAL");
         assert_eq!(args[1], SET_HASH_FIELD_WITH_TTL_SCRIPT);
@@ -4197,14 +4262,14 @@ mod tests {
         for (target, name) in [
             (
                 ValueRef::HashField {
-                    key: "user:1".into(),
+                    key_base64: general_purpose::STANDARD.encode("user:1"),
                     field_base64: "YQ==".into(),
                 },
                 "HGET",
             ),
             (
                 ValueRef::ListIndex {
-                    key: "user:1".into(),
+                    key_base64: general_purpose::STANDARD.encode("user:1"),
                     index: 3,
                 },
                 "LINDEX",
@@ -4224,7 +4289,7 @@ mod tests {
     #[test]
     fn a_string_locator_never_becomes_a_full_get() {
         let target = ValueRef::String {
-            key: "user:1".into(),
+            key_base64: general_purpose::STANDARD.encode("user:1"),
         };
         assert!(full_value_command(&target).is_err());
     }
@@ -4234,7 +4299,7 @@ mod tests {
     #[test]
     fn the_window_probe_asks_for_the_length_and_a_closed_range() {
         let packed =
-            String::from_utf8_lossy(&string_window_probe("user:1", 0, 1024).get_packed_pipeline())
+            String::from_utf8_lossy(&string_window_probe(b"user:1", 0, 1024).get_packed_pipeline())
                 .to_string();
         assert!(packed.contains("STRLEN"));
         assert!(packed.contains("GETRANGE"));
@@ -4246,7 +4311,7 @@ mod tests {
     #[test]
     fn the_bitmap_window_probe_starts_at_the_offset_and_stays_closed() {
         let packed = String::from_utf8_lossy(
-            &string_window_probe("sign:1", 4096, 4096).get_packed_pipeline(),
+            &string_window_probe(b"sign:1", 4096, 4096).get_packed_pipeline(),
         )
         .to_string();
         assert!(packed.contains("4096"));
@@ -4300,7 +4365,7 @@ mod tests {
     #[test]
     fn hash_field_locator_sends_the_raw_bytes_not_their_hex_rendering() {
         let target = ValueRef::HashField {
-            key: "cache:user:1".into(),
+            key_base64: general_purpose::STANDARD.encode("cache:user:1"),
             // 1f 8b 08 —— gzip 的魔数，界面上显示成 "1f 8b 08"
             field_base64: "H4sI".into(),
         };
@@ -4314,7 +4379,7 @@ mod tests {
     #[test]
     fn a_broken_field_locator_fails_before_any_connection_is_borrowed() {
         let target = ValueRef::HashField {
-            key: "user:1".into(),
+            key_base64: general_purpose::STANDARD.encode("user:1"),
             field_base64: "not base64!!".into(),
         };
         assert!(full_value_command(&target).is_err());
@@ -4325,23 +4390,24 @@ mod tests {
     #[test]
     fn value_ref_deserializes_the_camel_case_wire_shape() {
         let target: ValueRef =
-            serde_json::from_str(r#"{"kind":"hashField","key":"k","fieldBase64":"YQ=="}"#)
+            serde_json::from_str(r#"{"kind":"hashField","keyBase64":"aw==","fieldBase64":"YQ=="}"#)
                 .expect("hashField should deserialize");
         assert!(matches!(
             target,
             ValueRef::HashField { field_base64, .. } if field_base64 == "YQ=="
         ));
 
-        let target: ValueRef = serde_json::from_str(r#"{"kind":"listIndex","key":"k","index":-1}"#)
-            .expect("listIndex should deserialize");
+        let target: ValueRef =
+            serde_json::from_str(r#"{"kind":"listIndex","keyBase64":"aw==","index":-1}"#)
+                .expect("listIndex should deserialize");
         assert!(matches!(target, ValueRef::ListIndex { index: -1, .. }));
 
-        let target: ValueRef =
-            serde_json::from_str(r#"{"kind":"string","key":"k"}"#).expect("string should parse");
+        let target: ValueRef = serde_json::from_str(r#"{"kind":"string","keyBase64":"aw=="}"#)
+            .expect("string should parse");
         assert!(matches!(target, ValueRef::String { .. }));
 
         let target: ValueRef = serde_json::from_str(
-            r#"{"kind":"streamField","key":"k","id":"5-1","index":2,"fieldBase64":"YQ=="}"#,
+            r#"{"kind":"streamField","keyBase64":"aw==","id":"5-1","index":2,"fieldBase64":"YQ=="}"#,
         )
         .expect("streamField should deserialize");
         assert!(matches!(
@@ -4354,7 +4420,7 @@ mod tests {
     #[test]
     fn stream_field_locator_reads_exactly_one_entry() {
         let target = ValueRef::StreamField {
-            key: "events".into(),
+            key_base64: general_purpose::STANDARD.encode("events"),
             id: "1700000000000-3".into(),
             index: 1,
             field_base64: "H4sI".into(),
@@ -4373,7 +4439,7 @@ mod tests {
 
         for id in ["-", "+", "1700000000000", "(5-1", "a-b"] {
             let target = ValueRef::StreamField {
-                key: "events".into(),
+                key_base64: general_purpose::STANDARD.encode("events"),
                 id: id.into(),
                 index: 0,
                 field_base64: "YQ==".into(),
@@ -4384,7 +4450,7 @@ mod tests {
             );
         }
         let broken = ValueRef::StreamField {
-            key: "events".into(),
+            key_base64: general_purpose::STANDARD.encode("events"),
             id: "5-1".into(),
             index: 0,
             field_base64: "not base64!!".into(),
@@ -4504,11 +4570,11 @@ mod tests {
 
     #[test]
     fn xadd_keeps_duplicate_fields_in_order() {
-        let command = build_xadd("events", "*", &[field(b"a", b"1"), field(b"a", b"2")])
+        let command = build_xadd(b"events", "*", &[field(b"a", b"1"), field(b"a", b"2")])
             .expect("duplicates are legal");
         let expected: Vec<&[u8]> = vec![b"XADD", b"events", b"*", b"a", b"1", b"a", b"2"];
         assert_eq!(arg_bytes(&command), expected);
-        assert!(build_xadd("events", "1700000000000-5", &[field(b"a", b"1")]).is_ok());
+        assert!(build_xadd(b"events", "1700000000000-5", &[field(b"a", b"1")]).is_ok());
     }
 
     #[test]
@@ -4516,24 +4582,24 @@ mod tests {
         let one = [field(b"a", b"1")];
         for id in ["", "5", "5-*", "abc", "-", "$"] {
             assert_eq!(
-                write_fault(build_xadd("events", id, &one)),
+                write_fault(build_xadd(b"events", id, &one)),
                 "redis.stream_invalid_id",
                 "{id:?}"
             );
         }
         assert_eq!(
-            write_fault(build_xadd("events", "*", &[])),
+            write_fault(build_xadd(b"events", "*", &[])),
             "redis.stream_invalid_fields"
         );
         let too_many: Vec<_> = (0..=MAX_ROWS).map(|_| field(b"a", b"1")).collect();
         assert_eq!(
-            write_fault(build_xadd("events", "*", &too_many)),
+            write_fault(build_xadd(b"events", "*", &too_many)),
             "redis.stream_invalid_fields"
         );
         let half = vec![0u8; MAX_INITIAL_BYTES / 2];
         assert_eq!(
             write_fault(build_xadd(
-                "events",
+                b"events",
                 "*",
                 &[field(b"a", &half), field(b"b", &half)]
             )),
@@ -4584,8 +4650,8 @@ mod tests {
 
     #[test]
     fn xdel_is_sent_in_chunks_of_a_thousand() {
-        assert!(build_xdel_chunks("events", &[]).unwrap().is_empty());
-        let chunks = build_xdel_chunks("events", &ids(2_500)).unwrap();
+        assert!(build_xdel_chunks(b"events", &[]).unwrap().is_empty());
+        let chunks = build_xdel_chunks(b"events", &ids(2_500)).unwrap();
         let sizes: Vec<usize> = chunks
             .iter()
             .map(|command| command.args_iter().count() - 2)
@@ -4597,20 +4663,23 @@ mod tests {
             assert!(matches!(args.next(), Some(redis::Arg::Simple(b"XDEL"))));
             assert!(matches!(args.next(), Some(redis::Arg::Simple(b"events"))));
         }
-        assert_eq!(build_xdel_chunks("events", &ids(10_000)).unwrap().len(), 10);
+        assert_eq!(
+            build_xdel_chunks(b"events", &ids(10_000)).unwrap().len(),
+            10
+        );
     }
 
     #[test]
     fn xdel_refuses_partial_ids_and_oversized_batches() {
         assert_eq!(
-            write_fault(build_xdel_chunks("events", &ids(10_001)).map(|_| redis::cmd("PING"))),
+            write_fault(build_xdel_chunks(b"events", &ids(10_001)).map(|_| redis::cmd("PING"))),
             "redis.stream_too_many_ids"
         );
         for bad in ["5", "*", "-", "+", "5-x", ""] {
             let mut batch = ids(3);
             batch.push(bad.into());
             assert_eq!(
-                write_fault(build_xdel_chunks("events", &batch).map(|_| redis::cmd("PING"))),
+                write_fault(build_xdel_chunks(b"events", &batch).map(|_| redis::cmd("PING"))),
                 "redis.stream_invalid_id",
                 "{bad:?}"
             );
@@ -4642,8 +4711,8 @@ mod tests {
 
     #[test]
     fn xack_is_chunked_like_xdel_with_the_group_as_raw_bytes() {
-        assert!(build_xack_chunks("events", b"g", &[]).unwrap().is_empty());
-        let chunks = build_xack_chunks("events", &[0xff, 0x00], &ids(2_500)).unwrap();
+        assert!(build_xack_chunks(b"events", b"g", &[]).unwrap().is_empty());
+        let chunks = build_xack_chunks(b"events", &[0xff, 0x00], &ids(2_500)).unwrap();
         let sizes: Vec<usize> = chunks
             .iter()
             .map(|command| command.args_iter().count() - 3)
@@ -4658,14 +4727,14 @@ mod tests {
         }
         assert_eq!(
             write_fault(
-                build_xack_chunks("events", b"g", &ids(10_001)).map(|_| redis::cmd("PING"))
+                build_xack_chunks(b"events", b"g", &ids(10_001)).map(|_| redis::cmd("PING"))
             ),
             "redis.stream_too_many_ids"
         );
         let mut batch = ids(2);
         batch.push("5".into());
         assert_eq!(
-            write_fault(build_xack_chunks("events", b"g", &batch).map(|_| redis::cmd("PING"))),
+            write_fault(build_xack_chunks(b"events", b"g", &batch).map(|_| redis::cmd("PING"))),
             "redis.stream_invalid_id"
         );
     }
@@ -4673,7 +4742,7 @@ mod tests {
     #[test]
     fn xclaim_puts_justid_at_the_end_of_every_chunk() {
         let chunks =
-            build_xclaim_chunks("events", b"g", &[0x1f, 0x8b], 60_000, &ids(1_001)).unwrap();
+            build_xclaim_chunks(b"events", b"g", &[0x1f, 0x8b], 60_000, &ids(1_001)).unwrap();
         assert_eq!(chunks.len(), 2);
         for (command, count) in chunks.iter().zip([1_000, 1]) {
             let args = arg_bytes(command);
@@ -4698,20 +4767,20 @@ mod tests {
     fn xclaim_refuses_an_empty_consumer_and_bad_ids() {
         assert_eq!(
             write_fault(
-                build_xclaim_chunks("events", b"g", b"", 0, &ids(1)).map(|_| redis::cmd("PING"))
+                build_xclaim_chunks(b"events", b"g", b"", 0, &ids(1)).map(|_| redis::cmd("PING"))
             ),
             "redis.stream_invalid_consumer"
         );
         assert_eq!(
             write_fault(
-                build_xclaim_chunks("events", b"g", b"c", 0, &ids(10_001))
+                build_xclaim_chunks(b"events", b"g", b"c", 0, &ids(10_001))
                     .map(|_| redis::cmd("PING"))
             ),
             "redis.stream_too_many_ids"
         );
         assert_eq!(
             write_fault(
-                build_xclaim_chunks("events", b"g", b"c", 0, &["*".to_string()])
+                build_xclaim_chunks(b"events", b"g", b"c", 0, &["*".to_string()])
                     .map(|_| redis::cmd("PING"))
             ),
             "redis.stream_invalid_id"
@@ -4772,7 +4841,7 @@ mod tests {
 
     #[test]
     fn xautoclaim_sends_count_and_justid_after_the_start() {
-        let command = build_xautoclaim("events", &[0xff, b'g'], &[0x1f, 0x8b], 60_000, "0-0", 37);
+        let command = build_xautoclaim(b"events", &[0xff, b'g'], &[0x1f, 0x8b], 60_000, "0-0", 37);
         assert_eq!(
             arg_bytes(&command),
             [
@@ -4892,12 +4961,12 @@ mod tests {
     #[test]
     fn xnack_writes_mode_then_ids_numids_in_every_chunk() {
         assert!(
-            build_xnack_chunks("events", b"g", StreamNackMode::Fail, &[])
+            build_xnack_chunks(b"events", b"g", StreamNackMode::Fail, &[])
                 .unwrap()
                 .is_empty()
         );
         let chunks =
-            build_xnack_chunks("events", &[0xff, b'g'], StreamNackMode::Fatal, &ids(1_001))
+            build_xnack_chunks(b"events", &[0xff, b'g'], StreamNackMode::Fatal, &ids(1_001))
                 .unwrap();
         assert_eq!(chunks.len(), 2);
         for (command, count) in chunks.iter().zip([1_000usize, 1]) {
@@ -4921,19 +4990,19 @@ mod tests {
             (StreamNackMode::Silent, "SILENT"),
             (StreamNackMode::Fail, "FAIL"),
         ] {
-            let command = &build_xnack_chunks("events", b"g", mode, &ids(1)).unwrap()[0];
+            let command = &build_xnack_chunks(b"events", b"g", mode, &ids(1)).unwrap()[0];
             assert_eq!(arg_bytes(command)[3], token.as_bytes());
         }
         assert_eq!(
             write_fault(
-                build_xnack_chunks("events", b"g", StreamNackMode::Silent, &ids(10_001))
+                build_xnack_chunks(b"events", b"g", StreamNackMode::Silent, &ids(10_001))
                     .map(|_| redis::cmd("PING"))
             ),
             "redis.stream_too_many_ids"
         );
         assert_eq!(
             write_fault(
-                build_xnack_chunks("events", b"g", StreamNackMode::Silent, &["5".to_string()])
+                build_xnack_chunks(b"events", b"g", StreamNackMode::Silent, &["5".to_string()])
                     .map(|_| redis::cmd("PING"))
             ),
             "redis.stream_invalid_id"
@@ -5010,7 +5079,7 @@ mod tests {
         approximate: bool,
         policy: Option<StreamRefPolicy>,
     ) -> Vec<String> {
-        let command = build_xtrim("events", strategy, threshold, approximate, policy)
+        let command = build_xtrim(b"events", strategy, threshold, approximate, policy)
             .expect("command should build");
         arg_bytes(&command)
             .into_iter()
@@ -5098,13 +5167,17 @@ mod tests {
     #[test]
     fn xackdel_and_xdelex_write_policy_then_ids_numids_in_every_chunk() {
         assert!(
-            build_xackdel_chunks("events", b"g", StreamRefPolicy::KeepRef, &[])
+            build_xackdel_chunks(b"events", b"g", StreamRefPolicy::KeepRef, &[])
                 .unwrap()
                 .is_empty()
         );
-        let chunks =
-            build_xackdel_chunks("events", &[0xff, b'g'], StreamRefPolicy::Acked, &ids(1_001))
-                .unwrap();
+        let chunks = build_xackdel_chunks(
+            b"events",
+            &[0xff, b'g'],
+            StreamRefPolicy::Acked,
+            &ids(1_001),
+        )
+        .unwrap();
         assert_eq!(chunks.len(), 2);
         for (command, count) in chunks.iter().zip([1_000usize, 1]) {
             let args = arg_bytes(command);
@@ -5123,7 +5196,7 @@ mod tests {
         }
         assert_eq!(arg_bytes(&chunks[1])[6], b"1000-0");
 
-        let chunks = build_xdelex_chunks("events", StreamRefPolicy::DelRef, &ids(1_001)).unwrap();
+        let chunks = build_xdelex_chunks(b"events", StreamRefPolicy::DelRef, &ids(1_001)).unwrap();
         assert_eq!(chunks.len(), 2);
         for (command, count) in chunks.iter().zip([1_000usize, 1]) {
             let args = arg_bytes(command);
@@ -5139,12 +5212,12 @@ mod tests {
             );
             assert_eq!(args.len(), 5 + count);
         }
-        let keep = &build_xdelex_chunks("events", StreamRefPolicy::KeepRef, &ids(1)).unwrap()[0];
+        let keep = &build_xdelex_chunks(b"events", StreamRefPolicy::KeepRef, &ids(1)).unwrap()[0];
         assert_eq!(arg_bytes(keep)[2], b"KEEPREF");
 
         for result in [
-            build_xackdel_chunks("events", b"g", StreamRefPolicy::KeepRef, &ids(10_001)),
-            build_xdelex_chunks("events", StreamRefPolicy::KeepRef, &ids(10_001)),
+            build_xackdel_chunks(b"events", b"g", StreamRefPolicy::KeepRef, &ids(10_001)),
+            build_xdelex_chunks(b"events", StreamRefPolicy::KeepRef, &ids(10_001)),
         ] {
             assert_eq!(
                 write_fault(result.map(|_| redis::cmd("PING"))),
@@ -5153,7 +5226,7 @@ mod tests {
         }
         assert_eq!(
             write_fault(
-                build_xdelex_chunks("events", StreamRefPolicy::KeepRef, &["5".to_string()])
+                build_xdelex_chunks(b"events", StreamRefPolicy::KeepRef, &["5".to_string()])
                     .map(|_| redis::cmd("PING"))
             ),
             "redis.stream_invalid_id"
@@ -5242,7 +5315,7 @@ mod tests {
             (StreamTrimStrategy::MinId, "abc"),
         ] {
             assert_eq!(
-                write_fault(build_xtrim("events", strategy, threshold, false, None)),
+                write_fault(build_xtrim(b"events", strategy, threshold, false, None)),
                 "redis.stream_invalid_threshold",
                 "{strategy:?} {threshold:?}"
             );
@@ -5253,7 +5326,9 @@ mod tests {
     /// 谁想"补齐"这一格，先看 `doc/backend/ipc-contract.md`「完整值重取」。
     #[test]
     fn there_is_no_locator_for_a_collection_member() {
-        assert!(serde_json::from_str::<ValueRef>(r#"{"kind":"setMember","key":"k"}"#).is_err());
+        assert!(
+            serde_json::from_str::<ValueRef>(r#"{"kind":"setMember","keyBase64":"aw=="}"#).is_err()
+        );
     }
 
     /// 重取要真的能拿回分页截掉的那一段，否则这条路径没有意义。
@@ -5459,7 +5534,7 @@ mod tests {
 
     fn xpending_args(start: &str, end: &str, consumer: Option<&[u8]>) -> Vec<Vec<u8>> {
         let command =
-            build_xpending("events", b"g", start, end, 10, consumer).expect("range is not empty");
+            build_xpending(b"events", b"g", start, end, 10, consumer).expect("range is not empty");
         arg_bytes(&command)
     }
 
@@ -5498,7 +5573,7 @@ mod tests {
             ])
         );
         // 区间必然为空：不发命令
-        assert!(build_xpending("events", b"g", "-", "(0-0", 10, None).is_none());
+        assert!(build_xpending(b"events", b"g", "-", "(0-0", 10, None).is_none());
     }
 
     #[test]
@@ -5603,7 +5678,7 @@ mod tests {
 
     #[test]
     fn xgroup_create_sends_no_mkstream_and_refuses_an_empty_name() {
-        let command = build_xgroup_create("events", &[0xff, b'g'], "$").unwrap();
+        let command = build_xgroup_create(b"events", &[0xff, b'g'], "$").unwrap();
         assert_eq!(
             arg_bytes(&command),
             [
@@ -5614,21 +5689,21 @@ mod tests {
                 b"$".to_vec()
             ]
         );
-        let empty = build_xgroup_create("events", b"", "0").expect_err("empty name");
+        let empty = build_xgroup_create(b"events", b"", "0").expect_err("empty name");
         assert_eq!(empty.payload().code, "redis.stream_invalid_group");
-        let bad = build_xgroup_create("events", b"g", "5").expect_err("bare ms");
+        let bad = build_xgroup_create(b"events", b"g", "5").expect_err("bare ms");
         assert_eq!(bad.payload().code, "redis.stream_invalid_id");
     }
 
     /// SETID 不带 `ENTRIESREAD`；空名字的组照样能设（清理别处建出来的）。
     #[test]
     fn xgroup_setid_sends_only_the_position() {
-        let command = build_xgroup_setid("events", b"", "3-1").unwrap();
+        let command = build_xgroup_setid(b"events", b"", "3-1").unwrap();
         assert_eq!(
             arg_bytes(&command),
             strings(&["XGROUP", "SETID", "events", "", "3-1"])
         );
-        assert!(build_xgroup_setid("events", b"g", "+").is_err());
+        assert!(build_xgroup_setid(b"events", b"g", "+").is_err());
     }
 
     /* ── TTL 命令 ─────────────────────────────────────── */

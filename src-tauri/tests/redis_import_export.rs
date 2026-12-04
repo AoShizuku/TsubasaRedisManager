@@ -93,8 +93,7 @@ fn cluster_config() -> ConnectionConfig {
     config
 }
 
-/// 旁路的直连：造二进制值、读回原始字节、查 TTL。功能路径的 key 名只收 UTF-8，
-/// 造非 UTF-8 的 key 与值只能绕过它。
+/// 旁路的直连：造二进制的 key 与值、读回原始字节、查 TTL，不经过被测的功能路径。
 async fn direct() -> redis::aio::MultiplexedConnection {
     direct_to(DB).await
 }

@@ -1,6 +1,23 @@
 use base64::{engine::general_purpose, Engine as _};
 
+use crate::error::{AppError, AppResult};
 use crate::models::{RedisText, RedisValue};
+
+/// IPC 上的 key 名（`keyBase64` / `keysBase64`）→ 原始字节。命令边界统一走这里。
+///
+/// key 是任意字节，所以参数一律是 base64，与值、字段名同一条规矩
+/// （`doc/backend/ipc-contract.md`「写入参数是字节」）。非法 base64 报 `redis.invalid_key`，
+/// 什么都不发 —— 解出一个错的 key 去写，比报错糟得多。
+pub fn decode_key(base64_value: &str) -> AppResult<Vec<u8>> {
+    general_purpose::STANDARD
+        .decode(base64_value)
+        .map_err(|error| AppError::InvalidKey(error.to_string()))
+}
+
+/// 同上，一组 key。
+pub fn decode_keys(values: &[String]) -> AppResult<Vec<Vec<u8>>> {
+    values.iter().map(|value| decode_key(value)).collect()
+}
 
 /// 单个值的默认截断阈值。
 ///
@@ -183,8 +200,18 @@ fn convert_map_entries(items: Vec<(redis::Value, redis::Value)>) -> Vec<serde_js
 
 #[cfg(test)]
 mod tests {
-    use super::{from_redis_value, text_from_bytes, text_from_bytes_limited, text_from_window};
+    use super::{
+        decode_key, from_redis_value, text_from_bytes, text_from_bytes_limited, text_from_window,
+    };
     use crate::models::RedisValue;
+
+    #[test]
+    fn decodes_key_bytes_and_rejects_bad_base64() {
+        assert_eq!(decode_key("/w==").unwrap(), vec![0xff]);
+        assert_eq!(decode_key("").unwrap(), Vec::<u8>::new());
+        let error = decode_key("not base64!").unwrap_err();
+        assert_eq!(error.payload().code, "redis.invalid_key");
+    }
 
     #[test]
     fn utf8_bytes_become_text_without_base64() {

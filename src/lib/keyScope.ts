@@ -1,4 +1,4 @@
-import type { RedisCommandArg } from '@/types/ipc'
+import { base64FromText } from '@/lib/redisText'
 
 /**
  * 作用范围：勾选来的显式列表，或一个匹配模式。批量 TTL、批量删除、导出共用这一套表达，
@@ -24,16 +24,16 @@ export function scopeAffected(
 }
 
 /**
- * 任务参数里的 `keys` / `patterns` 两项。只填选中的那一种；模式原样使用，只 trim、不补 `*`
+ * 任务参数里的 `keysBase64` / `patterns` 两项。只填选中的那一种；模式原样使用，只 trim、不补 `*`
  * （doc/backend/tasks.md「模式原样」）。
  */
 export function scopeTaskArgs(
   scope: KeyScope,
   keys: readonly string[],
   pattern: string,
-): { keys: RedisCommandArg[]; patterns: string[] } {
+): { keysBase64: string[]; patterns: string[] } {
   return {
-    keys: scope === 'keys' ? keys.map((key) => ({ type: 'string' as const, value: key })) : [],
+    keysBase64: scope === 'keys' ? keys.map(base64FromText) : [],
     patterns: scope === 'pattern' ? [pattern.trim()] : [],
   }
 }

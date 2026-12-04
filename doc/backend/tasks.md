@@ -14,7 +14,7 @@
 批量要扫描、分块、可取消、报进度，它的正当形状是任务。往命令清单里塞一个「批量」，
 命令层「不做业务编排」那条线就松了。
 
-两个批量任务的参数同构（`BatchDeleteTaskOptions` / `BatchTtlTaskOptions`）：`keys` 是勾选来的显式列表，
+两个批量任务的参数同构（`BatchDeleteTaskOptions` / `BatchTtlTaskOptions`）：`keysBase64` 是勾选来的显式列表，
 `patterns` 是匹配模式，对应界面上的两种作用范围；两者都为空时拒绝启动（`TaskInvalidRequest`）。
 
 ## 进度口径
@@ -169,11 +169,11 @@ e2e：`tests/redis_phase5b.rs` 的 `a_pattern_without_a_wildcard_deletes_exactly
 
 ### 作用范围与批量任务同形
 
-`ExportKeysTaskOptions` 与 `BatchDeleteTaskOptions` 同构：`keys` 是勾选来的显式列表，`patterns` 是匹配模式，
+`ExportKeysTaskOptions` 与 `BatchDeleteTaskOptions` 同构：`keysBase64` 是勾选来的显式列表，`patterns` 是匹配模式，
 走同一条模式路径（`batch_patterns`，见「模式原样」）——原样使用、空模式丢弃，两者都空时拒绝启动。
 显式列表在前、模式在后；同一个 key 既被勾选又被模式命中时会写两行，导入时第二行按覆盖开关处理。
 
-显式列表收 `binary`。模式扫回来的 key 是原始字节（`KeyBatch.keys`），非 UTF-8 的 key 名一样导出，
+显式列表是 `keysBase64`，可以是任意字节。模式扫回来的 key 是原始字节（`KeyBatch.keys`），非 UTF-8 的 key 名一样导出，
 见 [ipc-contract](ipc-contract.md)「写入参数是字节」。
 
 ### 按批 pipeline，落点一路留住

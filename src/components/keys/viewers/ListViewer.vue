@@ -62,7 +62,7 @@ const selectedRow = computed(() =>
    整个列表里的绝对下标（页是从 0 累加上来的），LINDEX 直接吃它 */
 const drawerTarget = computed<ValueRef | null>(() =>
   selectedRow.value
-    ? { kind: 'listIndex', key: props.keyName, index: selectedRow.value.index }
+    ? { kind: 'listIndex', keyBase64: base64FromText(props.keyName), index: selectedRow.value.index }
     : null,
 )
 

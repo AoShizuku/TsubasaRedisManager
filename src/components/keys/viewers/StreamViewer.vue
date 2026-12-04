@@ -13,7 +13,7 @@ import { toFault } from '@/api/invoke'
 import { deleteStreamEntries, deleteStreamEntriesByPolicy, getStreamEntries, getStreamGroups } from '@/api/redis'
 import { capabilityBlockedReason } from '@/lib/capabilities'
 import { formatBytes, formatCount } from '@/lib/format'
-import { base64Of, bytesOf, textOf } from '@/lib/redisText'
+import { base64FromText, base64Of, bytesOf, textOf } from '@/lib/redisText'
 import { STREAM_KEY_MISSING, type GroupsState } from '@/lib/streamGroups'
 import {
   countOutcomes,
@@ -290,7 +290,7 @@ const drawerTarget = computed<ValueRef | null>(() => {
   if (!entry || index === null || !field) return null
   return {
     kind: 'streamField',
-    key: props.keyName,
+    keyBase64: base64FromText(props.keyName),
     id: entry.id,
     index,
     fieldBase64: base64Of(field.field),

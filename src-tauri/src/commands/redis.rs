@@ -2,10 +2,11 @@ use crate::error::AppResult;
 use crate::models::{
     BatchDeleteTaskOptions, BatchTtlTaskOptions, CommandLogEvent, CommandResult, ConnectionConfig,
     ConnectionOpened, ConnectionStatusEvent, ExportKeysTaskOptions, ImportKeysTaskOptions,
-    KeyListResult, KeyMeta, KeyScanTaskOptions, MemoryAnalysisTaskOptions, RedisCommandArg,
-    RedisText, SubscriptionTaskOptions, TaskStarted, TaskStatusSnapshot, TtlCondition, TtlMode,
+    KeyListResult, KeyMeta, KeyScanTaskOptions, MemoryAnalysisTaskOptions, RedisText,
+    SubscriptionTaskOptions, TaskStarted, TaskStatusSnapshot, TtlCondition, TtlMode,
 };
 use crate::services::credential_store::{connection_store_error, KeyringCredentialStore};
+use crate::services::redis_values::{decode_key, decode_keys};
 use crate::services::values;
 use crate::state::AppState;
 use std::path::PathBuf;
@@ -18,10 +19,12 @@ pub async fn redis_start_clone_key(
     state: State<'_, AppState>,
     source_connection_id: String,
     target_connection_id: String,
-    source_key: String,
-    target_key: String,
+    source_key_base64: String,
+    target_key_base64: String,
     expiry: values::KeyExpiry,
 ) -> AppResult<TaskStarted> {
+    let source_key = decode_key(&source_key_base64)?;
+    let target_key = decode_key(&target_key_base64)?;
     values::start_clone_task(
         Some(std::sync::Arc::new(move |event| {
             let _ = app.emit("redis://task-progress", event);
@@ -48,8 +51,9 @@ pub async fn redis_get_clone_task(
 pub async fn redis_key_exists(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
 ) -> AppResult<bool> {
+    let key = decode_key(&key_base64)?;
     values::key_exists(state.inner(), &connection_id, &key).await
 }
 
@@ -57,10 +61,11 @@ pub async fn redis_key_exists(
 pub async fn redis_create_key(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     value: values::CreateKeyValue,
     expiry: values::KeyExpiry,
 ) -> AppResult<values::KeyWriteResult> {
+    let key = decode_key(&key_base64)?;
     values::create_key(state.inner(), &connection_id, &key, value, expiry).await
 }
 
@@ -218,8 +223,9 @@ pub async fn redis_scan_keys(
 pub async fn redis_get_key_meta(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
 ) -> AppResult<KeyMeta> {
+    let key = decode_key(&key_base64)?;
     crate::services::connection::get_key_meta(state.inner(), &connection_id, &key).await
 }
 
@@ -231,8 +237,9 @@ pub async fn redis_get_key_meta(
 pub async fn redis_get_string_value(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
 ) -> AppResult<RedisText> {
+    let key = decode_key(&key_base64)?;
     values::get_string_value(state.inner(), &connection_id, &key).await
 }
 
@@ -240,11 +247,12 @@ pub async fn redis_get_string_value(
 pub async fn redis_get_hash_entries(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     cursor: String,
     pattern: Option<String>,
     count: Option<usize>,
 ) -> AppResult<values::HashPage> {
+    let key = decode_key(&key_base64)?;
     values::get_hash_entries(state.inner(), &connection_id, &key, &cursor, pattern, count).await
 }
 
@@ -252,11 +260,12 @@ pub async fn redis_get_hash_entries(
 pub async fn redis_get_set_members(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     cursor: String,
     pattern: Option<String>,
     count: Option<usize>,
 ) -> AppResult<values::MemberPage> {
+    let key = decode_key(&key_base64)?;
     values::get_set_members(state.inner(), &connection_id, &key, &cursor, pattern, count).await
 }
 
@@ -264,10 +273,11 @@ pub async fn redis_get_set_members(
 pub async fn redis_get_list_range(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     start: i64,
     stop: i64,
 ) -> AppResult<values::ListPage> {
+    let key = decode_key(&key_base64)?;
     values::get_list_range(state.inner(), &connection_id, &key, start, stop).await
 }
 
@@ -275,11 +285,12 @@ pub async fn redis_get_list_range(
 pub async fn redis_get_zset_range(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     start: i64,
     stop: i64,
     rev: Option<bool>,
 ) -> AppResult<values::ZSetPage> {
+    let key = decode_key(&key_base64)?;
     values::get_zset_range(
         state.inner(),
         &connection_id,
@@ -295,12 +306,13 @@ pub async fn redis_get_zset_range(
 pub async fn redis_get_stream_entries(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     start: String,
     end: String,
     count: Option<usize>,
     rev: Option<bool>,
 ) -> AppResult<values::StreamPage> {
+    let key = decode_key(&key_base64)?;
     values::get_stream_entries(
         state.inner(),
         &connection_id,
@@ -317,8 +329,9 @@ pub async fn redis_get_stream_entries(
 pub async fn redis_get_stream_groups(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
 ) -> AppResult<Vec<values::StreamGroup>> {
+    let key = decode_key(&key_base64)?;
     values::get_stream_groups(state.inner(), &connection_id, &key).await
 }
 
@@ -327,9 +340,10 @@ pub async fn redis_get_stream_groups(
 pub async fn redis_get_stream_consumers(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     group_base64: String,
 ) -> AppResult<Vec<values::StreamConsumer>> {
+    let key = decode_key(&key_base64)?;
     values::get_stream_consumers(state.inner(), &connection_id, &key, &group_base64).await
 }
 
@@ -338,9 +352,10 @@ pub async fn redis_get_stream_consumers(
 pub async fn redis_get_stream_pending_summary(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     group_base64: String,
 ) -> AppResult<values::StreamPendingSummary> {
+    let key = decode_key(&key_base64)?;
     values::get_stream_pending_summary(state.inner(), &connection_id, &key, &group_base64).await
 }
 
@@ -350,10 +365,11 @@ pub async fn redis_get_stream_pending_summary(
 pub async fn redis_get_stream_pending(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     group_base64: String,
     query: values::StreamPendingQuery,
 ) -> AppResult<values::StreamPendingPage> {
+    let key = decode_key(&key_base64)?;
     values::get_stream_pending(state.inner(), &connection_id, &key, &group_base64, &query).await
 }
 
@@ -363,8 +379,9 @@ pub async fn redis_get_stream_pending(
 pub async fn redis_get_hll_count(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
 ) -> AppResult<u64> {
+    let key = decode_key(&key_base64)?;
     values::get_hll_count(state.inner(), &connection_id, &key).await
 }
 
@@ -373,8 +390,9 @@ pub async fn redis_get_hll_count(
 pub async fn redis_inspect_hll(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
 ) -> AppResult<crate::services::hll::HllInspect> {
+    let key = decode_key(&key_base64)?;
     values::inspect_hll(state.inner(), &connection_id, &key).await
 }
 
@@ -384,10 +402,11 @@ pub async fn redis_inspect_hll(
 pub async fn redis_get_string_range(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     offset: u64,
     length: u64,
 ) -> AppResult<values::StringRange> {
+    let key = decode_key(&key_base64)?;
     values::get_string_range(state.inner(), &connection_id, &key, offset, length).await
 }
 
@@ -396,10 +415,11 @@ pub async fn redis_get_string_range(
 pub async fn redis_bitpos(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     bit: u8,
     start_byte: u64,
 ) -> AppResult<values::BitposResult> {
+    let key = decode_key(&key_base64)?;
     values::bitpos(state.inner(), &connection_id, &key, bit, start_byte).await
 }
 
@@ -408,8 +428,9 @@ pub async fn redis_bitpos(
 pub async fn redis_bitcount(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
 ) -> AppResult<u64> {
+    let key = decode_key(&key_base64)?;
     values::bitcount(state.inner(), &connection_id, &key).await
 }
 
@@ -437,9 +458,10 @@ pub async fn redis_get_full_value(
 pub async fn redis_set_string_value(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     value_base64: String,
 ) -> AppResult<()> {
+    let key = decode_key(&key_base64)?;
     values::set_string_value(state.inner(), &connection_id, &key, &value_base64).await
 }
 
@@ -447,11 +469,12 @@ pub async fn redis_set_string_value(
 pub async fn redis_set_hash_field(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     field_base64: String,
     value_base64: String,
     ttl: Option<values::HashFieldInitialTtl>,
 ) -> AppResult<()> {
+    let key = decode_key(&key_base64)?;
     values::set_hash_field(
         state.inner(),
         &connection_id,
@@ -467,12 +490,13 @@ pub async fn redis_set_hash_field(
 pub async fn redis_set_hash_field_ttl(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     fields_base64: Vec<String>,
     mode: TtlMode,
     value: Option<i64>,
     condition: Option<TtlCondition>,
 ) -> AppResult<Vec<values::HashFieldTtlOutcome>> {
+    let key = decode_key(&key_base64)?;
     values::set_hash_field_ttl(
         state.inner(),
         &connection_id,
@@ -489,11 +513,12 @@ pub async fn redis_set_hash_field_ttl(
 pub async fn redis_rename_hash_field(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     old_field_base64: String,
     new_field_base64: String,
     value_base64: String,
 ) -> AppResult<()> {
+    let key = decode_key(&key_base64)?;
     values::rename_hash_field(
         state.inner(),
         &connection_id,
@@ -509,9 +534,10 @@ pub async fn redis_rename_hash_field(
 pub async fn redis_delete_hash_fields(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     fields_base64: Vec<String>,
 ) -> AppResult<u64> {
+    let key = decode_key(&key_base64)?;
     values::delete_hash_fields(state.inner(), &connection_id, &key, &fields_base64).await
 }
 
@@ -519,9 +545,10 @@ pub async fn redis_delete_hash_fields(
 pub async fn redis_add_set_members(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     members_base64: Vec<String>,
 ) -> AppResult<u64> {
+    let key = decode_key(&key_base64)?;
     values::add_set_members(state.inner(), &connection_id, &key, &members_base64).await
 }
 
@@ -529,9 +556,10 @@ pub async fn redis_add_set_members(
 pub async fn redis_delete_set_members(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     members_base64: Vec<String>,
 ) -> AppResult<u64> {
+    let key = decode_key(&key_base64)?;
     values::delete_set_members(state.inner(), &connection_id, &key, &members_base64).await
 }
 
@@ -539,10 +567,11 @@ pub async fn redis_delete_set_members(
 pub async fn redis_set_list_item(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     index: i64,
     value_base64: String,
 ) -> AppResult<()> {
+    let key = decode_key(&key_base64)?;
     values::set_list_item(state.inner(), &connection_id, &key, index, &value_base64).await
 }
 
@@ -550,10 +579,11 @@ pub async fn redis_set_list_item(
 pub async fn redis_push_list_item(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     value_base64: String,
     tail: bool,
 ) -> AppResult<u64> {
+    let key = decode_key(&key_base64)?;
     values::push_list_item(state.inner(), &connection_id, &key, &value_base64, tail).await
 }
 
@@ -563,9 +593,10 @@ pub async fn redis_push_list_item(
 pub async fn redis_delete_list_item(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     index: i64,
 ) -> AppResult<bool> {
+    let key = decode_key(&key_base64)?;
     values::delete_list_item(state.inner(), &connection_id, &key, index).await
 }
 
@@ -573,10 +604,11 @@ pub async fn redis_delete_list_item(
 pub async fn redis_add_zset_member(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     member_base64: String,
     score: String,
 ) -> AppResult<()> {
+    let key = decode_key(&key_base64)?;
     values::add_zset_member(state.inner(), &connection_id, &key, &member_base64, &score).await
 }
 
@@ -584,9 +616,10 @@ pub async fn redis_add_zset_member(
 pub async fn redis_delete_zset_members(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     members_base64: Vec<String>,
 ) -> AppResult<u64> {
+    let key = decode_key(&key_base64)?;
     values::delete_zset_members(state.inner(), &connection_id, &key, &members_base64).await
 }
 
@@ -596,10 +629,11 @@ pub async fn redis_delete_zset_members(
 pub async fn redis_stream_add(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     id: String,
     fields: Vec<values::StreamFieldInput>,
 ) -> AppResult<String> {
+    let key = decode_key(&key_base64)?;
     values::stream_add(state.inner(), &connection_id, &key, &id, &fields).await
 }
 
@@ -608,9 +642,10 @@ pub async fn redis_stream_add(
 pub async fn redis_stream_delete(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     ids: Vec<String>,
 ) -> AppResult<u64> {
+    let key = decode_key(&key_base64)?;
     values::stream_delete(state.inner(), &connection_id, &key, &ids).await
 }
 
@@ -620,10 +655,11 @@ pub async fn redis_stream_delete(
 pub async fn redis_stream_ack(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     group_base64: String,
     ids: Vec<String>,
 ) -> AppResult<u64> {
+    let key = decode_key(&key_base64)?;
     values::stream_ack(state.inner(), &connection_id, &key, &group_base64, &ids).await
 }
 
@@ -633,12 +669,13 @@ pub async fn redis_stream_ack(
 pub async fn redis_stream_claim(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     group_base64: String,
     consumer_base64: String,
     min_idle_ms: u64,
     ids: Vec<String>,
 ) -> AppResult<Vec<String>> {
+    let key = decode_key(&key_base64)?;
     values::stream_claim(
         state.inner(),
         &connection_id,
@@ -659,13 +696,14 @@ pub async fn redis_stream_claim(
 pub async fn redis_stream_autoclaim(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     group_base64: String,
     consumer_base64: String,
     min_idle_ms: u64,
     start: String,
     limit: usize,
 ) -> AppResult<values::StreamAutoclaimResult> {
+    let key = decode_key(&key_base64)?;
     values::stream_autoclaim(
         state.inner(),
         &connection_id,
@@ -684,11 +722,12 @@ pub async fn redis_stream_autoclaim(
 pub async fn redis_stream_nack(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     group_base64: String,
     ids: Vec<String>,
     mode: values::StreamNackMode,
 ) -> AppResult<u64> {
+    let key = decode_key(&key_base64)?;
     values::stream_nack(
         state.inner(),
         &connection_id,
@@ -706,10 +745,11 @@ pub async fn redis_stream_nack(
 pub async fn redis_stream_create_group(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     group_base64: String,
     start_id: String,
 ) -> AppResult<()> {
+    let key = decode_key(&key_base64)?;
     values::stream_create_group(
         state.inner(),
         &connection_id,
@@ -725,9 +765,10 @@ pub async fn redis_stream_create_group(
 pub async fn redis_stream_destroy_group(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     group_base64: String,
 ) -> AppResult<bool> {
+    let key = decode_key(&key_base64)?;
     values::stream_destroy_group(state.inner(), &connection_id, &key, &group_base64).await
 }
 
@@ -736,10 +777,11 @@ pub async fn redis_stream_destroy_group(
 pub async fn redis_stream_set_group_id(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     group_base64: String,
     id: String,
 ) -> AppResult<()> {
+    let key = decode_key(&key_base64)?;
     values::stream_set_group_id(state.inner(), &connection_id, &key, &group_base64, &id).await
 }
 
@@ -748,10 +790,11 @@ pub async fn redis_stream_set_group_id(
 pub async fn redis_stream_delete_consumer(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     group_base64: String,
     consumer_base64: String,
 ) -> AppResult<u64> {
+    let key = decode_key(&key_base64)?;
     values::stream_delete_consumer(
         state.inner(),
         &connection_id,
@@ -767,12 +810,13 @@ pub async fn redis_stream_delete_consumer(
 pub async fn redis_stream_trim(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     strategy: values::StreamTrimStrategy,
     threshold: String,
     approximate: bool,
     policy: Option<values::StreamRefPolicy>,
 ) -> AppResult<u64> {
+    let key = decode_key(&key_base64)?;
     values::stream_trim(
         state.inner(),
         &connection_id,
@@ -790,11 +834,12 @@ pub async fn redis_stream_trim(
 pub async fn redis_stream_ack_delete(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     group_base64: String,
     ids: Vec<String>,
     policy: values::StreamRefPolicy,
 ) -> AppResult<Vec<values::StreamDeleteOutcome>> {
+    let key = decode_key(&key_base64)?;
     values::stream_ack_delete(
         state.inner(),
         &connection_id,
@@ -811,10 +856,11 @@ pub async fn redis_stream_ack_delete(
 pub async fn redis_stream_delete_ex(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     ids: Vec<String>,
     policy: values::StreamRefPolicy,
 ) -> AppResult<Vec<values::StreamDeleteOutcome>> {
+    let key = decode_key(&key_base64)?;
     values::stream_delete_ex(state.inner(), &connection_id, &key, &ids, policy).await
 }
 
@@ -823,10 +869,11 @@ pub async fn redis_stream_delete_ex(
 pub async fn redis_set_bit(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     offset: u64,
     value: u8,
 ) -> AppResult<u8> {
+    let key = decode_key(&key_base64)?;
     values::set_bit(state.inner(), &connection_id, &key, offset, value).await
 }
 
@@ -835,9 +882,10 @@ pub async fn redis_set_bit(
 pub async fn redis_add_hll_elements(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     elements_base64: Vec<String>,
 ) -> AppResult<bool> {
+    let key = decode_key(&key_base64)?;
     values::add_hll_elements(state.inner(), &connection_id, &key, &elements_base64).await
 }
 
@@ -845,10 +893,11 @@ pub async fn redis_add_hll_elements(
 pub async fn redis_set_key_ttl(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
     mode: TtlMode,
     value: Option<i64>,
 ) -> AppResult<()> {
+    let key = decode_key(&key_base64)?;
     values::set_key_ttl(state.inner(), &connection_id, &key, mode, value).await
 }
 
@@ -856,9 +905,11 @@ pub async fn redis_set_key_ttl(
 pub async fn redis_rename_key(
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
-    new_key: String,
+    key_base64: String,
+    new_key_base64: String,
 ) -> AppResult<()> {
+    let key = decode_key(&key_base64)?;
+    let new_key = decode_key(&new_key_base64)?;
     values::rename_key(state.inner(), &connection_id, &key, &new_key).await
 }
 
@@ -866,8 +917,9 @@ pub async fn redis_rename_key(
 pub async fn redis_delete_keys(
     state: State<'_, AppState>,
     connection_id: String,
-    keys: Vec<String>,
+    keys_base64: Vec<String>,
 ) -> AppResult<u64> {
+    let keys = decode_keys(&keys_base64)?;
     values::delete_keys(state.inner(), &connection_id, &keys).await
 }
 
@@ -977,8 +1029,9 @@ pub async fn redis_start_bitcount(
     app: AppHandle,
     state: State<'_, AppState>,
     connection_id: String,
-    key: String,
+    key_base64: String,
 ) -> AppResult<TaskStarted> {
+    let key = decode_key(&key_base64)?;
     crate::services::task::start_bitcount_task(app, state.inner(), connection_id, key).await
 }
 
@@ -1040,12 +1093,7 @@ fn summarize_cli_for_log(command_line: &str) -> (String, String) {
         return ("".into(), "".into());
     };
     let command = command.to_string();
-    let args = args
-        .into_iter()
-        .skip(1)
-        .map(|value| RedisCommandArg::String { value })
-        .collect::<Vec<_>>();
-    let args = crate::services::events::summarize_args(&command, &args);
+    let args = crate::services::events::summarize_args(&command, &args[1..]);
     (command, args)
 }
 

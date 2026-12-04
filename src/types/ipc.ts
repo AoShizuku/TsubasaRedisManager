@@ -276,15 +276,6 @@ export interface RedisText {
   totalBytes: number | null
 }
 
-export type RedisCommandArg =
-  | { type: 'string'; value: string }
-  | { type: 'binary'; base64: string }
-
-export interface RedisCommandRequest {
-  command: string
-  args: RedisCommandArg[]
-}
-
 export interface CommandResult {
   command: string
   value: RedisValue
@@ -587,15 +578,15 @@ export interface StreamPendingQuery {
  * 两条都见 doc/backend/ipc-contract.md「完整值重取」。
  */
 export type ValueRef =
-  | { kind: 'string'; key: string }
+  | { kind: 'string'; keyBase64: string }
   /** field 可以是任意字节，所以跟写入参数一样走 base64 */
-  | { kind: 'hashField'; key: string; fieldBase64: string }
-  | { kind: 'listIndex'; key: string; index: number }
+  | { kind: 'hashField'; keyBase64: string; fieldBase64: string }
+  | { kind: 'listIndex'; keyBase64: string; index: number }
   /**
    * Stream 字段按 entry 内**下标**定位：字段允许重名，按名字会取到第一个同名字段。
    * `fieldBase64` 只用来校验该位置的字段名，对不上报错；条目已不存在也报错，不回空值。
    */
-  | { kind: 'streamField'; key: string; id: string; index: number; fieldBase64: string }
+  | { kind: 'streamField'; keyBase64: string; id: string; index: number; fieldBase64: string }
 
 /** 三种模式对应 PERSIST / EXPIRE / EXPIREAT，见 doc/frontend/ttl.md「三个模式直接对应三条命令」。 */
 export type TtlMode = 'persist' | 'relative' | 'absolute'
@@ -709,7 +700,8 @@ export interface KeyScanTaskOptions {
 }
 
 export interface BatchDeleteTaskOptions {
-  keys: RedisCommandArg[]
+  /** 勾选来的显式列表，每个 key 是原始字节的 base64 */
+  keysBase64: string[]
   patterns: string[]
   /**
    * 只扫不删，用于试算。走**完全相同**的扫描与分块路径，只是不发 DEL。
@@ -725,7 +717,8 @@ export interface BatchDeleteTaskOptions {
  * （勾选的显式列表 / 匹配模式），与 BatchDeleteTaskOptions 同构。
  */
 export interface BatchTtlTaskOptions {
-  keys: RedisCommandArg[]
+  /** 勾选来的显式列表，每个 key 是原始字节的 base64 */
+  keysBase64: string[]
   patterns: string[]
   mode: TtlMode
   /** relative 是秒数、absolute 是 unix 时间戳；persist 时为 null */
@@ -760,8 +753,8 @@ export interface SubscriptionTaskOptions {
  * 空模式丢弃，两者都为空时后端拒绝启动。见 doc/backend/tasks.md「导出」。
  */
 export interface ExportKeysTaskOptions {
-  /** 显式列表允许 binary（非 UTF-8 的 key 名）；模式扫回来的只能是 UTF-8。 */
-  keys: RedisCommandArg[]
+  /** 勾选来的显式列表，每个 key 是原始字节的 base64；模式扫回来的同样按原始字节导出。 */
+  keysBase64: string[]
   patterns: string[]
   outputPath: string
   /** SCAN 的 COUNT，缺省同批量任务。 */

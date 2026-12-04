@@ -31,8 +31,8 @@ struct Run {
     cancel: Arc<AtomicBool>,
     source: ConnectionConfig,
     target: ConnectionConfig,
-    source_key: String,
-    target_key: String,
+    source_key: Vec<u8>,
+    target_key: Vec<u8>,
     expiry: KeyExpiry,
 }
 
@@ -161,7 +161,7 @@ impl Run {
                     .executor
                     .lock()
                     .await
-                    .query_pipeline_raw(probe, PipelineTarget::Key(self.target_key.as_bytes()))
+                    .query_pipeline_raw(probe, PipelineTarget::Key(&self.target_key))
                     .await
             })
             .await?;
@@ -299,8 +299,8 @@ async fn prepare(
     state: &AppState,
     source_id: &str,
     target_id: &str,
-    source_key: &str,
-    target_key: &str,
+    source_key: &[u8],
+    target_key: &[u8],
     expiry: KeyExpiry,
 ) -> AppResult<Run> {
     expiry.args(true)?;
@@ -331,8 +331,8 @@ async fn prepare(
         cancel: Arc::new(AtomicBool::new(false)),
         source: source.config.clone(),
         target: target.config.clone(),
-        source_key: source_key.into(),
-        target_key: target_key.into(),
+        source_key: source_key.to_vec(),
+        target_key: target_key.to_vec(),
         expiry,
     })
 }
@@ -352,10 +352,12 @@ pub async fn start_clone_task(
     state: &AppState,
     source_id: &str,
     target_id: &str,
-    source_key: &str,
-    target_key: &str,
+    source_key: impl AsRef<[u8]>,
+    target_key: impl AsRef<[u8]>,
     expiry: KeyExpiry,
 ) -> AppResult<TaskStarted> {
+    let source_key = source_key.as_ref();
+    let target_key = target_key.as_ref();
     let mut run = prepare(state, source_id, target_id, source_key, target_key, expiry).await?;
     let source_name = format!(
         "{} / db{}",
@@ -383,8 +385,8 @@ pub async fn start_clone_task(
             target_connection_id: target_id.into(),
             source_name,
             target_name,
-            source_key: source_key.into(),
-            target_key: target_key.into(),
+            source_key: String::from_utf8_lossy(source_key).into_owned(),
+            target_key: String::from_utf8_lossy(target_key).into_owned(),
             phase: ClonePhase::Queued,
             bytes: None,
             key_type: None,
@@ -437,8 +439,8 @@ pub(crate) async fn clone_inline(
     state: &AppState,
     source_id: &str,
     target_id: &str,
-    source_key: &str,
-    target_key: &str,
+    source_key: &[u8],
+    target_key: &[u8],
     expiry: KeyExpiry,
 ) -> AppResult<KeyWriteResult> {
     prepare(state, source_id, target_id, source_key, target_key, expiry)

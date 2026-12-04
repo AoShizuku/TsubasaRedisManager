@@ -7,7 +7,6 @@ use crate::services::capabilities::{self, CapabilityId};
 use crate::services::executor::{PipelineTarget, RedisExecutor};
 use crate::services::{cluster, connection, redis_values, values};
 use crate::state::{AppState, RedisExecutorHandle, RedisSessionRuntimeHandle, TaskRecord};
-use base64::Engine;
 use futures_util::StreamExt;
 use redis::FromRedisValue;
 use std::collections::HashMap;
@@ -255,11 +254,7 @@ pub async fn start_batch_delete_task(
         session.connection_name.clone()
     };
 
-    let explicit_keys = options
-        .keys
-        .iter()
-        .map(redis_arg_to_bytes)
-        .collect::<AppResult<Vec<_>>>()?;
+    let explicit_keys = redis_values::decode_keys(&options.keys_base64)?;
     let patterns = batch_patterns(&options.patterns);
 
     if explicit_keys.is_empty() && patterns.is_empty() {
@@ -334,11 +329,7 @@ pub async fn start_batch_ttl_task(
         session.connection_name.clone()
     };
 
-    let explicit_keys = options
-        .keys
-        .iter()
-        .map(redis_arg_to_bytes)
-        .collect::<AppResult<Vec<_>>>()?;
+    let explicit_keys = redis_values::decode_keys(&options.keys_base64)?;
     let patterns = batch_patterns(&options.patterns);
 
     if explicit_keys.is_empty() && patterns.is_empty() {
@@ -479,11 +470,7 @@ pub async fn start_export_keys_task(
     connection_id: String,
     options: crate::models::ExportKeysTaskOptions,
 ) -> AppResult<crate::models::TaskStarted> {
-    let explicit_keys = options
-        .keys
-        .iter()
-        .map(redis_arg_to_bytes)
-        .collect::<AppResult<Vec<_>>>()?;
+    let explicit_keys = redis_values::decode_keys(&options.keys_base64)?;
     let patterns = batch_patterns(&options.patterns);
     if explicit_keys.is_empty() && patterns.is_empty() {
         return Err(AppError::TaskInvalidRequest(
@@ -2783,7 +2770,7 @@ pub async fn start_bitcount_task(
     app: AppHandle,
     state: &AppState,
     connection_id: String,
-    key: String,
+    key: Vec<u8>,
 ) -> AppResult<crate::models::TaskStarted> {
     let connection_name = require_connection_name(state, &connection_id).await?;
     let bytes = {
@@ -2827,7 +2814,7 @@ async fn run_bitcount_task(
     state: AppState,
     task_id: String,
     connection_id: String,
-    key: String,
+    key: Vec<u8>,
     bytes: u64,
     cancel: TaskCancelToken,
 ) {
@@ -2908,11 +2895,12 @@ pub enum BitCountEnd {
 pub async fn count_bits_in_chunks(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     bytes: u64,
     cancel: &TaskCancelToken,
     progress: &mut impl ReportProgress,
 ) -> BitCountEnd {
+    let key = key.as_ref();
     let mut counts = TransferCounts::default();
     let mut ones = 0_u64;
     let mut first_failure = None;
@@ -3382,17 +3370,6 @@ fn normalize_subscription_options(
         ));
     }
     Ok((options.kind.clone(), values))
-}
-
-fn redis_arg_to_bytes(arg: &crate::models::RedisCommandArg) -> AppResult<Vec<u8>> {
-    match arg {
-        crate::models::RedisCommandArg::String { value } => Ok(value.as_bytes().to_vec()),
-        crate::models::RedisCommandArg::Binary { base64 } => {
-            base64::engine::general_purpose::STANDARD
-                .decode(base64)
-                .map_err(|err| AppError::TaskInvalidRequest(err.to_string()))
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4304,8 +4281,8 @@ mod tests {
     use crate::error::AppError;
     use crate::models::{
         ExportKeysTaskOptions, ImportKeysTaskOptions, KeyEntry, KeyScanTaskOptions,
-        RedisCommandArg, SubscriptionKind, SubscriptionTaskOptions, TaskEventItem, TaskStatus,
-        TaskStatusSnapshot, TtlCondition, TtlMode,
+        SubscriptionKind, SubscriptionTaskOptions, TaskEventItem, TaskStatus, TaskStatusSnapshot,
+        TtlCondition, TtlMode,
     };
     use crate::state::AppState;
     use std::sync::{
@@ -5135,7 +5112,7 @@ mod tests {
     #[test]
     fn deserializes_export_keys_task_options_with_camel_case_payloads() {
         let options: ExportKeysTaskOptions = serde_json::from_value(serde_json::json!({
-            "keys": [{ "type": "string", "value": "user:1" }],
+            "keysBase64": ["dXNlcjox"],
             "patterns": ["cache:*", "  "],
             "outputPath": "D:\\dump.csv",
             "count": 500
@@ -5143,12 +5120,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(options.output_path, "D:\\dump.csv");
-        assert_eq!(
-            options.keys,
-            vec![RedisCommandArg::String {
-                value: "user:1".into()
-            }]
-        );
+        assert_eq!(options.keys_base64, vec!["dXNlcjox".to_string()]);
         assert_eq!(options.count, Some(500));
         // 与批量任务同一条模式路径：原样、空的丢掉
         assert_eq!(
@@ -5156,9 +5128,9 @@ mod tests {
             vec!["cache:*".to_string()]
         );
 
-        // count 可省略；patterns 与 keys 一样必须给出（可以是空数组）
+        // count 可省略；patterns 与 keysBase64 一样必须给出（可以是空数组）
         let minimal: ExportKeysTaskOptions = serde_json::from_value(serde_json::json!({
-            "keys": [],
+            "keysBase64": [],
             "patterns": ["user:*"],
             "outputPath": "dump.csv"
         }))
@@ -5166,7 +5138,7 @@ mod tests {
         assert_eq!(minimal.count, None);
         assert!(
             serde_json::from_value::<ExportKeysTaskOptions>(serde_json::json!({
-                "keys": [],
+                "keysBase64": [],
                 "outputPath": "dump.csv"
             }))
             .is_err()

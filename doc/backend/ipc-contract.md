@@ -56,9 +56,14 @@ Redis 的值是任意字节，JSON 字符串装不下非 UTF-8。hash 字段名�
 Stream 的消费组名、消费者名也同理：读侧是 `RedisText`，发回服务端时是 `groupBase64` / `consumerBase64`，
 见「Stream 消费组读取」。
 
-key 名例外：IPC 上是 `String`，只支持 UTF-8。扫描本身按字节读（`connection::parse_scan_response`），
-批量任务全程按字节处理；但侧栏扫描、搜索与内存分析要把 key 交给前端，交不出去的非 UTF-8 key 名被跳过，
-不让同一页的其他 key 跟着失败。
+key 名参数同理：单 key 是 `keyBase64`（改名的新名字 `newKeyBase64`，克隆是 `sourceKeyBase64` /
+`targetKeyBase64`），列表是 `keysBase64`，`ValueRef` 各变体里也是 `keyBase64`。命令边界统一用
+`redis_values::decode_key` 解码，非法 base64 报 `redis.invalid_key`、什么都不发；服务层收字节。
+模式参数（`pattern`、`patterns`）不在此列，仍是文本。
+
+读侧还有一个例外：返回给前端的 key 名（`KeyEntry.key`、`KeyMeta.key`、任务事件里的 key）仍是 `String`。
+扫描本身按字节读（`connection::parse_scan_response`），批量任务全程按字节处理；但侧栏扫描、搜索与内存分析
+要把 key 交给前端，交不出去的非 UTF-8 key 名被跳过，不让同一页的其他 key 跟着失败。
 
 ## RedisText
 

@@ -15,11 +15,16 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tsubasa_redis_manager_lib::models::{ConnectionConfig, TtlMode};
-use tsubasa_redis_manager_lib::services::connection::{close_connection, open_connection};
+use tsubasa_redis_manager_lib::services::connection::{
+    close_connection, get_key_meta, open_connection,
+};
 use tsubasa_redis_manager_lib::services::task::{
     apply_ttl_for_connection, delete_chunk_for_connection, export_keys_to_file,
     import_keys_from_file, scan_one_page_with_nodes, ExportScope, TransferCounts, TransferEnd,
     TtlSpec,
+};
+use tsubasa_redis_manager_lib::services::values::{
+    delete_keys, get_string_value, key_exists, rename_key, set_key_ttl, set_string_value,
 };
 use tsubasa_redis_manager_lib::state::AppState;
 
@@ -195,6 +200,11 @@ fn read_export_keys(path: &Path) -> Vec<Vec<u8>> {
         .collect::<Vec<_>>();
     keys.sort();
     keys
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 fn completed(end: TransferEnd) -> TransferCounts {
@@ -411,4 +421,149 @@ async fn cluster_batches_route_binary_keys_by_their_bytes() {
         .await
         .expect("connection should close");
     result.expect("cluster batches should handle binary keys");
+}
+
+/// 单 key 命令收的是原始字节：元信息、取值、写值、改 TTL、改名成文本名、删除，
+/// 每一步都落在那个二进制 key 上，而不是某个有损转换出来的同名文本 key。
+#[tokio::test]
+#[serial]
+#[ignore = "requires VDS phase2 compose"]
+async fn single_key_commands_reach_the_binary_key() {
+    let state = AppState::default();
+    let opened = open_connection(&state, config())
+        .await
+        .expect("connection should open");
+    let id = opened.connection_id.clone();
+    let mut raw = direct().await;
+    let token = uuid::Uuid::new_v4();
+    let key = with_token(b"user:\xff:", &token);
+    // 有损转换会得到的那个名字：命令若是按它发的，会读写到这个 key 上
+    let lossy = String::from_utf8_lossy(&key).into_owned().into_bytes();
+    let renamed = with_token(b"renamed:", &token);
+    let value = b"\x00\xff value".to_vec();
+
+    let result = async {
+        set_string_value(&state, &id, &key, &base64_encode(&value))
+            .await
+            .map_err(|err| format!("set failed: {err}"))?;
+        let stored: Vec<u8> = redis::cmd("GET")
+            .arg(&key)
+            .query_async(&mut raw)
+            .await
+            .map_err(|err| err.to_string())?;
+        if stored != value {
+            return Err("the value should land on the binary key".into());
+        }
+        let read = get_string_value(&state, &id, &key)
+            .await
+            .map_err(|err| format!("get failed: {err}"))?;
+        if read.base64 != Some(base64_encode(&value)) {
+            return Err(format!(
+                "the value should read back byte for byte, got {read:?}"
+            ));
+        }
+
+        set_key_ttl(&state, &id, &key, TtlMode::Relative, Some(600))
+            .await
+            .map_err(|err| format!("ttl failed: {err}"))?;
+        let meta = get_key_meta(&state, &id, &key)
+            .await
+            .map_err(|err| format!("meta failed: {err}"))?;
+        if meta.key_type.as_deref() != Some("string") || !(590..=600).contains(&meta.ttl) {
+            return Err(format!("meta should describe the binary key, got {meta:?}"));
+        }
+
+        rename_key(&state, &id, &key, &renamed)
+            .await
+            .map_err(|err| format!("rename failed: {err}"))?;
+        if key_exists(&state, &id, &key)
+            .await
+            .map_err(|err| err.to_string())?
+            || !key_exists(&state, &id, &renamed)
+                .await
+                .map_err(|err| err.to_string())?
+        {
+            return Err("rename should move the binary key to the text name".into());
+        }
+        let deleted = delete_keys(&state, &id, std::slice::from_ref(&renamed))
+            .await
+            .map_err(|err| format!("delete failed: {err}"))?;
+        if deleted != 1 {
+            return Err(format!(
+                "delete should remove the renamed key, got {deleted}"
+            ));
+        }
+        let stray: i64 = redis::cmd("EXISTS")
+            .arg(&lossy)
+            .query_async(&mut raw)
+            .await
+            .map_err(|err| err.to_string())?;
+        if stray != 0 {
+            return Err("nothing should have been written under the lossy name".into());
+        }
+        Ok::<_, String>(())
+    }
+    .await;
+
+    del_all(&mut raw, &[key, lossy, renamed]).await;
+    close_connection(&state, &id)
+        .await
+        .expect("connection should close");
+    result.expect("single-key commands should take raw bytes");
+}
+
+/// 集群槽位按字节算：hashtag 是 `\xff` 的 key 与有损转换后的 `\u{FFFD}` 落在不同槽位上，
+/// 元信息报的必须是前者。
+#[tokio::test]
+#[serial]
+#[ignore = "requires VDS phase2 compose"]
+async fn cluster_slot_is_computed_from_the_key_bytes() {
+    let state = AppState::default();
+    let opened = open_connection(&state, cluster_config())
+        .await
+        .expect("cluster connection should open");
+    let id = opened.connection_id.clone();
+    let token = uuid::Uuid::new_v4();
+    let key = with_token(b"{\xff}x:", &token);
+    let lossy = String::from_utf8_lossy(&key).into_owned().into_bytes();
+
+    let result = async {
+        set_string_value(&state, &id, &key, &base64_encode(b"v"))
+            .await
+            .map_err(|err| format!("set failed: {err}"))?;
+        let meta = get_key_meta(&state, &id, &key)
+            .await
+            .map_err(|err| format!("meta failed: {err}"))?;
+        let runtime = {
+            let sessions = state.sessions.lock().await;
+            sessions.get(&id).expect("session").runtime.clone()
+        };
+        let slot_of = |bytes: Vec<u8>| {
+            let runtime = runtime.clone();
+            async move {
+                let mut command = redis::cmd("CLUSTER");
+                command.arg("KEYSLOT").arg(bytes);
+                let value = runtime.executor.lock().await.query_raw(command).await;
+                value.ok().and_then(|value| redis::from_redis_value::<u16>(value).ok())
+            }
+        };
+        let expected = slot_of(key.clone()).await;
+        let lossy_slot = slot_of(lossy.clone()).await;
+        if expected.is_none() || expected == lossy_slot {
+            return Err(format!(
+                "the fixture should put the two spellings on different slots: {expected:?} vs {lossy_slot:?}"
+            ));
+        }
+        if meta.slot != expected || meta.key_type.as_deref() != Some("string") {
+            return Err(format!("meta should report the byte slot {expected:?}, got {meta:?}"));
+        }
+        Ok::<_, String>(())
+    }
+    .await;
+
+    let _ = delete_keys(&state, &id, &[key]).await;
+    close_connection(&state, &id)
+        .await
+        .expect("connection should close");
+    result.expect("cluster slots should follow the key bytes");
 }

@@ -695,7 +695,12 @@ fn size_command(key_type: &str) -> Option<&'static str> {
     }
 }
 
-pub async fn get_key_meta(state: &AppState, connection_id: &str, key: &str) -> AppResult<KeyMeta> {
+pub async fn get_key_meta(
+    state: &AppState,
+    connection_id: &str,
+    key: impl AsRef<[u8]>,
+) -> AppResult<KeyMeta> {
+    let key = key.as_ref();
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
     let cluster = executor.is_cluster();
@@ -705,7 +710,7 @@ pub async fn get_key_meta(state: &AppState, connection_id: &str, key: &str) -> A
     probe.cmd("TYPE").arg(key);
     probe.cmd("TTL").arg(key);
     let probe = executor
-        .query_pipeline_raw(probe, PipelineTarget::Key(key.as_bytes()))
+        .query_pipeline_raw(probe, PipelineTarget::Key(key))
         .await?;
 
     let ttl = redis_values::optional_value::<i64>(probe.get(1)).unwrap_or(-2);
@@ -715,7 +720,7 @@ pub async fn get_key_meta(state: &AppState, connection_id: &str, key: &str) -> A
     // key 不在了就到此为止：后面几条对着一个不存在的 key 发没有意义。
     let Some(key_type) = key_type else {
         return Ok(KeyMeta {
-            key: key.into(),
+            key: String::from_utf8_lossy(key).into_owned(),
             key_type: None,
             ttl: -2,
             size: None,
@@ -749,7 +754,7 @@ pub async fn get_key_meta(state: &AppState, connection_id: &str, key: &str) -> A
         detail.cmd("GETRANGE").arg(key).arg(0).arg(15);
     }
     let detail = executor
-        .query_pipeline_raw(detail, PipelineTarget::Key(key.as_bytes()))
+        .query_pipeline_raw(detail, PipelineTarget::Key(key))
         .await?;
 
     let mut cell = if has_size { 1 } else { 0 };
@@ -776,7 +781,7 @@ pub async fn get_key_meta(state: &AppState, connection_id: &str, key: &str) -> A
     };
 
     Ok(KeyMeta {
-        key: key.into(),
+        key: String::from_utf8_lossy(key).into_owned(),
         key_type: Some(key_type),
         ttl,
         size,

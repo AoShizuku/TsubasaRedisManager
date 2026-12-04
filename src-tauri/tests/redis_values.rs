@@ -607,7 +607,7 @@ async fn full_value_refetches_past_the_page_limit_and_locates_by_raw_bytes() {
             &state,
             &opened.connection_id,
             &ValueRef::HashField {
-                key: key.clone(),
+                key_base64: base64_encode(key.as_bytes()),
                 field_base64: base64_encode(FIELD),
             },
         )
@@ -629,7 +629,7 @@ async fn full_value_refetches_past_the_page_limit_and_locates_by_raw_bytes() {
             &state,
             &opened.connection_id,
             &ValueRef::HashField {
-                key: key.clone(),
+                key_base64: base64_encode(key.as_bytes()),
                 field_base64: base64_encode(b"1f 8b 08"),
             },
         )
@@ -695,7 +695,7 @@ async fn full_value_locates_a_string_and_a_list_item() {
             &state,
             &opened.connection_id,
             &ValueRef::String {
-                key: string_key.clone(),
+                key_base64: base64_encode(string_key.as_bytes()),
             },
         )
         .await
@@ -738,7 +738,7 @@ async fn full_value_locates_a_string_and_a_list_item() {
             &state,
             &opened.connection_id,
             &ValueRef::ListIndex {
-                key: list_key.clone(),
+                key_base64: base64_encode(list_key.as_bytes()),
                 index: absolute,
             },
         )
@@ -756,7 +756,7 @@ async fn full_value_locates_a_string_and_a_list_item() {
             &state,
             &opened.connection_id,
             &ValueRef::ListIndex {
-                key: list_key.clone(),
+                key_base64: base64_encode(list_key.as_bytes()),
                 index: ITEMS as i64 + 10,
             },
         )

@@ -159,7 +159,7 @@ const drawerTarget = computed<ValueRef | null>(() =>
   selectedRow.value
     ? {
         kind: 'hashField',
-        key: props.keyName,
+        keyBase64: base64FromText(props.keyName),
         fieldBase64: base64Of(selectedRow.value.entry.field),
       }
     : null,

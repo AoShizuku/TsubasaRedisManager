@@ -87,7 +87,12 @@ pub(crate) fn fault(code: &str, message: &str) -> AppError {
 }
 
 /// 写入结果核对使用严格的 EXISTS；不能把元信息接口的可选字段降级当成“不存在”。
-pub async fn key_exists(state: &AppState, connection_id: &str, key: &str) -> AppResult<bool> {
+pub async fn key_exists(
+    state: &AppState,
+    connection_id: &str,
+    key: impl AsRef<[u8]>,
+) -> AppResult<bool> {
+    let key = key.as_ref();
     let runtime = session_runtime(state, connection_id).await?;
     let mut command = redis::cmd("EXISTS");
     command.arg(key);
@@ -240,10 +245,11 @@ return 'OK'
 pub async fn create_key(
     state: &AppState,
     connection_id: &str,
-    key: &str,
+    key: impl AsRef<[u8]>,
     value: CreateKeyValue,
     expiry: KeyExpiry,
 ) -> AppResult<KeyWriteResult> {
+    let key = key.as_ref();
     let (mode, milliseconds) = expiry.args(false)?;
     let (kind, write_command, args) = initial_args(value)?;
     let runtime = writable_runtime(state, connection_id, write_command).await?;
@@ -325,10 +331,12 @@ pub async fn clone_key(
     state: &AppState,
     source_connection_id: &str,
     target_connection_id: &str,
-    source_key: &str,
-    target_key: &str,
+    source_key: impl AsRef<[u8]>,
+    target_key: impl AsRef<[u8]>,
     expiry: KeyExpiry,
 ) -> AppResult<KeyWriteResult> {
+    let source_key = source_key.as_ref();
+    let target_key = target_key.as_ref();
     super::clone_task::clone_inline(
         state,
         source_connection_id,

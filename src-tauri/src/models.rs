@@ -199,20 +199,6 @@ pub struct ConnectionStatusEvent {
     pub message: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RedisCommandRequest {
-    pub command: String,
-    pub args: Vec<RedisCommandArg>,
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(tag = "type", rename_all = "camelCase")]
-pub enum RedisCommandArg {
-    String { value: String },
-    Binary { base64: String },
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyListResult {
@@ -443,7 +429,8 @@ pub struct KeyScanTaskOptions {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchDeleteTaskOptions {
-    pub keys: Vec<RedisCommandArg>,
+    /// 勾选来的显式列表，每个 key 是原始字节的 base64。
+    pub keys_base64: Vec<String>,
     pub patterns: Vec<String>,
     /// 只扫不删，用于试算。与 `BatchTtlTaskOptions::dry_run` 同构。
     ///
@@ -499,7 +486,8 @@ pub enum TtlCondition {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchTtlTaskOptions {
-    pub keys: Vec<RedisCommandArg>,
+    /// 勾选来的显式列表，每个 key 是原始字节的 base64。
+    pub keys_base64: Vec<String>,
     pub patterns: Vec<String>,
     pub mode: TtlMode,
     /// `relative` 是秒数、`absolute` 是 unix 时间戳；`persist` 时为 `None`。
@@ -546,9 +534,9 @@ pub enum SubscriptionKind {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportKeysTaskOptions {
-    /// 显式列表允许非 UTF-8 的 key 名（`binary`）；模式扫回来的同样按原始字节导出，
+    /// 勾选来的显式列表，每个 key 是原始字节的 base64；模式扫回来的同样按原始字节导出。
     /// 见 `doc/backend/ipc-contract.md`「写入参数是字节」。
-    pub keys: Vec<RedisCommandArg>,
+    pub keys_base64: Vec<String>,
     pub patterns: Vec<String>,
     pub output_path: String,
     /// SCAN 的 COUNT，缺省同批量任务（`normalize_scan_count`）。

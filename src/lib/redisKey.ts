@@ -25,8 +25,12 @@ export type KeyId = string & { readonly [keyIdBrand]: true }
 const TEXT_TAG = '\0t'
 const BINARY_TAG = '\0b'
 
-/* `fatal` 才会在非法序列上抛错；默认模式会静默塞 U+FFFD。 */
-const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true })
+/*
+ * `fatal` 才会在非法序列上抛错；默认模式会静默塞 U+FFFD。
+ * `ignoreBOM` 不能省：默认每次 decode 都剥掉开头的 U+FEFF，而这里是逐字符、逐段解码的 ——
+ * 单独一个 `EF BB BF` 会解成空串，以它开头的段会少一个字符，切段就落错文件夹。
+ */
+const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const UTF8 = new TextEncoder()
 
 export function keyId(key: RedisText): KeyId {
@@ -79,7 +83,9 @@ function isControl(code: number): boolean {
 }
 
 function escapeChar(char: string): string {
-  const code = char.codePointAt(0) ?? 0
+  const code = char.codePointAt(0)
+  // 空串原样返回：给它编一个码位（比如 0）就会显示出一个不存在的 `\x00`
+  if (code === undefined) return ''
   if (char === '\\') return '\\\\'
   return isControl(code) ? hex(code) : char
 }

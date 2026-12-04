@@ -1,12 +1,12 @@
 # Stream 查看器
 
-覆盖：`src/components/keys/viewers/StreamViewer.vue`、`src/components/keys/viewers/StreamGroupsPanel.vue`、`src/components/dialogs/StreamAddDialog.vue`、`src/components/dialogs/StreamTrimDialog.vue`、`src/lib/streamWrite.ts`、`src/lib/streamGroups.ts`、`src/lib/format.ts`（`formatDuration`）、`src/components/keys/KeyTab.vue`（`onChanged`、`onChangedInPlace`、`vanished`）、`src/styles/table.css`（`.stream-fields`、`.stream-groups-error`、`.sg-*`）
+覆盖：`src/components/keys/viewers/StreamViewer.vue`、`src/components/keys/viewers/StreamGroupsPanel.vue`、`src/components/dialogs/StreamAddDialog.vue`、`src/components/dialogs/StreamTrimDialog.vue`、`src/components/dialogs/StreamClaimDialog.vue`、`src/lib/streamWrite.ts`、`src/lib/streamGroups.ts`、`src/lib/format.ts`（`formatDuration`）、`src/components/keys/KeyTab.vue`（`onChanged`、`onChangedInPlace`、`vanished`）、`src/styles/table.css`（`.stream-fields`、`.stream-groups-error`、`.sg-*`）、`src/styles/keywrite.css`（`.streamtrim-*`、`.streamclaim-*`）
 
 条目按 ID 区间分页，端点与 `XREVRANGE` 的反序由后端处理，见 [backend/ipc-contract](../backend/ipc-contract.md)
 「参数形状按分页语义」。三个写命令（`XADD` / `XDEL` / `XTRIM`）的后端约定见同文「Stream 写命令」，
-消费组页用的四个读命令见同文「Stream 消费组读取」。
+消费组页用的四个读命令见同文「Stream 消费组读取」，确认与认领（`XACK` / `XCLAIM`）见同文「Stream 确认与认领」。
 
-三个写入口（追加消息、裁剪、删除勾选）在只读会话下置灰并写明「该连接为只读模式」，不隐藏；
+写入口（追加消息、裁剪、删除勾选，消费组页的确认与认领）在只读会话下置灰并写明「该连接为只读模式」，不隐藏；
 只读依据只认会话，见 [backend/sessions](../backend/sessions.md)「只读属于会话」。
 
 ## 字段级选中
@@ -96,8 +96,7 @@
   到 JS 里已经失真，显示出来的数字是错的。
 - 时长用 `formatDuration`：两级单位、向下取整（闲置只增不减，读数是「至少这么久」），用界面字体加
   `tabular-nums`——它带中文单位，不是数据。组名、消费者名、ID 是数据，等宽。
-- 表的 rowKey 是 ID，不带复选框列：这张表上没有写操作。PEL 的写操作（确认、认领、释放）的设计见
-  [proposals/stream-groups](../proposals/stream-groups.md)，勾选按 [key-browser](key-browser.md)「多选」那套接在这张表上。
+- 表的 rowKey 是 ID，带复选框列，勾选之后的确认与认领见「确认与认领」。
 
 ### 并发与失效
 
@@ -108,6 +107,54 @@
 - key 被删掉时 `XINFO` 报 `redis.stream_key_missing`（`XPENDING` 对不存在的 key 回的也是 `stream_no_group`，
   所以会先走上一条、再从组表的重读里认出来）。`StreamViewer` 在组表的读取结论里认出它就发 `vanished`，
   KeyTab 重取元信息，确认 key 不在了就切到失效态，与倒计时归零同一条路径；这时不再报「消费组已不存在」。
+
+## 确认与认领
+
+待确认消息表的勾选沿用 [key-browser](key-browser.md)「多选」：复选框独占选择，Shift 范围选，锚点按 ID 记。
+这张表没有「当前行」（点行不做任何事），勾选集合是唯一的选择状态。
+
+- **改筛选、刷新、换组、回到未选中都清空勾选**（PEL 表换了一批），「加载更多」不清。
+- 有勾选时表下方出现 `.dt-bulkbar`：「已选 N 条」「仅限已加载的 N 条」、「认领给…」、`dangerSolid` 的「确认 N 条」、「取消选择」。
+  只读会话下勾选照常可用，两个写按钮置灰并写「该连接为只读模式」。一次至多 `MAX_PEL_WRITE_IDS` 条（与后端同一个上限）。
+- 两个操作都只发勾中的 ID，按表里的顺序；确认框与对话框里列出的 ID 与屏幕一致。
+
+### 确认
+
+`XACK` 让消息离开组的 PEL：之后不会再投递给这个组的任何消费者，**不可撤销**；消息本身不删，仍在 Stream 里。
+它看上去不像删除，顺手一点最容易出事，所以：
+
+- **确认框不论 `confirmDelete` 设置都弹**，正文把上面这句后果写全，按钮是危险样式「确认 N 条」。
+  `confirmDelete` 管的是「删一条看得见的数据」，用户关掉它时想的是删除，不是 PEL 变更。
+- 确认框等待期间表被重读（PEL 代数变了）就放弃：勾选已被清空，屏幕上看不到要确认的是哪些。
+
+### 认领
+
+「认领给…」打开 `StreamClaimDialog`（骨架同「裁剪」：失败写在对话框里、不关窗）。打开时把勾中的行与当前组拍成快照：
+对话框开着时表可能被重读，它要的是打开时勾的那些。
+
+- **目标消费者**二选一：已有的（下拉，带各自的待确认数，默认选一个不持有这些消息的——认领给原持有者只是把闲置清零），
+  或新名字（服务端会建出这个消费者）。新名字按 UTF-8 编码成 base64 发出，不 trim：首尾空格也是名字的一部分；
+  和已有消费者字节相同时提示「会认领给它」。空名字不能提交（服务端真的会建出一个叫空串的消费者）。
+- **最小闲置时间**（毫秒）默认是勾选行里读取时看到的最小闲置（`minIdleOf`），旁边写出换算后的时长，并解释这是一道
+  **乐观检查**：闲置只会增长，除非消息被重新投递或被别人认领，所以默认值等于「只认领我看到之后没人动过的」。填 0 则不论闲置都认领。
+- 页脚写「持有者与闲置时间改变，投递次数不变」并摆出命令形状 `XCLAIM <key> <组> <消费者> <最小闲置> <N 个 ID> JUSTID`。
+  执行按钮是 `primary`：认领不丢数据，不属于危险操作。
+- 对话框里的失败：组或 key 不在了（`stream_no_group` / `stream_key_missing`）时关窗，走「并发与失效」那条路径；
+  其余发送前就被拒的错误（`REJECTED_BEFORE_PEL_WRITE`）什么都不做；剩下的可能已经认领了一部分，后台重读，对话框留着可以重试。
+
+### 结果
+
+两者成功后都**重读这个组的组表、消费者、汇总与 PEL**（`reloadAfterWrite`）：持有者、闲置时间、待确认数都变了，就地改算不准。
+重读也是认出「组已不在」的唯一途径——`XACK` 对不存在的组回 0 而不报错；这时回到未选中并通知「消费组已不存在」，不再报结果。
+
+返回数少于勾选数时用 `warn` 通知说出差额与可能的原因（`ackShortfallNote` / `claimShortfallNote`）：
+
+| 操作 | 差额的原因 |
+|---|---|
+| 确认 | 已被别处确认；条目已被删除、在别人认领时被服务端从 PEL 清掉 |
+| 认领 | 已被确认；读取之后被重新投递或被别人认领（闲置清零，不满足最小闲置）；条目已被删除 |
+
+失败（确认的失败只发通知）时同「删除勾选的条目」：发送前就被拒的不重读，其余整体重读——后端分块发，中途失败时前面的块已经生效。
 
 ## 删除勾选的条目
 
@@ -219,5 +266,8 @@ Hash / List / Set / ZSet 删到空，key 随之消失，KeyTab 重取元信息�
   核对只能逐条比内容。与 List 追加（`push_list_item`）一致。显式 ID 重试是安全的，第二次会被判为过小。
 - **`<ms>-*` 半自动 ID、`XADD` 内联裁剪、`NOMKSTREAM`、`XTRIM LIMIT`。** 没有用户；它们要新版本服务端，
   按规则不预先登记能力（[backend/capabilities](../backend/capabilities.md)「不做」）。
-- **消费组与 PEL 的任何写操作**（确认、认领、组管理、恢复与清理）。见 [backlog](../backlog.md)「Stream 的消费组与 PEL 只能去 CLI 管」，
-  设计在 [proposals/stream-groups](../proposals/stream-groups.md)。
+- **组管理与 PEL 的恢复清理**（建组、删组、设置 group ID、删除消费者、`XAUTOCLAIM`、`XNACK`、确认并删除）。见
+  [backlog](../backlog.md)「Stream 的消费组与 PEL 只能去 CLI 管」，设计在 [proposals/stream-groups](../proposals/stream-groups.md)。
+- **从 PEL 行跳到条目**：PEL 里的 ID 可能早已不在已加载的条目页里，跳过去要按 ID 重新定位分页。
+- **`XCLAIM` 的 `IDLE` / `TIME` / `RETRYCOUNT` / `FORCE` / `LASTID`**：文档标明是内部参数，见
+  [backend/ipc-contract](../backend/ipc-contract.md)「Stream 确认与认领」。

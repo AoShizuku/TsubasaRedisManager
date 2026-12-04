@@ -1,7 +1,7 @@
 import type { AppFault } from '@/api/invoke'
 import { base64Of } from './redisText'
-import { formatDuration } from './format'
-import type { StreamGroup, StreamPendingSummary } from '@/types/ipc'
+import { formatCount, formatDuration } from './format'
+import type { StreamGroup, StreamPendingEntry, StreamPendingSummary } from '@/types/ipc'
 
 /**
  * Stream 消费组页的纯函数与共享类型。见 doc/frontend/stream-viewer.md「消费组页」。
@@ -79,4 +79,56 @@ export function parseIdleFilter(text: string, unitMs: number): IdleFilter {
   const ms = Number(trimmed) * unitMs
   if (!Number.isSafeInteger(ms)) return { ok: false, reason: '闲置时间太大' }
   return { ok: true, ms: ms === 0 ? null : ms }
+}
+
+/* ── 确认与认领 ───────────────────────────────────────── */
+
+/** 一次确认 / 认领最多带的 ID 数，与后端 `values::MAX_STREAM_BATCH_IDS` 相同。勾选只来自已加载的行。 */
+export const MAX_PEL_WRITE_IDS = 10_000
+
+/**
+ * 这些错误在发出任何 XACK / XCLAIM 之前就被拒了：服务端什么都没变，表仍然准确，不必重读。
+ * 其余失败（含中途失败、超时）都可能已经写了一部分，要整体重读。
+ */
+export const REJECTED_BEFORE_PEL_WRITE: ReadonlySet<string> = new Set([
+  'redis.stream_too_many_ids',
+  'redis.stream_invalid_id',
+  'redis.stream_invalid_consumer',
+  'redis.readonly_write_rejected',
+  'redis.connection_not_found',
+])
+
+/**
+ * 认领对话框默认的最小闲置时间：勾选行里读取时看到的最小闲置。
+ * 闲置只会增长，除非消息被重新投递或被别人认领；用它认领等于「只认领我看到之后没人动过的」。
+ */
+export function minIdleOf(entries: readonly StreamPendingEntry[]): number {
+  if (!entries.length) return 0
+  return Math.max(0, Math.min(...entries.map((entry) => entry.idleMs)))
+}
+
+export type ClaimIdle = { ok: true; ms: number } | { ok: false; reason: string }
+
+/** 认领的最小闲置时间（毫秒）。只认非负整数；0 = 不论闲置多久都认领。 */
+export function parseClaimIdle(text: string): ClaimIdle {
+  const trimmed = text.trim()
+  if (!/^[0-9]+$/.test(trimmed)) return { ok: false, reason: '最小闲置时间要填非负整数（毫秒）' }
+  const ms = Number(trimmed)
+  if (!Number.isSafeInteger(ms)) return { ok: false, reason: '最小闲置时间太大' }
+  return { ok: true, ms }
+}
+
+/** 确认数少于勾选数时，差额是怎么来的。XACK 只认 PEL 里还在的。 */
+export function ackShortfallNote(missing: number): string | null {
+  if (missing <= 0) return null
+  return `另外 ${formatCount(missing)} 条已经不在待确认列表里：可能刚被别处确认，或条目已被删除、在别人认领时被服务端清掉。`
+}
+
+/**
+ * 认领到的少于勾选数时，差额是怎么来的：XCLAIM 不认领不在 PEL 里的、闲置不足最小闲置时间的，
+ * 新服务端也不认领条目已被删除的（并顺手从 PEL 清掉）。
+ */
+export function claimShortfallNote(missing: number): string | null {
+  if (missing <= 0) return null
+  return `另外 ${formatCount(missing)} 条没有认领到：可能已被确认，或在读取之后被重新投递、被别人认领（闲置时间因此清零，不满足最小闲置时间），也可能条目已被删除。`
 }

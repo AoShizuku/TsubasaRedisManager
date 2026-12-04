@@ -2,12 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { formatDuration } from './format'
 import { base64FromText } from './redisText'
 import {
+  ackShortfallNote,
+  claimShortfallNote,
   formatInactive,
   isFatalDeliveries,
+  minIdleOf,
+  parseClaimIdle,
   parseIdleFilter,
   pendingTotal,
 } from './streamGroups'
-import type { StreamPendingSummary } from '@/types/ipc'
+import type { StreamPendingEntry, StreamPendingSummary } from '@/types/ipc'
 
 const name = (text: string) => ({ text, base64: null, totalBytes: null })
 
@@ -91,5 +95,46 @@ describe('parseIdleFilter', () => {
       expect(parseIdleFilter(text, 1_000).ok).toBe(false)
     }
     expect(parseIdleFilter('9'.repeat(20), 3_600_000).ok).toBe(false)
+  })
+})
+
+describe('minIdleOf', () => {
+  const entry = (idleMs: number): StreamPendingEntry => ({ id: '1-0', consumer: name('c'), idleMs, deliveries: 1 })
+
+  it('takes the smallest idle seen among the checked rows', () => {
+    expect(minIdleOf([entry(5_000), entry(1_200), entry(9_000)])).toBe(1_200)
+  })
+
+  it('is 0 for nothing checked and never negative', () => {
+    expect(minIdleOf([])).toBe(0)
+    expect(minIdleOf([entry(-3)])).toBe(0)
+  })
+})
+
+describe('parseClaimIdle', () => {
+  it('accepts non-negative integer milliseconds, including 0', () => {
+    expect(parseClaimIdle('0')).toEqual({ ok: true, ms: 0 })
+    expect(parseClaimIdle(' 1500 ')).toEqual({ ok: true, ms: 1_500 })
+  })
+
+  it('rejects empty, fractions, negatives and unsafe integers', () => {
+    for (const text of ['', ' ', '-1', '1.5', '1e3', 'abc', '9'.repeat(20)]) {
+      expect(parseClaimIdle(text).ok).toBe(false)
+    }
+  })
+})
+
+describe('shortfall notes', () => {
+  it('say nothing when everything went through', () => {
+    expect(ackShortfallNote(0)).toBeNull()
+    expect(claimShortfallNote(0)).toBeNull()
+  })
+
+  it('name the count and the likely causes', () => {
+    expect(ackShortfallNote(3)).toContain('另外 3 条')
+    expect(ackShortfallNote(3)).toContain('被别处确认')
+    const claim = claimShortfallNote(1_200)
+    expect(claim).toContain('另外 1,200 条')
+    for (const cause of ['已被确认', '被别人认领', '条目已被删除']) expect(claim).toContain(cause)
   })
 })

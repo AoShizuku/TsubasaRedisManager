@@ -4,29 +4,34 @@ import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import Seg from '@/components/ui/Seg.vue'
 import VirtualTable, { type Column } from '@/components/ui/VirtualTable.vue'
+import StreamClaimDialog from '@/components/dialogs/StreamClaimDialog.vue'
 import { toFault, type AppFault } from '@/api/invoke'
-import { getStreamConsumers, getStreamPending, getStreamPendingSummary } from '@/api/redis'
+import { ackStreamPending, getStreamConsumers, getStreamPending, getStreamPendingSummary } from '@/api/redis'
 import { capabilityBlockedReason } from '@/lib/capabilities'
 import { formatCount, formatDuration } from '@/lib/format'
 import { base64Of, textOf } from '@/lib/redisText'
 import {
+  ackShortfallNote,
+  claimShortfallNote,
   formatInactive,
   IDLE_UNITS,
   isFatalDeliveries,
+  MAX_PEL_WRITE_IDS,
   parseIdleFilter,
   PENDING_PAGE,
   pendingTotal,
+  REJECTED_BEFORE_PEL_WRITE,
   STREAM_KEY_MISSING,
   STREAM_NO_GROUP,
   type GroupsState,
 } from '@/lib/streamGroups'
 import { useSessionsStore } from '@/stores/sessions'
 import { useUiStore } from '@/stores/ui'
-import type { StreamConsumer, StreamPendingEntry, StreamPendingSummary } from '@/types/ipc'
+import type { StreamConsumer, StreamGroup, StreamPendingEntry, StreamPendingSummary } from '@/types/ipc'
 
 /**
- * Stream 的消费组页：组表 + 选中组的详情（消费者、待确认消息）。
- * 见 doc/frontend/stream-viewer.md「消费组页」。
+ * Stream 的消费组页：组表 + 选中组的详情（消费者、待确认消息），以及待确认消息上的确认与认领。
+ * 见 doc/frontend/stream-viewer.md「消费组页」「确认与认领」。
  *
  * 组表的状态归 StreamViewer：条目页删除与裁剪前要重读它来写警告。这里只读 `groupsState`，
  * 刷新时调 `reloadGroups`；选中的组与详情是这一页自己的。
@@ -34,6 +39,8 @@ import type { StreamConsumer, StreamPendingEntry, StreamPendingSummary } from '@
 const props = defineProps<{
   sessionId: string
   keyName: string
+  /** 会话只读：勾选照常可用，确认与认领置灰 */
+  readonly: boolean
   groupsState: GroupsState
   /** StreamViewer 的 `loadGroups`：返回这一次读到的结论，不切回 loading。 */
   reloadGroups: () => Promise<GroupsState>
@@ -130,7 +137,7 @@ async function loadConsumers(group: string) {
   } catch (error) {
     if (mine !== detailEpoch) return
     const fault = toFault(error)
-    if (!(await handleGone(fault))) consumersState.value = { status: 'error', fault }
+    if (!(await handleGone(fault.code))) consumersState.value = { status: 'error', fault }
   }
 }
 
@@ -142,7 +149,7 @@ async function loadSummary(group: string) {
   } catch (error) {
     if (mine !== detailEpoch) return
     const fault = toFault(error)
-    if (!(await handleGone(fault))) summaryState.value = { status: 'error', fault }
+    if (!(await handleGone(fault.code))) summaryState.value = { status: 'error', fault }
   }
 }
 
@@ -187,6 +194,13 @@ const pendingComplete = ref(false)
 const pendingLoading = ref(false)
 /** 第一页就读失败时在表的位置写出来；续页失败只发通知，已加载的行留着。 */
 const pendingFault = shallowRef<AppFault | null>(null)
+/**
+ * 勾中的 PEL 条目 ID，只可能是已加载的行。与「当前行」是两套状态（这张表没有当前行），
+ * 见 doc/frontend/key-browser.md「多选」。表换一批（改筛选、刷新、换组）时清空，「加载更多」不清。
+ */
+const checked = ref(new Set<string>())
+/** 勾中的行，按表里的顺序：确认框与认领对话框里列出的 ID 才和屏幕上一致。 */
+const checkedEntries = computed(() => pendingRows.value.filter((entry) => checked.value.has(entry.id)))
 
 /**
  * PEL 代数：换组、刷新、改筛选都递增。续页回来时代数变了，说明表已经按别的条件重读过，
@@ -204,6 +218,7 @@ function resetPending() {
   pendingEpoch += 1
   appliedFilter = filterSignature.value
   pendingRows.value = []
+  checked.value = new Set()
   pendingComplete.value = false
   pendingLoading.value = false
   pendingFault.value = null
@@ -232,7 +247,7 @@ async function loadMorePending() {
   } catch (error) {
     if (mine !== pendingEpoch) return
     const fault = toFault(error)
-    if (await handleGone(fault)) return
+    if (await handleGone(fault.code)) return
     // 不置 complete：「加载更多」留着可以重试
     if (pendingRows.value.length) ui.notifyError(fault, '读取待确认消息失败')
     else pendingFault.value = fault
@@ -279,6 +294,7 @@ function clearSelection() {
   consumersState.value = { status: 'loading' }
   summaryState.value = { status: 'loading' }
   pendingRows.value = []
+  checked.value = new Set()
   pendingComplete.value = false
   pendingLoading.value = false
   pendingFault.value = null
@@ -291,8 +307,8 @@ function clearSelection() {
  * `XPENDING` 对不存在的 key 回的也是 `stream_no_group`）。回到未选中并重读组表 ——
  * key 真的没了时，StreamViewer 从组表的读取结论里认出来，交给 KeyTab 切到失效态，这里不再多报一条。
  */
-async function handleGone(fault: AppFault): Promise<boolean> {
-  if (fault.code !== STREAM_NO_GROUP && fault.code !== STREAM_KEY_MISSING) return false
+async function handleGone(code: string): Promise<boolean> {
+  if (code !== STREAM_NO_GROUP && code !== STREAM_KEY_MISSING) return false
   const name = selectedGroup.value ? textOf(selectedGroup.value.name) : ''
   clearSelection()
   const state = await props.reloadGroups()
@@ -331,6 +347,127 @@ async function refresh() {
   } finally {
     refreshing.value = false
   }
+}
+
+/* ── 确认与认领 ───────────────────────────────────────── */
+
+/**
+ * 写成功（或可能写了一部分）之后重读组表、消费者、汇总与 PEL：持有者、闲置时间、待确认数都变了，
+ * 就地改算不准。返回这个组是否还在 —— `XACK` 对不存在的组回 0 而不报错，只有重读组表才认得出来。
+ * `name` 由调用方先记下：组不在了之后 `selectedGroup` 已经找不到它。
+ */
+async function reloadAfterWrite(group: string, name: string): Promise<boolean> {
+  const state = await props.reloadGroups()
+  const keyGone = state.status === 'error' && state.fault.code === STREAM_KEY_MISSING
+  const groupGone = state.status === 'ok' && !state.groups.some((candidate) => base64Of(candidate.name) === group)
+  if (keyGone || groupGone) {
+    // 组表的 watch 可能已经回到未选中了
+    if (selectedKey.value === group) clearSelection()
+    // key 没了由 StreamViewer 发 vanished，这里不再多报一条
+    if (groupGone) ui.notify('warn', '消费组已不存在，可能刚被别处删除', name || undefined)
+    return false
+  }
+  if (selectedKey.value === group) {
+    detailEpoch += 1
+    void loadConsumers(group)
+    void loadSummary(group)
+    resetPending()
+  }
+  return true
+}
+
+/** 确认框里的 ID 清单：几千个 ID 全列出来没人看，只列开头几个。 */
+function idsPreview(ids: string[]): string {
+  const head = ids.slice(0, 5).join('  ')
+  return ids.length > 5 ? `${head}  …另 ${formatCount(ids.length - 5)} 条` : head
+}
+
+function tooMany(count: number, verb: string): boolean {
+  if (count <= MAX_PEL_WRITE_IDS) return false
+  ui.notify('warn', `一次最多${verb} ${formatCount(MAX_PEL_WRITE_IDS)} 条消息`, '请减少勾选。')
+  return true
+}
+
+const acking = ref(false)
+
+/**
+ * XACK 勾选的条目。**不论设置 `confirmDelete` 都弹确认**：消息从 PEL 移除后不会再投递给这个组的任何消费者，
+ * 不可撤销，而且看上去不像删除（消息本身还在），顺手一点最容易出事。
+ */
+async function ackChecked() {
+  const group = selectedKey.value
+  const name = selectedGroup.value ? textOf(selectedGroup.value.name) : ''
+  if (props.readonly || acking.value || group === null) return
+  const ids = checkedEntries.value.map((entry) => entry.id)
+  if (!ids.length || tooMany(ids.length, '确认')) return
+
+  const mine = pendingEpoch
+  acking.value = true
+  try {
+    const ok = await ui.confirm({
+      title: '确认消息（XACK）',
+      body:
+        `这 ${formatCount(ids.length)} 条消息会从消费组「${name}」的待确认列表移除，之后不会再投递给这个组的任何消费者，` +
+        '不可撤销。消息本身不删，仍留在 Stream 里。',
+      detail: idsPreview(ids),
+      confirmText: `确认 ${formatCount(ids.length)} 条`,
+      danger: true,
+    })
+    if (!ok) return
+    // 等待期间表被重读（刷新、改筛选、换组）：勾选已被清空，不能再确认一批屏幕上看不到勾选的行
+    if (mine !== pendingEpoch) return
+
+    let acked: number
+    try {
+      acked = await ackStreamPending(props.sessionId, props.keyName, group, ids)
+    } catch (error) {
+      ui.notifyError(error, '确认失败')
+      // 分块发送可能中途失败（或第一块超时却已在服务端执行），PEL 里哪些还在说不准，整体重读
+      if (!REJECTED_BEFORE_PEL_WRITE.has(toFault(error).code)) await reloadAfterWrite(group, name)
+      return
+    }
+    if (!(await reloadAfterWrite(group, name))) return
+    const note = ackShortfallNote(ids.length - acked)
+    ui.notify(note ? 'warn' : 'ok', `已确认 ${formatCount(acked)} 条消息`, note ?? undefined)
+  } finally {
+    acking.value = false
+  }
+}
+
+/**
+ * 认领对话框打开时的快照：对话框开着时表可能被重读（认领失败后的重读会清空勾选），
+ * 对话框要的是打开时勾的那些。
+ */
+const claimTarget = shallowRef<{ group: StreamGroup; entries: StreamPendingEntry[] } | null>(null)
+
+function openClaim() {
+  const group = selectedGroup.value
+  if (props.readonly || !group) return
+  const entries = checkedEntries.value
+  if (!entries.length || tooMany(entries.length, '认领')) return
+  claimTarget.value = { group, entries }
+}
+
+async function onClaimed(ids: string[], consumer: string) {
+  const target = claimTarget.value
+  claimTarget.value = null
+  if (!target) return
+  if (!(await reloadAfterWrite(base64Of(target.group.name), textOf(target.group.name)))) return
+  const note = claimShortfallNote(target.entries.length - ids.length)
+  ui.notify(note ? 'warn' : 'ok', `已把 ${formatCount(ids.length)} 条消息认领给「${consumer}」`, note ?? undefined)
+}
+
+/** 对话框里已经写出了错误；这里只管失效与重读。 */
+async function onClaimFailed(code: string) {
+  const target = claimTarget.value
+  if (!target) return
+  if (code === STREAM_NO_GROUP || code === STREAM_KEY_MISSING) {
+    claimTarget.value = null
+    await handleGone(code)
+    return
+  }
+  // 可能已经认领了一部分：重读，对话框留着可以重试
+  if (!REJECTED_BEFORE_PEL_WRITE.has(code)) void reloadAfterWrite(base64Of(target.group.name), textOf(target.group.name))
 }
 
 /** 选中时组表的高度：表头 30px + 底边 1px + 行，行高与 VirtualTable 同用 `--h-row`。 */
@@ -516,14 +653,15 @@ const cappedGroupsHeight = computed(
             <Icon name="loader" :size="16" />
             <span>正在读取待确认消息…</span>
           </div>
-          <!-- rowKey 是 ID：下一段的勾选（确认 / 认领 / 释放）按 key-browser「多选」那套接在这张表上，
-               勾选集合与当前行是两套状态。这一段没有写操作，所以还没有复选框列 -->
+          <!-- 勾选按 key-browser「多选」：复选框独占选择，这张表没有当前行 -->
           <VirtualTable
             v-else
+            v-model:selected="checked"
             :rows="pendingRows"
             :columns="pendingColumns"
             :row-key="(row) => row.id"
             :selected-key="null"
+            selectable
           >
             <template #id="{ row }"><span class="k">{{ row.id }}</span></template>
             <template #consumer="{ row }"><span class="v">{{ textOf(row.consumer) }}</span></template>
@@ -536,8 +674,47 @@ const cappedGroupsHeight = computed(
               <span v-else class="v num">{{ formatCount(row.deliveries) }}</span>
             </template>
           </VirtualTable>
+
+          <!-- 同条目页的删除勾选：插在表格下方，不是浮层。只读会话下勾选照常可用，只有写按钮置灰 -->
+          <div v-if="checked.size" class="dt-bulkbar">
+            <span class="count">已选 <b>{{ formatCount(checked.size) }}</b> 条</span>
+            <span class="scope">仅限已加载的 {{ formatCount(pendingRows.length) }} 条</span>
+            <span class="spacer" />
+            <Btn
+              size="sm"
+              :disabled="readonly || acking"
+              :title="readonly ? '该连接为只读模式' : undefined"
+              @click="openClaim"
+            >
+              认领给…
+            </Btn>
+            <Btn
+              size="sm"
+              variant="dangerSolid"
+              :icon="acking ? 'loader' : 'check'"
+              :disabled="readonly || acking"
+              :title="readonly ? '该连接为只读模式' : undefined"
+              @click="ackChecked"
+            >
+              <span class="num">确认 {{ formatCount(checked.size) }} 条</span>
+            </Btn>
+            <Btn size="sm" variant="ghost" @click="checked = new Set()">取消选择</Btn>
+          </div>
         </template>
       </section>
     </template>
+
+    <!-- Dlg 自带 Portal；放在详情的条件外，详情回到未选中时由 onClaimFailed / onClaimed 关掉 -->
+    <StreamClaimDialog
+      v-if="claimTarget"
+      :session-id="sessionId"
+      :key-name="keyName"
+      :group-name="claimTarget.group.name"
+      :entries="claimTarget.entries"
+      :consumers="consumers"
+      @close="claimTarget = null"
+      @claimed="onClaimed"
+      @failed="onClaimFailed"
+    />
   </div>
 </template>

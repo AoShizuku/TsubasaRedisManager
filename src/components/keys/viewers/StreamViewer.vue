@@ -160,7 +160,7 @@ function warningOf(state: GroupsState): string | null {
   return `${pending.length} 个消费组共有 ${formatCount(messages)} 条待确认消息，删除后它们会悬空`
 }
 
-/** 后端单次 XDEL 的上限，见 `values::stream_delete`。勾选只来自已加载的行，到这个量级已是误操作。 */
+/** 后端单次 XDEL 的上限，见 `values::MAX_STREAM_BATCH_IDS`。勾选只来自已加载的行，到这个量级已是误操作。 */
 const MAX_DELETE_IDS = 10_000
 
 /** 这些错误在发出任何 XDEL 之前就被拒了，表里的内容仍然准确，不必整体重读。 */
@@ -547,6 +547,7 @@ function onTrimmed(deleted: number) {
     v-show="tab === 'groups'"
     :session-id="sessionId"
     :key-name="keyName"
+    :readonly="readonly"
     :groups-state="groupsState"
     :reload-groups="loadGroups"
   />

@@ -31,8 +31,8 @@
 .keywrite-bytes .field-err { margin-top: 3px; }
 
 /* ============================================================
-   Stream 追加消息 / 裁剪对话框（StreamAddDialog、StreamTrimDialog）
-   骨架与上面相同；裁剪多一行「方式」下的试算说明。
+   Stream 追加消息 / 裁剪 / 认领对话框（StreamAddDialog、StreamTrimDialog、StreamClaimDialog）
+   骨架与上面相同；裁剪多一行「方式」下的试算说明，认领借用同一套单选说明。
    ============================================================ */
 
 /* 试算与能力说明挂在单选项下面，左缩进对齐单选框之后的文字（14px 圆点 + 8px 间距）。 */
@@ -41,3 +41,10 @@
 .streamtrim-err { font-size: var(--fs-11); }
 /* 能力不可用的单选：与 .cbx:disabled 同一个透明度 */
 .streamtrim-radio-off { opacity: .45; }
+
+/* 认领：消息数下面列开头几个 ID（数据，等宽），长 ID 换行而不是撑宽对话框。 */
+.streamclaim-ids { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
+.streamclaim-id-list { font-size: var(--fs-11); color: var(--fg-3); overflow-wrap: anywhere; }
+.streamclaim-select { width: 100%; }
+/* 最小闲置时间那一行没有单选框，说明不缩进 */
+.streamclaim-idle-note { margin-left: 0; }

@@ -1960,10 +1960,10 @@ fn build_xpending(
     Ok(Some(command))
 }
 
-/// 读消费组时认得出的两种「对象不在了」：组被别处删掉（`NOGROUP`），key 被删掉
-/// （`XINFO` 回 `ERR no such key`；`XPENDING` 对不存在的 key 也回 `NOGROUP`）。
+/// 读写消费组时认得出的两种「对象不在了」：组被别处删掉（`NOGROUP`），key 被删掉
+/// （`XINFO` 回 `ERR no such key`；`XPENDING` / `XCLAIM` 对不存在的 key 也回 `NOGROUP`）。
 /// 界面据此回到未选中 / 提示 key 已不存在，而不是展示英文原话。
-fn translate_group_read_error(error: AppError) -> AppError {
+fn translate_group_error(error: AppError) -> AppError {
     if let AppError::RedisCommandFailed(detail) = &error {
         if detail.contains("NOGROUP") {
             return stream_fault("no_group", "消费组不存在，可能已被删除");
@@ -1988,7 +1988,7 @@ pub async fn get_stream_groups(
     let value = executor
         .query_raw(command)
         .await
-        .map_err(translate_group_read_error)?;
+        .map_err(translate_group_error)?;
     Ok(parse_xinfo_groups(value))
 }
 
@@ -2008,7 +2008,7 @@ pub async fn get_stream_consumers(
     let value = executor
         .query_raw(command)
         .await
-        .map_err(translate_group_read_error)?;
+        .map_err(translate_group_error)?;
     Ok(parse_xinfo_consumers(value))
 }
 
@@ -2028,7 +2028,7 @@ pub async fn get_stream_pending_summary(
     let value = executor
         .query_raw(command)
         .await
-        .map_err(translate_group_read_error)?;
+        .map_err(translate_group_error)?;
     parse_xpending_summary(value)
 }
 
@@ -2077,16 +2077,17 @@ pub async fn get_stream_pending(
     } else {
         result
     }
-    .map_err(translate_group_read_error)?;
+    .map_err(translate_group_error)?;
     parse_xpending_entries(value)
 }
 
 /* ── STREAM 写入 ──────────────────────────────────────── */
 
-/// 一次 `redis_stream_delete` 最多带的 ID 数。勾选只来自已加载的行，到这个量级已经是误操作。
-const MAX_STREAM_DELETE_IDS: usize = 10_000;
-/// 每条 `XDEL` 带的 ID 数：单条命令的参数越多，服务端单次阻塞越久。
-const XDEL_CHUNK: usize = 1_000;
+/// 带 ID 清单的写命令（`XDEL` / `XACK` / `XCLAIM`）一次调用最多带的 ID 数。
+/// 勾选只来自已加载的行，到这个量级已经是误操作，所以它们是命令而不是任务。
+const MAX_STREAM_BATCH_IDS: usize = 10_000;
+/// 每条命令带的 ID 数：单条命令的参数越多，服务端单次阻塞越久。
+const STREAM_ID_CHUNK: usize = 1_000;
 
 fn stream_fault(code: &str, message: impl Into<String>) -> AppError {
     AppError::StreamFailed {
@@ -2193,13 +2194,17 @@ pub async fn stream_add(
     Ok(plain_string(Some(&value)))
 }
 
-/// 校验并按 `XDEL_CHUNK` 分块拼 `XDEL`。单 key，集群下每一块都落在同一个节点。
-fn build_xdel_chunks(key: &str, ids: &[String]) -> AppResult<Vec<redis::Cmd>> {
-    if ids.len() > MAX_STREAM_DELETE_IDS {
+/// 校验 ID 清单并按 `STREAM_ID_CHUNK` 切块。`verb` 进文案（「删除」「确认」「认领」）。
+/// 只收完整的 `<ms>-<seq>`：这些 ID 都来自表里的行，不完整说明拼错了，不让服务端去猜。
+fn stream_id_chunks<'a>(
+    ids: &'a [String],
+    verb: &str,
+) -> AppResult<std::slice::Chunks<'a, String>> {
+    if ids.len() > MAX_STREAM_BATCH_IDS {
         return Err(stream_fault(
             "too_many_ids",
             format!(
-                "一次最多删除 {MAX_STREAM_DELETE_IDS} 条消息，收到 {} 条",
+                "一次最多{verb} {MAX_STREAM_BATCH_IDS} 条消息，收到 {} 条",
                 ids.len()
             ),
         ));
@@ -2210,8 +2215,12 @@ fn build_xdel_chunks(key: &str, ids: &[String]) -> AppResult<Vec<redis::Cmd>> {
             format!("「{bad}」不是完整的消息 ID（<毫秒>-<序号>）"),
         ));
     }
-    Ok(ids
-        .chunks(XDEL_CHUNK)
+    Ok(ids.chunks(STREAM_ID_CHUNK))
+}
+
+/// 校验并分块拼 `XDEL`。
+fn build_xdel_chunks(key: &str, ids: &[String]) -> AppResult<Vec<redis::Cmd>> {
+    Ok(stream_id_chunks(ids, "删除")?
         .map(|chunk| {
             let mut command = redis::cmd("XDEL");
             command.arg(key).arg(chunk);
@@ -2220,20 +2229,61 @@ fn build_xdel_chunks(key: &str, ids: &[String]) -> AppResult<Vec<redis::Cmd>> {
         .collect())
 }
 
-/// 已经有块删成功之后的失败。失败那一块可能已经在服务端执行（超时、断线），
-/// 所以只报「已确认」的条数；XDEL 重复执行无害，重新加载后再删即可。
-fn partial_delete_fault(deleted: u64, error: AppError) -> AppError {
+/// 逐块发送同一个 key 上的分块命令，`absorb` 把每块的回复并进累计值 `done`。
+/// 单 key，集群下每一块都落在同一个节点。
+///
+/// - 第一块就失败：什么都没确认，原样返回（经 `translate`）——权限、类型、组不存在这些分类
+///   不能被「中途失败」吞掉。超时 / 断线时这一块仍可能已在服务端执行，所以前端失败后整体重读。
+/// - 之后的块失败：失败那一块同样可能已经执行，`partial` 只报已确认的部分。
+///   回复形状不对也归这一种：命令已经执行了，只是说不清结果。
+async fn send_stream_chunks<T>(
+    executor: &mut RedisExecutor,
+    commands: Vec<redis::Cmd>,
+    mut done: T,
+    absorb: impl Fn(&mut T, redis::Value) -> AppResult<()>,
+    translate: fn(AppError) -> AppError,
+    partial: impl FnOnce(&T, AppError) -> AppError,
+) -> AppResult<T> {
+    for (sent, command) in commands.into_iter().enumerate() {
+        let error = match executor.query_raw(command).await {
+            Ok(value) => match absorb(&mut done, value) {
+                Ok(()) => continue,
+                Err(error) => error,
+            },
+            Err(error) if sent == 0 => return Err(translate(error)),
+            Err(error) => translate(error),
+        };
+        return Err(partial(&done, error));
+    }
+    Ok(done)
+}
+
+/// 整数回复（`XDEL` / `XACK` 的条数）累加。
+fn add_count(total: &mut u64, value: redis::Value) -> AppResult<()> {
+    *total += crate::services::redis_values::optional_value::<u64>(Some(&value)).unwrap_or(0);
+    Ok(())
+}
+
+/// 已经有块成功之后的失败：`message` 只报已确认的部分，原错误进 `detail`。
+fn partial_stream_fault(code: &str, message: String, error: AppError) -> AppError {
     let cause = error.payload();
     AppError::StreamFailed {
-        code: "redis.stream_delete_partial".into(),
-        message: format!(
-            "删除中途失败：已确认删除 {deleted} 条，其余请重新加载后再删（重复删除是安全的）"
-        ),
+        code: format!("redis.stream_{code}"),
+        message,
         detail: Some(match cause.detail {
             Some(detail) => format!("{}：{detail}", cause.message),
             None => cause.message,
         }),
     }
+}
+
+/// XDEL 重复执行无害，重新加载后再删即可。
+fn partial_delete_fault(deleted: u64, error: AppError) -> AppError {
+    partial_stream_fault(
+        "delete_partial",
+        format!("删除中途失败：已确认删除 {deleted} 条，其余请重新加载后再删（重复删除是安全的）"),
+        error,
+    )
 }
 
 /// XDEL，返回实际删除数（不存在的、被并发删掉的不计）。
@@ -2249,20 +2299,15 @@ pub async fn stream_delete(
     }
     let runtime = writable_runtime(state, connection_id, "XDEL").await?;
     let mut executor = runtime.executor.lock().await;
-    let mut deleted = 0;
-    for (sent, command) in commands.into_iter().enumerate() {
-        match executor.query_raw(command).await {
-            Ok(value) => {
-                deleted +=
-                    crate::services::redis_values::optional_value::<u64>(Some(&value)).unwrap_or(0)
-            }
-            // 第一块就失败：没有已确认的删除数可报，原样报出，权限、类型这些分类不能丢。
-            // 超时 / 断线时这一块仍可能已在服务端执行，所以前端失败后整体重读
-            Err(error) if sent == 0 => return Err(error),
-            Err(error) => return Err(partial_delete_fault(deleted, error)),
-        }
-    }
-    Ok(deleted)
+    send_stream_chunks(
+        &mut executor,
+        commands,
+        0,
+        add_count,
+        std::convert::identity,
+        |deleted, error| partial_delete_fault(*deleted, error),
+    )
+    .await
 }
 
 /// XTRIM 的两种方式。
@@ -2342,6 +2387,151 @@ pub async fn stream_trim(
         result?
     };
     Ok(crate::services::redis_values::optional_value::<u64>(Some(&value)).unwrap_or(0))
+}
+
+/* ── STREAM 消费组：确认与认领 ────────────────────────── */
+
+/// 校验并分块拼 `XACK key group id…`。
+fn build_xack_chunks(key: &str, group: &[u8], ids: &[String]) -> AppResult<Vec<redis::Cmd>> {
+    Ok(stream_id_chunks(ids, "确认")?
+        .map(|chunk| {
+            let mut command = redis::cmd("XACK");
+            command.arg(key).arg(group).arg(chunk);
+            command
+        })
+        .collect())
+}
+
+/// 校验并分块拼 `XCLAIM key group consumer min-idle id… JUSTID`。
+///
+/// 只带 `JUSTID`：从界面上把消息转给另一个消费者是管理动作，不是一次投递，不该递增投递次数——
+/// 投递次数是死信判断的依据，管理员挪一次就加一，会让消息更早进死信。
+/// `IDLE` / `TIME` / `RETRYCOUNT` / `FORCE` / `LASTID` 是文档标明的内部参数，不发。
+fn build_xclaim_chunks(
+    key: &str,
+    group: &[u8],
+    consumer: &[u8],
+    min_idle_ms: u64,
+    ids: &[String],
+) -> AppResult<Vec<redis::Cmd>> {
+    // 服务端收空名字并真的建出一个叫 "" 的消费者，界面上它没法被认出来
+    if consumer.is_empty() {
+        return Err(stream_fault("invalid_consumer", "目标消费者的名字不能为空"));
+    }
+    Ok(stream_id_chunks(ids, "认领")?
+        .map(|chunk| {
+            let mut command = redis::cmd("XCLAIM");
+            command
+                .arg(key)
+                .arg(group)
+                .arg(consumer)
+                .arg(min_idle_ms)
+                .arg(chunk)
+                .arg("JUSTID");
+            command
+        })
+        .collect())
+}
+
+/// `XCLAIM … JUSTID` 的回复：认领到的 ID。不在 PEL 的、闲置不足 `min-idle` 的、
+/// （7.0 起）条目已被删除的都不在里面。
+fn absorb_claimed(claimed: &mut Vec<String>, value: redis::Value) -> AppResult<()> {
+    let items = match value {
+        redis::Value::Array(items) => items,
+        redis::Value::Nil => Vec::new(),
+        _ => {
+            return Err(AppError::RedisCommandFailed(
+                "XCLAIM reply is malformed: not an array".into(),
+            ))
+        }
+    };
+    for item in &items {
+        let id = optional_bytes(Some(item)).ok_or_else(|| {
+            AppError::RedisCommandFailed("XCLAIM reply is malformed: an ID is not a string".into())
+        })?;
+        claimed.push(String::from_utf8_lossy(&id).into_owned());
+    }
+    Ok(())
+}
+
+/// XACK 重复执行无害：已经确认过的不在 PEL 里，不计数也不报错。
+fn partial_ack_fault(acked: u64, error: AppError) -> AppError {
+    partial_stream_fault(
+        "ack_partial",
+        format!("确认中途失败：已确认 {acked} 条，其余请重新加载后再确认（重复确认是安全的）"),
+        error,
+    )
+}
+
+/// 已认领的那些闲置时间已经清零，按原来的最小闲置时间重试不会再认领它们一次。
+fn partial_claim_fault(claimed: usize, error: AppError) -> AppError {
+    partial_stream_fault(
+        "claim_partial",
+        format!("认领中途失败：已确认认领 {claimed} 条，其余请重新加载后再认领"),
+        error,
+    )
+}
+
+/// XACK，返回实际确认数：不在 PEL 里的（已被确认过、从未投递过）不计。
+///
+/// 组或 key 不存在时服务端回 0 而不报错（`XCLAIM` 则报 `NOGROUP`）；前端成功后会重读组表，
+/// 组不在了在那一步认出来。
+pub async fn stream_ack(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    group_base64: &str,
+    ids: &[String],
+) -> AppResult<u64> {
+    let group = decode_arg(group_base64)?;
+    let commands = build_xack_chunks(key, &group, ids)?;
+    if commands.is_empty() {
+        return Ok(0);
+    }
+    let runtime = writable_runtime(state, connection_id, "XACK").await?;
+    let mut executor = runtime.executor.lock().await;
+    send_stream_chunks(
+        &mut executor,
+        commands,
+        0,
+        add_count,
+        translate_group_error,
+        |acked, error| partial_ack_fault(*acked, error),
+    )
+    .await
+}
+
+/// XCLAIM … JUSTID，返回认领到的 ID（按块的顺序拼接，块内是服务端的顺序）。
+///
+/// `min_idle_ms` 是乐观并发检查：闲置只会增长，除非这期间消息被重新投递或被别人认领，
+/// 所以按读取时看到的闲置时间认领，等于「只认领我看到之后没人动过的」。
+/// 目标消费者不存在时会被建出来；建出的时机随版本不同，见 doc/backend/ipc-contract.md「Stream 确认与认领」。
+pub async fn stream_claim(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    group_base64: &str,
+    consumer_base64: &str,
+    min_idle_ms: u64,
+    ids: &[String],
+) -> AppResult<Vec<String>> {
+    let group = decode_arg(group_base64)?;
+    let consumer = decode_arg(consumer_base64)?;
+    let commands = build_xclaim_chunks(key, &group, &consumer, min_idle_ms, ids)?;
+    if commands.is_empty() {
+        return Ok(Vec::new());
+    }
+    let runtime = writable_runtime(state, connection_id, "XCLAIM").await?;
+    let mut executor = runtime.executor.lock().await;
+    send_stream_chunks(
+        &mut executor,
+        commands,
+        Vec::new(),
+        absorb_claimed,
+        translate_group_error,
+        |claimed, error| partial_claim_fault(claimed.len(), error),
+    )
+    .await
 }
 
 /* ── 按定位符重取完整值 ───────────────────────────────── */
@@ -3657,6 +3847,134 @@ mod tests {
     }
 
     #[test]
+    fn xack_is_chunked_like_xdel_with_the_group_as_raw_bytes() {
+        assert!(build_xack_chunks("events", b"g", &[]).unwrap().is_empty());
+        let chunks = build_xack_chunks("events", &[0xff, 0x00], &ids(2_500)).unwrap();
+        let sizes: Vec<usize> = chunks
+            .iter()
+            .map(|command| command.args_iter().count() - 3)
+            .collect();
+        assert_eq!(sizes, vec![1_000, 1_000, 500]);
+        for command in &chunks {
+            let args = arg_bytes(command);
+            assert_eq!(
+                args[..3],
+                [b"XACK".to_vec(), b"events".to_vec(), vec![0xff, 0x00]]
+            );
+        }
+        assert_eq!(
+            write_fault(
+                build_xack_chunks("events", b"g", &ids(10_001)).map(|_| redis::cmd("PING"))
+            ),
+            "redis.stream_too_many_ids"
+        );
+        let mut batch = ids(2);
+        batch.push("5".into());
+        assert_eq!(
+            write_fault(build_xack_chunks("events", b"g", &batch).map(|_| redis::cmd("PING"))),
+            "redis.stream_invalid_id"
+        );
+    }
+
+    #[test]
+    fn xclaim_puts_justid_at_the_end_of_every_chunk() {
+        let chunks =
+            build_xclaim_chunks("events", b"g", &[0x1f, 0x8b], 60_000, &ids(1_001)).unwrap();
+        assert_eq!(chunks.len(), 2);
+        for (command, count) in chunks.iter().zip([1_000, 1]) {
+            let args = arg_bytes(command);
+            assert_eq!(
+                args[..5],
+                [
+                    b"XCLAIM".to_vec(),
+                    b"events".to_vec(),
+                    b"g".to_vec(),
+                    vec![0x1f, 0x8b],
+                    b"60000".to_vec()
+                ]
+            );
+            // JUSTID 写在 ID 之后：不递增投递次数，见 build_xclaim_chunks
+            assert_eq!(args.last().unwrap(), b"JUSTID");
+            assert_eq!(args.len(), 5 + count + 1);
+        }
+        assert_eq!(arg_bytes(&chunks[1])[5], b"1000-0");
+    }
+
+    #[test]
+    fn xclaim_refuses_an_empty_consumer_and_bad_ids() {
+        assert_eq!(
+            write_fault(
+                build_xclaim_chunks("events", b"g", b"", 0, &ids(1)).map(|_| redis::cmd("PING"))
+            ),
+            "redis.stream_invalid_consumer"
+        );
+        assert_eq!(
+            write_fault(
+                build_xclaim_chunks("events", b"g", b"c", 0, &ids(10_001))
+                    .map(|_| redis::cmd("PING"))
+            ),
+            "redis.stream_too_many_ids"
+        );
+        assert_eq!(
+            write_fault(
+                build_xclaim_chunks("events", b"g", b"c", 0, &["*".to_string()])
+                    .map(|_| redis::cmd("PING"))
+            ),
+            "redis.stream_invalid_id"
+        );
+    }
+
+    #[test]
+    fn claimed_ids_are_read_in_order_and_a_malformed_reply_is_an_error() {
+        let mut claimed = vec!["1-1".to_string()];
+        absorb_claimed(
+            &mut claimed,
+            redis::Value::Array(vec![
+                redis::Value::BulkString(b"2-1".to_vec()),
+                redis::Value::BulkString(b"3-1".to_vec()),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(claimed, ["1-1", "2-1", "3-1"]);
+        absorb_claimed(&mut claimed, redis::Value::Array(Vec::new())).unwrap();
+        absorb_claimed(&mut claimed, redis::Value::Nil).unwrap();
+        assert_eq!(claimed.len(), 3);
+        assert!(absorb_claimed(&mut claimed, redis::Value::Int(1)).is_err());
+        assert!(absorb_claimed(
+            &mut claimed,
+            redis::Value::Array(vec![redis::Value::Array(Vec::new())])
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn ack_and_claim_failures_after_some_chunks_report_what_was_confirmed() {
+        let ack = partial_ack_fault(1_000, command_failed("timed out")).payload();
+        assert_eq!(ack.code, "redis.stream_ack_partial");
+        assert!(ack.message.contains("已确认 1000 条"), "{}", ack.message);
+        assert_eq!(
+            ack.detail.as_deref(),
+            Some("Redis command failed：timed out")
+        );
+
+        let claim = partial_claim_fault(7, command_failed("timed out")).payload();
+        assert_eq!(claim.code, "redis.stream_claim_partial");
+        assert!(
+            claim.message.contains("已确认认领 7 条"),
+            "{}",
+            claim.message
+        );
+    }
+
+    #[test]
+    fn a_vanished_group_on_claim_is_translated() {
+        let error = translate_group_error(command_failed(
+            "NOGROUP No such key 'events' or consumer group 'nope'",
+        ));
+        assert_eq!(error.payload().code, "redis.stream_no_group");
+    }
+
+    #[test]
     fn trim_strategy_deserializes_the_camel_case_wire_shape() {
         let strategy: StreamTrimStrategy = serde_json::from_str(r#""maxLen""#).unwrap();
         assert_eq!(strategy, StreamTrimStrategy::MaxLen);
@@ -3993,7 +4311,7 @@ mod tests {
     #[test]
     fn vanished_groups_and_keys_are_translated() {
         let code = |detail: &str| {
-            translate_group_read_error(AppError::RedisCommandFailed(detail.into()))
+            translate_group_error(AppError::RedisCommandFailed(detail.into()))
                 .payload()
                 .code
         };

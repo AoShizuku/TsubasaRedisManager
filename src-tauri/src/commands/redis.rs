@@ -613,6 +613,43 @@ pub async fn redis_stream_delete(
     values::stream_delete(state.inner(), &connection_id, &key, &ids).await
 }
 
+/// XACK。`groupBase64` 与 `StreamGroup.name` 往返；ID 上限与分块同 `redis_stream_delete`。
+/// 返回实际确认数（不在 PEL 里的不计）。
+#[tauri::command]
+pub async fn redis_stream_ack(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    group_base64: String,
+    ids: Vec<String>,
+) -> AppResult<u64> {
+    values::stream_ack(state.inner(), &connection_id, &key, &group_base64, &ids).await
+}
+
+/// XCLAIM … JUSTID（不递增投递次数）。`minIdleMs` 是乐观并发检查；返回认领到的 ID。
+/// 目标消费者不存在时服务端会建出来。
+#[tauri::command]
+pub async fn redis_stream_claim(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    group_base64: String,
+    consumer_base64: String,
+    min_idle_ms: u64,
+    ids: Vec<String>,
+) -> AppResult<Vec<String>> {
+    values::stream_claim(
+        state.inner(),
+        &connection_id,
+        &key,
+        &group_base64,
+        &consumer_base64,
+        min_idle_ms,
+        &ids,
+    )
+    .await
+}
+
 /// XTRIM。`minId` 依赖能力 `xtrimMinId`；返回删除数。
 #[tauri::command]
 pub async fn redis_stream_trim(

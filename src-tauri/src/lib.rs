@@ -88,6 +88,8 @@ pub fn run() {
             commands::redis::redis_stream_add,
             commands::redis::redis_stream_delete,
             commands::redis::redis_stream_trim,
+            commands::redis::redis_stream_ack,
+            commands::redis::redis_stream_claim,
             commands::redis::redis_set_key_ttl,
             commands::redis::redis_rename_key,
             commands::redis::redis_delete_keys,

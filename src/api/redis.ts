@@ -497,6 +497,36 @@ export function deleteStreamEntries(connectionId: string, key: string, ids: stri
 }
 
 /**
+ * XACK：把这些消息从组的 PEL 移除。返回实际确认数，不在 PEL 里的不计。
+ * 组或 key 不存在时服务端回 0 而不报错，调用方确认后重读组表才认得出来。
+ * ID 上限与分块同 `deleteStreamEntries`；中途失败报 `redis.stream_ack_partial`。
+ */
+export function ackStreamPending(
+  connectionId: string,
+  key: string,
+  groupBase64: string,
+  ids: string[],
+): Promise<number> {
+  return call('redis_stream_ack', { connectionId, key, groupBase64, ids })
+}
+
+/**
+ * XCLAIM … JUSTID：认领给 `consumerBase64`（不存在会被建出来），不递增投递次数。
+ * 只认领闲置至少 `minIdleMs` 的；返回认领到的 ID。组或 key 不存在报 `redis.stream_no_group`，
+ * 中途失败报 `redis.stream_claim_partial`。
+ */
+export function claimStreamPending(
+  connectionId: string,
+  key: string,
+  groupBase64: string,
+  consumerBase64: string,
+  minIdleMs: number,
+  ids: string[],
+): Promise<string[]> {
+  return call('redis_stream_claim', { connectionId, key, groupBase64, consumerBase64, minIdleMs, ids })
+}
+
+/**
  * XTRIM。`threshold`：`maxLen` 是非负整数的十进制串，`minId` 是 Stream ID。
  * `minId` 依赖能力 `xtrimMinId`。返回删除数。
  */

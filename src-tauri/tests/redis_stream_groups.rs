@@ -1,16 +1,17 @@
-//! Stream 消费组与 PEL 读取（XINFO GROUPS / CONSUMERS、XPENDING 汇总与明细）的端到端测试。
-//! 默认忽略，由 scripts/dev/e2e.ps1 运行。
+//! Stream 消费组与 PEL 的端到端测试：读取（XINFO GROUPS / CONSUMERS、XPENDING 汇总与明细）
+//! 与写入（XACK、XCLAIM … JUSTID）。默认忽略，由 scripts/dev/e2e.ps1 运行。
 //!
-//! 纯函数部分（回复解析、命令拼装、开区间换算）在 `services/values.rs` 有单元测试；
+//! 纯函数部分（回复解析、命令拼装、开区间换算、分块）在 `services/values.rs` 有单元测试；
 //! 这里验的是只有真实服务端才说得清的事：各版本 XINFO 多出哪些字段、空 PEL 的汇总形状、
-//! 续页在不认 `(` 的 Redis 5 上照样走通、非 UTF-8 的组名与消费者名原样往返、Redis 5 不认 `IDLE`。
+//! 续页在不认 `(` 的 Redis 5 上照样走通、非 UTF-8 的组名与消费者名原样往返、Redis 5 不认 `IDLE`、
+//! 认领已删除条目与建出消费者的版本差异。
 //! 凡是两个版本都该成立的，Redis 7（`TEST_REDIS_PORT`）与 Redis 5（`TEST_REDIS_5_PORT`）各跑一次。
 
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serial_test::serial;
-use tsubasa_redis_manager_lib::error::{AppErrorPayload, AppResult};
+use tsubasa_redis_manager_lib::error::{AppError, AppErrorPayload, AppResult};
 use tsubasa_redis_manager_lib::models::{
     ConnectionConfig, ConnectionOpened, RedisText, RedisValue,
 };
@@ -22,7 +23,7 @@ use tsubasa_redis_manager_lib::services::connection::{
 };
 use tsubasa_redis_manager_lib::services::values::{
     get_stream_consumers, get_stream_groups, get_stream_pending, get_stream_pending_summary,
-    StreamPendingEntry, StreamPendingQuery,
+    stream_ack, stream_claim, StreamPendingEntry, StreamPendingQuery,
 };
 use tsubasa_redis_manager_lib::state::AppState;
 
@@ -606,4 +607,473 @@ async fn a_readonly_session_reads_groups_and_the_pel() {
     close_connection(&writer, &opened.connection_id)
         .await
         .unwrap();
+}
+
+/* ── 确认与认领（XACK、XCLAIM … JUSTID） ─────────────── */
+
+/// 整个 PEL（测试里都不到 1000 条，一页读完）。
+async fn pel(state: &AppState, conn: &str, key: &str, group: &str) -> Vec<StreamPendingEntry> {
+    get_stream_pending(state, conn, key, group, &query("-", 1_000))
+        .await
+        .unwrap_or_else(|err| panic!("XPENDING failed: {err:?}"))
+}
+
+fn owners(entries: &[StreamPendingEntry]) -> Vec<(&str, &str)> {
+    entries
+        .iter()
+        .map(|entry| (entry.id.as_str(), text(&entry.consumer)))
+        .collect()
+}
+
+async fn consumer_names(state: &AppState, conn: &str, key: &str, group: &str) -> Vec<String> {
+    get_stream_consumers(state, conn, key, group)
+        .await
+        .unwrap_or_else(|err| panic!("XINFO CONSUMERS failed: {err:?}"))
+        .iter()
+        .map(|consumer| text(&consumer.name).to_string())
+        .collect()
+}
+
+fn id_list(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|id| id.to_string()).collect()
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn ack_counts_only_what_left_the_pel() {
+    for server in SERVERS {
+        let state = AppState::default();
+        let opened = open(&state, server).await;
+        let conn = &opened.connection_id;
+        let key = test_key("ack");
+        seed(&state, conn, &key).await;
+        let group = b64(b"g");
+
+        // 9-9 从未投递过，不在 PEL 里，不计
+        let acked = stream_ack(&state, conn, &key, &group, &id_list(&["1-1", "2-1", "9-9"]))
+            .await
+            .unwrap_or_else(|err| panic!("{server}: XACK failed: {err:?}"));
+        assert_eq!(acked, 2, "{server}");
+        // 重复确认：已经不在 PEL 里，计 0、不报错
+        let again = stream_ack(&state, conn, &key, &group, &id_list(&["1-1"]))
+            .await
+            .unwrap();
+        assert_eq!(again, 0, "{server}");
+        assert_eq!(
+            ids(&pel(&state, conn, &key, &group).await),
+            ["3-1", "4-1", "5-1"],
+            "{server}"
+        );
+        let consumers = get_stream_consumers(&state, conn, &key, &group)
+            .await
+            .unwrap();
+        let pending: Vec<(&str, u64)> = consumers
+            .iter()
+            .map(|consumer| (text(&consumer.name), consumer.pending))
+            .collect();
+        assert_eq!(pending, [("alice", 1), ("bob", 2)], "{server}");
+
+        // 条目已被删掉的也能确认：XACK 只动 PEL，不看条目在不在
+        cli(&state, conn, &format!("XDEL {key} 3-1")).await;
+        let deleted = stream_ack(&state, conn, &key, &group, &id_list(&["3-1"]))
+            .await
+            .unwrap();
+        assert_eq!(deleted, 1, "{server}");
+
+        // 组不存在时 XACK 回 0 而不报错（XCLAIM 报 NOGROUP）：前端靠确认后重读组表认出来
+        let nope = stream_ack(&state, conn, &key, &b64(b"nope"), &id_list(&["4-1"]))
+            .await
+            .unwrap();
+        assert_eq!(nope, 0, "{server}");
+        assert_eq!(
+            stream_ack(&state, conn, &key, &group, &[]).await.unwrap(),
+            0,
+            "{server}"
+        );
+
+        cli(&state, conn, &format!("DEL {key}")).await;
+        close_connection(&state, conn).await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn claim_moves_ownership_without_counting_a_delivery() {
+    for server in SERVERS {
+        let state = AppState::default();
+        let opened = open(&state, server).await;
+        let conn = &opened.connection_id;
+        let key = test_key("claim");
+        seed(&state, conn, &key).await;
+        let group = b64(b"g");
+        let bob = b64(b"bob");
+
+        let claimed = stream_claim(
+            &state,
+            conn,
+            &key,
+            &group,
+            &bob,
+            0,
+            &id_list(&["1-1", "2-1"]),
+        )
+        .await
+        .unwrap_or_else(|err| panic!("{server}: XCLAIM failed: {err:?}"));
+        assert_eq!(claimed, ["1-1", "2-1"], "{server}");
+        let entries = pel(&state, conn, &key, &group).await;
+        assert_eq!(
+            owners(&entries),
+            [
+                ("1-1", "bob"),
+                ("2-1", "bob"),
+                ("3-1", "alice"),
+                ("4-1", "bob"),
+                ("5-1", "bob")
+            ],
+            "{server}"
+        );
+        // JUSTID：管理员挪一次不算一次投递
+        for entry in &entries {
+            assert_eq!(entry.deliveries, 1, "{server}: {entry:?}");
+        }
+
+        // 闲置不足 min-idle 的不认领；不在 PEL 的不认领
+        let fresh = stream_claim(
+            &state,
+            conn,
+            &key,
+            &group,
+            &bob,
+            3_600_000,
+            &id_list(&["3-1"]),
+        )
+        .await
+        .unwrap();
+        assert!(fresh.is_empty(), "{server}: {fresh:?}");
+        let unknown = stream_claim(&state, conn, &key, &group, &bob, 0, &id_list(&["9-9"]))
+            .await
+            .unwrap();
+        assert!(unknown.is_empty(), "{server}: {unknown:?}");
+        assert_eq!(
+            text(&pel(&state, conn, &key, &group).await[2].consumer),
+            "alice",
+            "{server}"
+        );
+
+        // 乐观检查：按读到的闲置时间认领，读完之后被别人认领过（闲置清零）就认领不到
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let seen = pel(&state, conn, &key, &group).await;
+        let idle = seen[2].idle_ms as u64;
+        // 不断言 ≥ 300：容器里的时钟与本机的睡眠计时对不齐，实测会读到 29x。只要明显大于清零后的读数
+        assert!(idle >= 100, "{server}: {idle}");
+        cli(&state, conn, &format!("XCLAIM {key} g dave 0 3-1 JUSTID")).await;
+        let late = stream_claim(&state, conn, &key, &group, &bob, idle, &id_list(&["3-1"]))
+            .await
+            .unwrap();
+        assert!(late.is_empty(), "{server}: {late:?}");
+        assert_eq!(
+            text(&pel(&state, conn, &key, &group).await[2].consumer),
+            "dave",
+            "{server}"
+        );
+
+        // 认领给一个新名字会建出这个消费者
+        let carol = stream_claim(
+            &state,
+            conn,
+            &key,
+            &group,
+            &b64(b"carol"),
+            0,
+            &id_list(&["3-1"]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(carol, ["3-1"], "{server}");
+        assert!(
+            consumer_names(&state, conn, &key, &group)
+                .await
+                .contains(&"carol".to_string()),
+            "{server}"
+        );
+
+        // 组或 key 不存在：XCLAIM 报 NOGROUP，翻译成 stream_no_group
+        let gone = fault(
+            stream_claim(
+                &state,
+                conn,
+                &key,
+                &b64(b"nope"),
+                &bob,
+                0,
+                &id_list(&["1-1"]),
+            )
+            .await,
+        );
+        assert_eq!(gone.code, "redis.stream_no_group", "{server}: {gone:?}");
+        let empty =
+            fault(stream_claim(&state, conn, &key, &group, &b64(b""), 0, &id_list(&["1-1"])).await);
+        assert_eq!(empty.code, "redis.stream_invalid_consumer", "{server}");
+        cli(&state, conn, &format!("DEL {key}")).await;
+        let no_key =
+            fault(stream_claim(&state, conn, &key, &group, &bob, 0, &id_list(&["1-1"])).await);
+        assert_eq!(no_key.code, "redis.stream_no_group", "{server}: {no_key:?}");
+
+        close_connection(&state, conn).await.unwrap();
+    }
+}
+
+/// 什么都没认领到时，目标消费者建不建出来随版本不同：7.x 起会建（一个空的消费者），
+/// 5 / 6 不建。界面重读消费者列表，不替服务端假设。
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn claiming_nothing_creates_the_consumer_only_on_newer_servers() {
+    for server in SERVERS {
+        let redis5 = server == "TEST_REDIS_5_PORT";
+        let state = AppState::default();
+        let opened = open(&state, server).await;
+        let conn = &opened.connection_id;
+        let key = test_key("claim-nothing");
+        seed(&state, conn, &key).await;
+        let group = b64(b"g");
+
+        let nothing = stream_claim(
+            &state,
+            conn,
+            &key,
+            &group,
+            &b64(b"zed"),
+            3_600_000,
+            &id_list(&["1-1"]),
+        )
+        .await
+        .unwrap();
+        assert!(nothing.is_empty(), "{server}");
+        let names = consumer_names(&state, conn, &key, &group).await;
+        assert_eq!(
+            names.contains(&"zed".to_string()),
+            !redis5,
+            "{server}: {names:?}"
+        );
+
+        cli(&state, conn, &format!("DEL {key}")).await;
+        close_connection(&state, conn).await.unwrap();
+    }
+}
+
+/// 认领一条已被 XDEL 的条目：7.0 起不认领并顺手把它从 PEL 清掉；
+/// Redis 5 照常认领（JUSTID 回出它的 ID），引用留在 PEL 里。
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn claiming_a_deleted_entry_differs_by_version() {
+    for server in SERVERS {
+        let redis5 = server == "TEST_REDIS_5_PORT";
+        let state = AppState::default();
+        let opened = open(&state, server).await;
+        let conn = &opened.connection_id;
+        let key = test_key("claim-deleted");
+        seed(&state, conn, &key).await;
+        let group = b64(b"g");
+        cli(&state, conn, &format!("XDEL {key} 1-1")).await;
+
+        let claimed = stream_claim(
+            &state,
+            conn,
+            &key,
+            &group,
+            &b64(b"bob"),
+            0,
+            &id_list(&["1-1", "2-1"]),
+        )
+        .await
+        .unwrap();
+        let summary = get_stream_pending_summary(&state, conn, &key, &group)
+            .await
+            .unwrap();
+        if redis5 {
+            assert_eq!(claimed, ["1-1", "2-1"], "{server}");
+            assert_eq!(summary.count, 5, "{server}");
+            assert_eq!(
+                owners(&pel(&state, conn, &key, &group).await)[0],
+                ("1-1", "bob"),
+                "{server}"
+            );
+        } else {
+            assert_eq!(claimed, ["2-1"], "{server}");
+            assert_eq!(summary.count, 4, "{server}");
+            assert_eq!(summary.min_id.as_deref(), Some("2-1"), "{server}");
+        }
+
+        cli(&state, conn, &format!("DEL {key}")).await;
+        close_connection(&state, conn).await.unwrap();
+    }
+}
+
+/// 过千条分块发：各块的结果拼起来是完整的，顺序与请求一致。
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn acks_and_claims_add_up_across_chunks() {
+    for server in SERVERS {
+        let state = AppState::default();
+        let opened = open(&state, server).await;
+        let conn = &opened.connection_id;
+        let key = test_key("chunks");
+        let mut raw = direct(server).await;
+        let mut pipe = redis::pipe();
+        for ms in 1..=1_001 {
+            pipe.cmd("XADD")
+                .arg(&key)
+                .arg(format!("{ms}-1"))
+                .arg("f")
+                .arg("v")
+                .ignore();
+        }
+        pipe.cmd("XGROUP")
+            .arg("CREATE")
+            .arg(&key)
+            .arg("g")
+            .arg("0")
+            .ignore();
+        pipe.cmd("XREADGROUP")
+            .arg("GROUP")
+            .arg("g")
+            .arg("alice")
+            .arg("COUNT")
+            .arg(2_000)
+            .arg("STREAMS")
+            .arg(&key)
+            .arg(">")
+            .ignore();
+        let _: () = pipe.query_async(&mut raw).await.unwrap();
+        let group = b64(b"g");
+        let all: Vec<String> = (1..=1_001).map(|ms| format!("{ms}-1")).collect();
+
+        let claimed = stream_claim(&state, conn, &key, &group, &b64(b"bob"), 0, &all)
+            .await
+            .unwrap();
+        assert_eq!(claimed, all, "{server}");
+        let acked = stream_ack(&state, conn, &key, &group, &all).await.unwrap();
+        assert_eq!(acked, 1_001, "{server}");
+        let summary = get_stream_pending_summary(&state, conn, &key, &group)
+            .await
+            .unwrap();
+        assert_eq!(summary.count, 0, "{server}");
+
+        cli(&state, conn, &format!("DEL {key}")).await;
+        close_connection(&state, conn).await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn a_readonly_session_can_neither_ack_nor_claim() {
+    let writer = AppState::default();
+    let opened = open(&writer, "TEST_REDIS_PORT").await;
+    let key = test_key("readonly-write");
+    seed(&writer, &opened.connection_id, &key).await;
+
+    let state = AppState::default();
+    let mut readonly = config("TEST_REDIS_PORT");
+    readonly.connection_read_only = Some(true);
+    let session = open_connection(&state, readonly).await.unwrap();
+    let conn = &session.connection_id;
+    let group = b64(b"g");
+    assert!(matches!(
+        stream_ack(&state, conn, &key, &group, &id_list(&["1-1"])).await,
+        Err(AppError::ReadonlyWriteRejected(_))
+    ));
+    assert!(matches!(
+        stream_claim(
+            &state,
+            conn,
+            &key,
+            &group,
+            &b64(b"bob"),
+            0,
+            &id_list(&["1-1"])
+        )
+        .await,
+        Err(AppError::ReadonlyWriteRejected(_))
+    ));
+    let entries = pel(&state, conn, &key, &group).await;
+    assert_eq!(entries.len(), 5);
+    assert_eq!(text(&entries[0].consumer), "alice");
+    close_connection(&state, conn).await.unwrap();
+
+    cli(&writer, &opened.connection_id, &format!("DEL {key}")).await;
+    close_connection(&writer, &opened.connection_id)
+        .await
+        .unwrap();
+}
+
+/// 目标消费者名与组名按字节发：非 UTF-8 的名字认领后原样出现在消费者列表与 PEL 里。
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn claims_and_acks_take_non_utf8_names_as_bytes() {
+    const GROUP: &[u8] = &[0xff, 0x00, b'g'];
+    const CONSUMER: &[u8] = &[0x1f, 0x8b, 0x08];
+    for server in SERVERS {
+        let state = AppState::default();
+        let opened = open(&state, server).await;
+        let conn = &opened.connection_id;
+        let key = test_key("claim-bytes");
+        cli(&state, conn, &format!("XADD {key} 1-1 f v")).await;
+        cli(&state, conn, &format!("XADD {key} 2-1 f v")).await;
+        let mut raw = direct(server).await;
+        let _: () = redis::cmd("XGROUP")
+            .arg("CREATE")
+            .arg(&key)
+            .arg(GROUP)
+            .arg("0")
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+        let _: redis::Value = redis::cmd("XREADGROUP")
+            .arg("GROUP")
+            .arg(GROUP)
+            .arg("plain")
+            .arg("STREAMS")
+            .arg(&key)
+            .arg(">")
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+        let group = b64(GROUP);
+        let consumer = b64(CONSUMER);
+
+        let claimed = stream_claim(&state, conn, &key, &group, &consumer, 0, &id_list(&["1-1"]))
+            .await
+            .unwrap();
+        assert_eq!(claimed, ["1-1"], "{server}");
+        let consumers = get_stream_consumers(&state, conn, &key, &group)
+            .await
+            .unwrap();
+        assert!(
+            consumers
+                .iter()
+                .any(|candidate| candidate.name.base64.as_deref() == Some(consumer.as_str())),
+            "{server}: {consumers:?}"
+        );
+        let entries = pel(&state, conn, &key, &group).await;
+        assert_eq!(
+            entries[0].consumer.base64.as_deref(),
+            Some(consumer.as_str()),
+            "{server}"
+        );
+
+        let acked = stream_ack(&state, conn, &key, &group, &id_list(&["1-1", "2-1"]))
+            .await
+            .unwrap();
+        assert_eq!(acked, 2, "{server}");
+
+        cli(&state, conn, &format!("DEL {key}")).await;
+        close_connection(&state, conn).await.unwrap();
+    }
 }

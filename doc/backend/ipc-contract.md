@@ -211,9 +211,10 @@ HASH 字段 TTL 段，e2e 是 `tests/redis_hash_field_ttl.rs`。
 `values.rs` 的 STREAM 写入段。界面一侧见 [frontend/stream-viewer](../frontend/stream-viewer.md)。
 
 - **都是单 key 命令**，不走 pipeline，集群下按 key 的槽位路由，不涉及 `PipelineTarget` 与 CROSSSLOT。
-- **`XDEL` 在一个命令内部分块**（`XDEL_CHUNK`），每一块都是完整的 `XDEL key id…`，同一个 key 的块全部落在
-  同一个节点。一次调用的 ID 数有上限（`MAX_STREAM_DELETE_IDS`）：勾选只来自已加载的行，到这个量级已经是误操作，
-  所以它是命令而不是任务。返回实际删除数，不存在的 ID 不计。
+- **`XDEL` 在一个命令内部分块**（`STREAM_ID_CHUNK`），每一块都是完整的 `XDEL key id…`，同一个 key 的块全部落在
+  同一个节点。一次调用的 ID 数有上限（`MAX_STREAM_BATCH_IDS`）：勾选只来自已加载的行，到这个量级已经是误操作，
+  所以它是命令而不是任务。返回实际删除数，不存在的 ID 不计。ID 校验与分块（`stream_id_chunks`）、逐块发送与
+  中途失败（`send_stream_chunks`）与「Stream 确认与认领」的两个命令共用。
 - **`XADD` 不带 `NOMKSTREAM`**：key 刚被别处删掉时会重新建出来，与 List 追加（`push_list_item`）一致。
   字段允许重名，行数与总字节上限与新建 key 共用 `key_write.rs` 的 `MAX_ROWS` / `MAX_INITIAL_BYTES`——
   追加一条消息和新建时写第一条是同一件事。
@@ -232,6 +233,7 @@ HASH 字段 TTL 段，e2e 是 `tests/redis_hash_field_ttl.rs`。
   在 Redis 5 上服务端归到「不大于栈顶」那一句，得到的是 `id_too_small`；前端两种都原样显示。
 - **`delete_partial`**：已经有块删成功之后才失败。只报「已确认」的条数——失败那一块可能已经在服务端执行（超时、断线）；
   `XDEL` 重复执行无害。**第一块就失败时原样返回原错误**：那时什么都没删，权限、类型错误各自的 code 不能被它吞掉。
+  回复形状不对同样按中途失败报：命令已经执行了，只是说不清结果。`ack_partial` / `claim_partial` 同理。
 - **`entry_missing` / `field_mismatch`** 是字段重取的两种对不上，见「完整值重取」。
 - 格式类（`invalid_id`、`invalid_fields`、`invalid_threshold`、`too_large`、`too_many_ids`）在拼命令时就拒绝，
   什么都不发。前端有同样的格式校验（`lib/streamWrite.ts`），后端这一道不能省。
@@ -262,10 +264,41 @@ e2e：`tests/redis_stream_write.rs`，凡是两个版本都该成立的在 Redis
 - **`minIdleMs` 是 `XPENDING` 的 `IDLE` 参数**，由能力 `xpendingIdle` 守入口并包 `guard`。`IDLE` 必须写在 `start`
   之前（`build_xpending`），写在别处服务端会把它当成 ID 或消费者名。
 - **`deliveries` 可能是 `LLONG_MAX`**（`XNACK FATAL` 的标记），超出 JS 的安全整数，到前端已经失真。
-- **对象不在了有专门的 code**（`translate_group_read_error`）：组被删掉是 `redis.stream_no_group`；key 被删掉时
+- **对象不在了有专门的 code**（`translate_group_error`）：组被删掉是 `redis.stream_no_group`；key 被删掉时
   `XINFO` 报 `redis.stream_key_missing`，而 `XPENDING` 对不存在的 key 回的也是 `NOGROUP`，得到 `redis.stream_no_group`。
 
 e2e：`tests/redis_stream_groups.rs`，老语法在 Redis 7 与 Redis 5 上各跑一次；非 UTF-8 的组名与消费者名用旁路直连按字节造。
+
+## Stream 确认与认领
+
+实现在 `values.rs` 的「STREAM 消费组：确认与认领」段，走 `writable_runtime`，只读会话拒绝。界面一侧见
+[frontend/stream-viewer](../frontend/stream-viewer.md)「确认与认领」。
+
+| 命令 | 形状 |
+|---|---|
+| `redis_stream_ack` | `(connectionId, key, groupBase64, ids) → number`：`XACK`，返回实际确认数 |
+| `redis_stream_claim` | `(connectionId, key, groupBase64, consumerBase64, minIdleMs, ids) → string[]`：`XCLAIM … JUSTID`，返回认领到的 ID |
+
+- **ID 校验、上限、分块、中途失败与 `XDEL` 一致**（见「Stream 写命令」）：只收完整 ID，一次至多 `MAX_STREAM_BATCH_IDS` 个，
+  按 `STREAM_ID_CHUNK` 分块；第一块失败原样返回，之后失败报 `redis.stream_ack_partial` / `redis.stream_claim_partial`，
+  只说已确认的部分。`XCLAIM` 每一块都带 `JUSTID`。
+- **认领只带 `JUSTID`**：不递增投递次数。界面上把消息转给另一个消费者是管理动作，不是一次投递；投递次数是死信判断的依据。
+  `XCLAIM` 的 `IDLE` / `TIME` / `RETRYCOUNT` / `FORCE` / `LASTID` 是文档标明的内部参数，不发。认领会把闲置时间清零。
+- **`minIdleMs` 是乐观并发检查。** 闲置只会增长，除非消息被重新投递或被别人认领；按读取时看到的闲置时间认领，等于
+  「只认领我看到之后没人动过的」。不在 PEL 的、闲置不足的不认领，也不报错，由返回值的差额说出来。
+- **目标消费者名不能为空**（`redis.stream_invalid_consumer`）：服务端会真的建出一个叫空串的消费者。
+- **对象不在了**：`XCLAIM` 对不存在的组或 key 报 `NOGROUP`，翻成 `redis.stream_no_group`（`translate_group_error`）；
+  **`XACK` 对不存在的组或 key 回 0 而不报错**，调用方确认后重读组表才认得出来。
+
+版本差异（e2e 实测，两种都按服务端的回复走，不按版本号判断）：
+
+| 情形 | Redis 7.0+ | Redis 5 / 6 |
+|---|---|---|
+| 认领一条条目已被 `XDEL` 的 PEL 引用 | 不认领，并把它从 PEL 清掉 | 照常认领，`JUSTID` 回出它的 ID，引用留在 PEL 里 |
+| 认领给新名字但一条都没认领到 | 消费者照样建出来（空的） | 不建 |
+| `XACK` 一条条目已被删除的 PEL 引用 | 从 PEL 移除，计 1 | 同左 |
+
+e2e：`tests/redis_stream_groups.rs`，凡是两个版本都该成立的在 Redis 7 与 Redis 5 上各跑一次。
 
 ## 位图
 

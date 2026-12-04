@@ -100,10 +100,11 @@ const fallback = computed(() => {
 })
 
 /*
- * 位图不是 Monaco 的语言，所以是另一个状态 `mode`，不塞进 `language`。模式不持久化，
- * 只活在这个标签页里。见 doc/frontend/bitmap-mode.md「入口与模式切换」。
+ * 位图不是 Monaco 的语言，所以是另一个状态 `mode`，不塞进 `language`。它由 KeyTab 绑在
+ * `Tab.stringMode` 上：组件随标签页切换卸载，模式要跟着标签页走。不持久化到磁盘。
+ * 见 doc/frontend/bitmap-mode.md「入口与模式切换」。
  */
-const mode = ref<'text' | 'bitmap'>('text')
+const mode = defineModel<'text' | 'bitmap'>('mode', { default: 'text' })
 /** 位图模式下写过位：回到文本时整个值要重读，文本、解码链、二进制判定都按新值重来 */
 let bitmapWritten = false
 /** 位图读回的总长。文本模式量的是编辑器里那一层，位图看的是服务端原始字节 */

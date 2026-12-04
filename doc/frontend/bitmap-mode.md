@@ -1,6 +1,6 @@
 # 位图模式
 
-覆盖：`src/components/keys/viewers/BitmapView.vue`、`src/components/keys/viewers/StringViewer.vue`（位图模式：`mode`、`modeValue`、`leaveBitmap`）、`src/lib/bitmap.ts`、`src/styles/bitmap.css`、`src/styles/tokens.css`（`--bm-*`）、`src/stores/ui.ts`（`ToastAction`）、`src/components/ui/Toasts.vue`（动作按钮）
+覆盖：`src/components/keys/viewers/BitmapView.vue`、`src/components/keys/viewers/StringViewer.vue`（位图模式：`mode`、`modeValue`、`leaveBitmap`）、`src/lib/bitmap.ts`、`src/styles/bitmap.css`、`src/styles/tokens.css`（`--bm-*`）、`src/stores/tabs.ts`（`stringMode`）、`src/stores/ui.ts`（`ToastAction`）、`src/components/ui/Toasts.vue`（动作按钮）
 
 视觉稿见 [doc/fe_ref/08-bitmap.html](../fe_ref/08-bitmap.html)。四个命令与计数任务的形状见
 [backend/ipc-contract](../backend/ipc-contract.md)「位图」与 [backend/tasks](../backend/tasks.md)「位图计数：块是单位」。
@@ -18,7 +18,9 @@
   不是编辑器里的文本，两边说的不会是同一个值。
 - 离开位图模式时，若期间写过位，重新 `load()`——文本、解码链、二进制判定都要按新值重来。没写过就不重读。
 - 编辑器区用 `v-show` 藏起而不是卸载，`BitmapView` 用 `v-if`：Monaco 冷启动贵，来回切不该重建。
-- 模式不持久化，只活在这个标签页里；标签页重挂（刷新、批量操作后）回到文本。
+- **模式记在标签页上**（`Tab.stringMode`，KeyTab 用 `v-model:mode` 绑给 StringViewer），不在组件里：
+  MainArea 只挂活动标签页，切走就卸载，存在组件里切回来就丢了。切标签页、刷新都保留；
+  预览页就地换 key 时整体替换 Tab，随之回到文本——记的是这个标签页，不是这个 key。不持久化到磁盘。
 
 **HLL 先于 StringViewer 分发是承重的**（`KeyTab.vue`）：HLL key 根本到不了位图模式。
 对 HLL 做 `SETBIT` 就是 [hll-viewer](hll-viewer.md)「首先是防损坏」要堵的那种损坏。

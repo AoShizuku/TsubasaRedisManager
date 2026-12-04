@@ -18,6 +18,12 @@ export interface Tab {
   /** key 标签页专用 */
   key?: string
   keyType?: string | null
+  /**
+   * STRING 查看器的模式（位图 / 文本）。记在标签页上而不是组件里：只有活动标签页挂着，
+   * 切走就卸载，存在组件里切回来就丢了。预览页换 key 时整体替换 Tab，它随之回到文本 ——
+   * 记的是「这个标签页」，不是「这个 key」。见 doc/frontend/bitmap-mode.md「入口与模式切换」。
+   */
+  stringMode?: 'text' | 'bitmap'
   /** Key 浏览器 / 内存分析打开时带的初始 MATCH */
   pattern?: string
   /** 从状态栏内存读数进来时：直接开分析模式并按内存降序 */

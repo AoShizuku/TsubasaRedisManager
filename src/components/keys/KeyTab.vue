@@ -306,6 +306,7 @@ async function remove() {
     <StringViewer
       v-else-if="meta.type.value === 'string'"
       :key="`string-${revision}`"
+      v-model:mode="tab.stringMode"
       :session-id="tab.sessionId"
       :key-name="keyName"
       :readonly="readonly"

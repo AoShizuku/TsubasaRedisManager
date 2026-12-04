@@ -1,12 +1,13 @@
 # Stream 查看器
 
-覆盖：`src/components/keys/viewers/StreamViewer.vue`、`src/components/keys/viewers/StreamGroupsPanel.vue`、`src/components/dialogs/StreamAddDialog.vue`、`src/components/dialogs/StreamTrimDialog.vue`、`src/components/dialogs/StreamClaimDialog.vue`、`src/lib/streamWrite.ts`、`src/lib/streamGroups.ts`、`src/lib/format.ts`（`formatDuration`）、`src/components/keys/KeyTab.vue`（`onChanged`、`onChangedInPlace`、`vanished`）、`src/styles/table.css`（`.stream-fields`、`.stream-groups-error`、`.sg-*`）、`src/styles/keywrite.css`（`.streamtrim-*`、`.streamclaim-*`）
+覆盖：`src/components/keys/viewers/StreamViewer.vue`、`src/components/keys/viewers/StreamGroupsPanel.vue`、`src/components/dialogs/StreamAddDialog.vue`、`src/components/dialogs/StreamTrimDialog.vue`、`src/components/dialogs/StreamClaimDialog.vue`、`src/components/dialogs/StreamGroupCreateDialog.vue`、`src/components/dialogs/StreamGroupSetIdDialog.vue`、`src/lib/streamWrite.ts`、`src/lib/streamGroups.ts`、`src/lib/format.ts`（`formatDuration`）、`src/components/keys/KeyTab.vue`（`onChanged`、`onChangedInPlace`、`vanished`）、`src/styles/table.css`（`.stream-fields`、`.stream-groups-error`、`.sg-*`）、`src/styles/keywrite.css`（`.streamtrim-*`、`.streamclaim-*`、`.streamgroup-*`）
 
 条目按 ID 区间分页，端点与 `XREVRANGE` 的反序由后端处理，见 [backend/ipc-contract](../backend/ipc-contract.md)
 「参数形状按分页语义」。三个写命令（`XADD` / `XDEL` / `XTRIM`）的后端约定见同文「Stream 写命令」，
-消费组页用的四个读命令见同文「Stream 消费组读取」，确认与认领（`XACK` / `XCLAIM`）见同文「Stream 确认与认领」。
+消费组页用的四个读命令见同文「Stream 消费组读取」，确认与认领（`XACK` / `XCLAIM`）见同文「Stream 确认与认领」，
+组管理（`XGROUP CREATE` / `DESTROY` / `SETID` / `DELCONSUMER`）见同文「Stream 组管理」。
 
-写入口（追加消息、裁剪、删除勾选，消费组页的确认与认领）在只读会话下置灰并写明「该连接为只读模式」，不隐藏；
+写入口（追加消息、裁剪、删除勾选，消费组页的确认、认领与组管理）在只读会话下置灰并写明「该连接为只读模式」，不隐藏；
 只读依据只认会话，见 [backend/sessions](../backend/sessions.md)「只读属于会话」。
 
 ## 字段级选中
@@ -156,6 +157,82 @@
 
 失败（确认的失败只发通知）时同「删除勾选的条目」：发送前就被拒的不重读，其余整体重读——后端分块发，中途失败时前面的块已经生效。
 
+## 组管理
+
+四个入口：消费组页工具条的「新建消费组…」，组详情头上的「设置读取位置…」「删除消费组」，消费者表每行悬停出现的删除按钮。
+入口按钮是普通样式，危险色留给确认框与对话框里真正执行的那个按钮，同「裁剪」。
+
+- **组级操作前重读组表**（`freshGroup`）：确认框与对话框要写此刻的待确认数与读取位置，不是选中时的。组不在了就回到
+  未选中并通知「消费组已不存在」，不再往下走。组级操作一次只做一件（`groupBusy`）。
+- **写成功后**走与确认、认领同一条 `reloadAfterWrite`：重读组表、消费者、汇总与 PEL。组表归 `StreamViewer`，
+  条目页删除与裁剪的消费组警告（`pendingWarning`）读的就是它，所以跟着变，不用另外通知。
+- **失败**：组或 key 不在了（`stream_no_group` / `stream_key_missing`）走「并发与失效」那条路径；发送前就被拒的
+  （`REJECTED_BEFORE_GROUP_WRITE`）什么都不做；其余（含超时：命令可能已经执行）发通知并重读。两个对话框把错误写在
+  对话框里、不关窗。
+
+### 新建消费组
+
+`StreamGroupCreateDialog`（骨架同「认领」）：组名与起点。
+
+- 组名按 UTF-8 编码成 base64 发出，不 trim；空名字不能提交（后端同样拒绝：服务端会真的建出一个叫空串的组）。
+  和组表里某个组字节相同时就地提示重名并禁用提交——服务端照样会拒（`stream_group_exists`），这只是早说；
+  撞上服务端的重名时重读组表，提示随之出现。
+- 起点三选一，后果写在选项下面：
+
+| 选项 | 参数 | 后果 |
+|---|---|---|
+| 只收以后的新消息 | `$` | 现有消息都不会投递给这个组（默认） |
+| 从头投递全部现有消息 | `0` | 现有的全部消息都会投递给这个组的消费者 |
+| 从指定 ID 之后 | 完整 ID（`parseStreamId`） | ID 大于它的投递，它本身和更早的不投递 |
+
+- 页脚写「Key 不存在时报错，不会新建」（不带 `MKSTREAM`）并摆出命令形状 `XGROUP CREATE <key> <组> <起点>`。
+  执行按钮 `primary`：建组不丢数据。
+- 成功后重读组表并选中新组。key 不在了时关窗、重读组表，由 `StreamViewer` 认出来发 `vanished`。
+
+### 设置读取位置
+
+`XGROUP SETID` 改的是组的 last-delivered-id。界面叫它「读取位置」而不是 group ID：用户关心的是「这个组接下来从哪条
+开始收」，last-delivered-id 是服务端的字段名，只在对话框里作为「当前位置」的原值与注解出现。
+
+`StreamGroupSetIdDialog` 打开前重读组表，拿到此刻的位置；新位置三选一：指定 ID（默认填当前位置，即默认不动）、
+回到开头（`0`）、跳到末尾（`$`）。「后果」一节按新旧位置比较（`readPositionEffect`，ID 两段按 BigInt 比）写出：
+
+| 方向 | 后果 | 执行按钮 |
+|---|---|---|
+| 往回（含回到开头） | 新旧位置之间的消息会重新投递给这个组；其中还在 PEL 里的，被重新读到时转给读到它的消费者，投递次数**重置为 1** | `primary`「往回调，重新投递」 |
+| 往前 | 新旧位置之间的消息这个组再也收不到 | `dangerSolid`「往前调，跳过这些消息」 |
+| 跳到末尾 | 还没投递给这个组的消息全部跳过；组表里有 `lag` 时写出打开时滞后多少条 | `dangerSolid`「跳到末尾」 |
+| 不变 | 不会有变化 | 禁用 |
+
+- 跳到末尾单列：`$` 的落点是服务端的 last-generated-id，前端不知道它，只知道不会往回。
+- 往前与跳到末尾让这个组漏掉一段消息，按危险操作处理；往回只是再投递一次，但投递次数被重置这件事要写出来——
+  按投递次数判断死信的消费者会把它们当成第一次。
+- 不论方向都写「不改动待确认列表」：已投递、未确认的消息照旧留在原持有者手里。
+- 页脚摆出命令形状 `XGROUP SETID <key> <组> <位置>`。
+
+### 删除消费组
+
+`XGROUP DESTROY` 把整个组连同 PEL 丢弃。确认前重读组表，确认框写出此刻的消费者数与待确认数、「消息本身不删」，
+**不论 `confirmDelete` 设置都弹**，按钮危险样式——理由同「确认」：它看上去只是删了一个名字，丢的是整个 PEL。
+
+成功后回到未选中、重读组表。服务端对已不存在的组回 `false` 而不报错，这时通知「消费组已不存在」。
+
+### 删除消费者
+
+`XGROUP DELCONSUMER` 把它持有的待确认消息直接从 PEL 抹掉，不转给别人。确认前重读消费者列表（顺手更新表），
+消费者已经不在了就通知并重读。
+
+| 此刻的待确认 | 确认框 |
+|---|---|
+| > 0 | 不论设置都弹，写出条数与后果，提示先认领；按钮「删除并丢弃 N 条待确认」 |
+| = 0 | 跟随 `confirmDelete` |
+
+- **先认领的出路**：持有消息的消费者行多一个「查看持有的消息」按钮，切到「待确认消息」并按它筛选，勾选后认领给别人。
+  不做「从确认框直接打开认领对话框」：认领只发勾中的、已加载的行，而一个消费者可能持有几十万条，替用户全部勾上
+  就得先把它们全读进来。
+- 成功通知写出实际丢弃的条数；比确认时读到的多（这期间它又被投递了消息）时用 `warn` 说出来。
+- 正在按这个消费者筛选时，删除后它在持有者下拉里标「已不存在」，见「详情」。
+
 ## 删除勾选的条目
 
 表格多选沿用 [key-browser](key-browser.md)「多选」：rowKey 是 entry ID，点行是看详情，复选框独占选择，
@@ -266,8 +343,11 @@ Hash / List / Set / ZSet 删到空，key 随之消失，KeyTab 重取元信息�
   核对只能逐条比内容。与 List 追加（`push_list_item`）一致。显式 ID 重试是安全的，第二次会被判为过小。
 - **`<ms>-*` 半自动 ID、`XADD` 内联裁剪、`NOMKSTREAM`、`XTRIM LIMIT`。** 没有用户；它们要新版本服务端，
   按规则不预先登记能力（[backend/capabilities](../backend/capabilities.md)「不做」）。
-- **组管理与 PEL 的恢复清理**（建组、删组、设置 group ID、删除消费者、`XAUTOCLAIM`、`XNACK`、确认并删除）。见
+- **PEL 的恢复清理**（`XAUTOCLAIM`、`XNACK`、确认并删除）。见
   [backlog](../backlog.md)「Stream 的消费组与 PEL 只能去 CLI 管」，设计在 [proposals/stream-groups](../proposals/stream-groups.md)。
 - **从 PEL 行跳到条目**：PEL 里的 ID 可能早已不在已加载的条目页里，跳过去要按 ID 重新定位分页。
 - **`XCLAIM` 的 `IDLE` / `TIME` / `RETRYCOUNT` / `FORCE` / `LASTID`**：文档标明是内部参数，见
   [backend/ipc-contract](../backend/ipc-contract.md)「Stream 确认与认领」。
+- **`XGROUP CREATECONSUMER`**：认领给一个新名字时 `XCLAIM` 自己会建；一个空消费者没有用处。
+- **`SETID` / 建组的 `ENTRIESREAD`**：它是服务端算 `lag` 用的内部状态，手填只会把 `lag` 算错。
+- **建组的 `MKSTREAM`**：查看器开着说明 key 在；key 刚被别处删掉时报错，不悄悄建一个空 Stream。

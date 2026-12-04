@@ -55,6 +55,22 @@ export function parseXaddId(input: string): ParseResult<string> {
   return parsed
 }
 
+/** 完整的 `<ms>-<seq>`（`0-0` 也收）。首尾空白忽略。消费组的建组起点与读取位置用它。 */
+export function parseStreamId(input: string): ParseResult<string> {
+  const text = input.trim()
+  if (text === '') return { ok: false, reason: '请输入 ID' }
+  return parseIdParts(text, false)
+}
+
+/** 比较两个完整 ID：两段都是 u64，超过 JS 安全整数，按 BigInt 逐段比。 */
+export function compareStreamIds(a: string, b: string): -1 | 0 | 1 {
+  const [aMs, aSeq] = a.split('-').map(BigInt)
+  const [bMs, bSeq] = b.split('-').map(BigInt)
+  if (aMs !== bMs) return aMs < bMs ? -1 : 1
+  if (aSeq !== bSeq) return aSeq < bSeq ? -1 : 1
+  return 0
+}
+
 /** XTRIM MINID 的阈值：`<ms>` 或 `<ms>-<seq>`。首尾空白忽略。 */
 export function parseMinId(input: string): ParseResult<string> {
   const text = input.trim()

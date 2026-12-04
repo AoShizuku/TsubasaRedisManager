@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  compareStreamIds,
   estimateMaxLenTrim,
   insertStreamEntry,
   parseMaxLen,
   parseMinId,
+  parseStreamId,
   parseXaddId,
   streamFieldInputs,
   streamInsertPosition,
@@ -137,5 +139,29 @@ describe('XADD fields', () => {
     expect(() => streamFieldInputs([])).toThrow()
     expect(() => streamFieldInputs(Array.from({ length: MAX_INITIAL_ROWS + 1 }, newInitialRow))).toThrow()
     expect(streamFieldInputs(Array.from({ length: MAX_INITIAL_ROWS }, newInitialRow))).toHaveLength(MAX_INITIAL_ROWS)
+  })
+})
+
+describe('parseStreamId', () => {
+  it('takes a full id, including 0-0, and normalizes leading zeros', () => {
+    expect(parseStreamId(' 0-0 ')).toEqual({ ok: true, value: '0-0' })
+    expect(parseStreamId('0017-01')).toEqual({ ok: true, value: '17-1' })
+  })
+
+  it('refuses bare milliseconds, specials and junk', () => {
+    for (const bad of ['', '5', '$', '*', '-', '+', '1-', '1-2-3', '-1-0', '1.5-0']) {
+      expect(parseStreamId(bad).ok, bad).toBe(false)
+    }
+    expect(parseStreamId('18446744073709551616-0').ok).toBe(false)
+  })
+})
+
+describe('compareStreamIds', () => {
+  it('orders by milliseconds, then sequence, beyond safe integers', () => {
+    expect(compareStreamIds('1-9', '2-0')).toBe(-1)
+    expect(compareStreamIds('2-1', '2-0')).toBe(1)
+    expect(compareStreamIds('5-5', '5-5')).toBe(0)
+    expect(compareStreamIds('9007199254740993-0', '9007199254740992-0')).toBe(1)
+    expect(compareStreamIds('1-18446744073709551615', '1-18446744073709551614')).toBe(1)
   })
 })

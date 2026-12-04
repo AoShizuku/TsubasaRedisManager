@@ -1,6 +1,7 @@
 import type { AppFault } from '@/api/invoke'
 import { base64Of } from './redisText'
 import { formatCount, formatDuration } from './format'
+import { compareStreamIds, parseStreamId } from './streamWrite'
 import type { StreamGroup, StreamPendingEntry, StreamPendingSummary } from '@/types/ipc'
 
 /**
@@ -19,8 +20,10 @@ export type GroupsState =
 
 /** 组被别处删掉。`XPENDING` 对已不存在的 key 回的也是它，见 doc/backend/ipc-contract.md「Stream 消费组读取」。 */
 export const STREAM_NO_GROUP = 'redis.stream_no_group'
-/** key 被别处删掉（`XINFO` 报的）。 */
+/** key 被别处删掉（`XINFO` 与 `XGROUP` 各子命令报的）。 */
 export const STREAM_KEY_MISSING = 'redis.stream_key_missing'
+/** 建组撞上同名组（`BUSYGROUP`）。 */
+export const STREAM_GROUP_EXISTS = 'redis.stream_group_exists'
 
 /** 每页读多少条 PEL 明细。后端上限 `MAX_STREAM_PENDING_COUNT` 是 1000。 */
 export const PENDING_PAGE = 200
@@ -131,4 +134,55 @@ export function ackShortfallNote(missing: number): string | null {
 export function claimShortfallNote(missing: number): string | null {
   if (missing <= 0) return null
   return `另外 ${formatCount(missing)} 条没有认领到：可能已被确认，或在读取之后被重新投递、被别人认领（闲置时间因此清零，不满足最小闲置时间），也可能条目已被删除。`
+}
+
+/* ── 组管理 ───────────────────────────────────────────── */
+
+/**
+ * 这些错误在发出 XGROUP 之前就被拒了，服务端什么都没变，不必重读。
+ * 其余失败（含超时：命令可能已经执行）都要重读组表。
+ */
+export const REJECTED_BEFORE_GROUP_WRITE: ReadonlySet<string> = new Set([
+  'redis.stream_invalid_id',
+  'redis.stream_invalid_group',
+  'redis.readonly_write_rejected',
+  'redis.connection_not_found',
+])
+
+/**
+ * 建组起点与读取位置的三种选法：末尾（`$`）、开头（`0`）、指定的完整 ID。
+ * 后端也收这三种形态，见 doc/backend/ipc-contract.md「Stream 组管理」。
+ */
+export type GroupPosition = { kind: 'tail' } | { kind: 'head' } | { kind: 'id'; id: string }
+
+/** 发给后端的位置参数。 */
+export function positionArg(position: GroupPosition): string {
+  if (position.kind === 'tail') return '$'
+  if (position.kind === 'head') return '0'
+  return position.id
+}
+
+/**
+ * 读取位置从 `current`（组的 last-delivered-id）改到 `target` 会怎样：
+ *
+ * - `back`：往回调，之间的消息会重新投递给这个组；
+ * - `forward`：往前调，之间的消息这个组再也收不到；
+ * - `same`：不变；
+ * - `tail`：`$` 的落点是服务端的 last-generated-id，前端不知道它，只知道不会往回；
+ * - `unknown`：当前位置认不出来（不该发生，服务端回的总是完整 ID），不替它猜方向。
+ */
+export type PositionEffect = 'back' | 'forward' | 'same' | 'tail' | 'unknown'
+
+export function readPositionEffect(current: string, target: GroupPosition): PositionEffect {
+  if (target.kind === 'tail') return 'tail'
+  const parsed = parseStreamId(current)
+  if (!parsed.ok) return 'unknown'
+  const order = compareStreamIds(target.kind === 'head' ? '0-0' : target.id, parsed.value)
+  if (order < 0) return 'back'
+  return order > 0 ? 'forward' : 'same'
+}
+
+/** 组表里字节与 `base64` 相同的组；建组前据此提示重名（服务端照样会拒，这里只是早说）。 */
+export function groupNamed(groups: readonly StreamGroup[], base64: string): StreamGroup | null {
+  return groups.find((group) => base64Of(group.name) === base64) ?? null
 }

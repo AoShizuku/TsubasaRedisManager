@@ -5,11 +5,14 @@ import {
   ackShortfallNote,
   claimShortfallNote,
   formatInactive,
+  groupNamed,
   isFatalDeliveries,
   minIdleOf,
   parseClaimIdle,
   parseIdleFilter,
   pendingTotal,
+  positionArg,
+  readPositionEffect,
 } from './streamGroups'
 import type { StreamPendingEntry, StreamPendingSummary } from '@/types/ipc'
 
@@ -136,5 +139,36 @@ describe('shortfall notes', () => {
     const claim = claimShortfallNote(1_200)
     expect(claim).toContain('另外 1,200 条')
     for (const cause of ['已被确认', '被别人认领', '条目已被删除']) expect(claim).toContain(cause)
+  })
+})
+
+describe('group positions', () => {
+  it('map to the arguments the backend takes', () => {
+    expect(positionArg({ kind: 'tail' })).toBe('$')
+    expect(positionArg({ kind: 'head' })).toBe('0')
+    expect(positionArg({ kind: 'id', id: '5-1' })).toBe('5-1')
+  })
+
+  it('compare a new read position with the current one', () => {
+    expect(readPositionEffect('5-1', { kind: 'id', id: '3-1' })).toBe('back')
+    expect(readPositionEffect('5-1', { kind: 'id', id: '5-2' })).toBe('forward')
+    expect(readPositionEffect('5-1', { kind: 'id', id: '5-1' })).toBe('same')
+    expect(readPositionEffect('5-1', { kind: 'head' })).toBe('back')
+    expect(readPositionEffect('0-0', { kind: 'head' })).toBe('same')
+    // `$` 的落点前端不知道
+    expect(readPositionEffect('5-1', { kind: 'tail' })).toBe('tail')
+    expect(readPositionEffect('garbage', { kind: 'id', id: '1-1' })).toBe('unknown')
+  })
+})
+
+describe('groupNamed', () => {
+  it('matches by bytes, not by the displayed text', () => {
+    const groups = [
+      { name: name('g'), consumers: 0, pending: 0, lastDeliveredId: '0-0', entriesRead: null, lag: null },
+      { name: { text: null, base64: '/w==', totalBytes: null }, consumers: 0, pending: 0, lastDeliveredId: '0-0', entriesRead: null, lag: null },
+    ]
+    expect(groupNamed(groups, base64FromText('g'))?.lastDeliveredId).toBe('0-0')
+    expect(groupNamed(groups, '/w==')).toBe(groups[1])
+    expect(groupNamed(groups, base64FromText('ff'))).toBeNull()
   })
 })

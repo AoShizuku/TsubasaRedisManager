@@ -5,8 +5,17 @@ import Icon from '@/components/ui/Icon.vue'
 import Seg from '@/components/ui/Seg.vue'
 import VirtualTable, { type Column } from '@/components/ui/VirtualTable.vue'
 import StreamClaimDialog from '@/components/dialogs/StreamClaimDialog.vue'
+import StreamGroupCreateDialog from '@/components/dialogs/StreamGroupCreateDialog.vue'
+import StreamGroupSetIdDialog from '@/components/dialogs/StreamGroupSetIdDialog.vue'
 import { toFault, type AppFault } from '@/api/invoke'
-import { ackStreamPending, getStreamConsumers, getStreamPending, getStreamPendingSummary } from '@/api/redis'
+import {
+  ackStreamPending,
+  deleteStreamConsumer,
+  destroyStreamGroup,
+  getStreamConsumers,
+  getStreamPending,
+  getStreamPendingSummary,
+} from '@/api/redis'
 import { capabilityBlockedReason } from '@/lib/capabilities'
 import { formatCount, formatDuration } from '@/lib/format'
 import { base64Of, textOf } from '@/lib/redisText'
@@ -14,24 +23,28 @@ import {
   ackShortfallNote,
   claimShortfallNote,
   formatInactive,
+  groupNamed,
   IDLE_UNITS,
   isFatalDeliveries,
   MAX_PEL_WRITE_IDS,
   parseIdleFilter,
   PENDING_PAGE,
   pendingTotal,
+  REJECTED_BEFORE_GROUP_WRITE,
   REJECTED_BEFORE_PEL_WRITE,
   STREAM_KEY_MISSING,
   STREAM_NO_GROUP,
   type GroupsState,
 } from '@/lib/streamGroups'
 import { useSessionsStore } from '@/stores/sessions'
+import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
 import type { StreamConsumer, StreamGroup, StreamPendingEntry, StreamPendingSummary } from '@/types/ipc'
 
 /**
- * Stream 的消费组页：组表 + 选中组的详情（消费者、待确认消息），以及待确认消息上的确认与认领。
- * 见 doc/frontend/stream-viewer.md「消费组页」「确认与认领」。
+ * Stream 的消费组页：组表 + 选中组的详情（消费者、待确认消息），待确认消息上的确认与认领，
+ * 以及组管理（新建、设置读取位置、删除组、删除消费者）。
+ * 见 doc/frontend/stream-viewer.md「消费组页」「确认与认领」「组管理」。
  *
  * 组表的状态归 StreamViewer：条目页删除与裁剪前要重读它来写警告。这里只读 `groupsState`，
  * 刷新时调 `reloadGroups`；选中的组与详情是这一页自己的。
@@ -39,7 +52,7 @@ import type { StreamConsumer, StreamGroup, StreamPendingEntry, StreamPendingSumm
 const props = defineProps<{
   sessionId: string
   keyName: string
-  /** 会话只读：勾选照常可用，确认与认领置灰 */
+  /** 会话只读：勾选照常可用，确认、认领与组管理置灰 */
   readonly: boolean
   groupsState: GroupsState
   /** StreamViewer 的 `loadGroups`：返回这一次读到的结论，不切回 loading。 */
@@ -47,6 +60,7 @@ const props = defineProps<{
 }>()
 
 const sessions = useSessionsStore()
+const settings = useSettingsStore()
 const ui = useUiStore()
 
 const groups = computed(() => (props.groupsState.status === 'ok' ? props.groupsState.groups : []))
@@ -98,6 +112,7 @@ const consumerColumns: Column[] = [
     align: 'right',
     title: '距上次成功读取或认领（inactive）。「从未」= 还没有成功过；回复里没有这一项时显示 —',
   },
+  { key: 'actions', label: '', width: 68, align: 'right' },
 ]
 
 const pendingColumns: Column[] = [
@@ -470,6 +485,225 @@ async function onClaimFailed(code: string) {
   if (!REJECTED_BEFORE_PEL_WRITE.has(code)) void reloadAfterWrite(base64Of(target.group.name), textOf(target.group.name))
 }
 
+/* ── 组管理 ───────────────────────────────────────────── */
+
+/** 一次只做一件组级的事：确认框等待期间再点一次，会叠出第二个确认框。 */
+const groupBusy = ref(false)
+const createOpen = ref(false)
+
+/** 新建成功：重读组表并选中新组，让用户直接看到它的消费者（还没有）与待确认消息。 */
+async function onCreated(group: string) {
+  createOpen.value = false
+  const state = await props.reloadGroups()
+  const created = state.status === 'ok' ? groupNamed(state.groups, group) : null
+  if (created) selectGroup(group)
+  ui.notify('ok', '已新建消费组', created ? textOf(created.name) : undefined)
+}
+
+/** 对话框里已经写出了错误；这里只管失效与重读。 */
+async function onCreateFailed(code: string) {
+  if (code === STREAM_KEY_MISSING) {
+    // key 没了：重读组表，StreamViewer 从结论里认出来发 vanished，这里不再多报
+    createOpen.value = false
+    await props.reloadGroups()
+    return
+  }
+  // 重名时重读组表：对话框的重名提示跟着组表走，撞上的那个组也出现在表里；超时则可能已经建了
+  if (!REJECTED_BEFORE_GROUP_WRITE.has(code)) void props.reloadGroups()
+}
+
+/**
+ * 组级操作前重读组表，回这个组此刻的样子：确认框与对话框要写出此刻的待确认数与读取位置，
+ * 不是选中时的。组不在了就回到未选中并通知，回 `null`。
+ */
+async function freshGroup(group: string, name: string): Promise<StreamGroup | null> {
+  const state = await props.reloadGroups()
+  if (state.status !== 'ok') {
+    // key 没了由 StreamViewer 发 vanished
+    if (state.status === 'error' && state.fault.code !== STREAM_KEY_MISSING) {
+      ui.notifyError(state.fault, '读取消费组失败')
+    }
+    return null
+  }
+  const found = groupNamed(state.groups, group)
+  if (!found) {
+    // 组表的 watch 可能已经回到未选中了
+    if (selectedKey.value === group) clearSelection()
+    ui.notify('warn', '消费组已不存在，可能刚被别处删除', name || undefined)
+  }
+  return found
+}
+
+/** 组级写失败：对象不在了走失效路径，其余发通知；可能已经执行了的（超时等）重读。 */
+async function groupWriteFailed(error: unknown, title: string, group: string, name: string) {
+  const fault = toFault(error)
+  if (await handleGone(fault.code)) return
+  ui.notifyError(fault, title)
+  if (!REJECTED_BEFORE_GROUP_WRITE.has(fault.code)) await reloadAfterWrite(group, name)
+}
+
+/** 设置读取位置对话框的目标：打开前重读的快照，对话框按它写出当前位置与后果。 */
+const setIdTarget = shallowRef<StreamGroup | null>(null)
+
+async function openSetId() {
+  const group = selectedKey.value
+  const name = selectedGroup.value ? textOf(selectedGroup.value.name) : ''
+  if (props.readonly || group === null || groupBusy.value) return
+  groupBusy.value = true
+  try {
+    const fresh = await freshGroup(group, name)
+    if (fresh && selectedKey.value === group) setIdTarget.value = fresh
+  } finally {
+    groupBusy.value = false
+  }
+}
+
+async function onSetIdDone(position: string) {
+  const target = setIdTarget.value
+  setIdTarget.value = null
+  if (!target) return
+  const name = textOf(target.name)
+  if (!(await reloadAfterWrite(base64Of(target.name), name))) return
+  const where = position === '$' ? '末尾' : position === '0' ? '开头' : position
+  ui.notify('ok', `已把消费组「${name}」的读取位置设为${where}`)
+}
+
+async function onSetIdFailed(code: string) {
+  const target = setIdTarget.value
+  if (!target) return
+  if (code === STREAM_NO_GROUP || code === STREAM_KEY_MISSING) {
+    setIdTarget.value = null
+    await handleGone(code)
+    return
+  }
+  if (!REJECTED_BEFORE_GROUP_WRITE.has(code)) void reloadAfterWrite(base64Of(target.name), textOf(target.name))
+}
+
+/**
+ * XGROUP DESTROY 选中的组。**不论设置 `confirmDelete` 都弹确认**，确认前重读组表，
+ * 确认框写出此刻的待确认数：整个组连同 PEL 一起丢弃，那些消息之后不会再投递给这个组。
+ */
+async function destroySelected() {
+  const group = selectedKey.value
+  const name = selectedGroup.value ? textOf(selectedGroup.value.name) : ''
+  if (props.readonly || group === null || groupBusy.value) return
+  groupBusy.value = true
+  try {
+    const fresh = await freshGroup(group, name)
+    if (!fresh) return
+    const pending =
+      fresh.pending > 0
+        ? `它此刻有 ${formatCount(fresh.pending)} 条待确认消息，会随组一起丢弃，之后不会再投递给任何消费者。`
+        : '它此刻没有待确认消息。'
+    const ok = await ui.confirm({
+      title: '删除消费组',
+      body:
+        `消费组「${name}」会连同它的 ${formatCount(fresh.consumers)} 个消费者与待确认列表一起删除，不可撤销。` +
+        `${pending}消息本身不删，仍留在 Stream 里。`,
+      confirmText: '删除消费组',
+      danger: true,
+    })
+    if (!ok) return
+
+    let existed: boolean
+    try {
+      existed = await destroyStreamGroup(props.sessionId, props.keyName, group)
+    } catch (error) {
+      await groupWriteFailed(error, '删除消费组失败', group, name)
+      return
+    }
+    if (selectedKey.value === group) clearSelection()
+    await props.reloadGroups()
+    // 组已经不在时服务端回 0 而不报错
+    if (existed) ui.notify('ok', '已删除消费组', name || undefined)
+    else ui.notify('warn', '消费组已不存在，可能刚被别处删除', name || undefined)
+  } finally {
+    groupBusy.value = false
+  }
+}
+
+const consumerBusy = ref(false)
+
+/**
+ * XGROUP DELCONSUMER。它持有的待确认消息会直接从 PEL 抹掉、不转给别人，所以确认前重读消费者：
+ * 待确认 > 0 时不论设置都弹、危险样式、提示先认领；= 0 时跟随 `confirmDelete`。
+ */
+async function deleteConsumer(row: StreamConsumer) {
+  const group = selectedKey.value
+  const groupName = selectedGroup.value ? textOf(selectedGroup.value.name) : ''
+  if (props.readonly || group === null || consumerBusy.value) return
+  const consumer = base64Of(row.name)
+  const label = textOf(row.name)
+  const mine = detailEpoch
+  consumerBusy.value = true
+  try {
+    let fresh: StreamConsumer[]
+    try {
+      fresh = await getStreamConsumers(props.sessionId, props.keyName, group)
+    } catch (error) {
+      const fault = toFault(error)
+      if (!(await handleGone(fault.code))) ui.notifyError(fault, '读取消费者失败')
+      return
+    }
+    // 等待期间换了组或刷新过：表上已经不是点的那一行了
+    if (mine !== detailEpoch) return
+    consumersState.value = { status: 'ok', value: fresh }
+    const current = fresh.find((candidate) => base64Of(candidate.name) === consumer)
+    if (!current) {
+      ui.notify('warn', '消费者已不存在，可能刚被别处删除', label)
+      await reloadAfterWrite(group, groupName)
+      return
+    }
+
+    if (current.pending > 0 || settings.state.confirmDelete) {
+      const held = formatCount(current.pending)
+      const ok = await ui.confirm(
+        current.pending > 0
+          ? {
+              title: '删除消费者',
+              body:
+                `消费者「${label}」此刻持有 ${held} 条待确认消息。删除它会把这些消息直接从待确认列表抹掉，` +
+                '不转给别的消费者，之后不会再投递给这个组的任何消费者，不可撤销。' +
+                '要保留它们，先点这一行的「查看持有的消息」，勾选后认领给别的消费者。',
+              confirmText: `删除并丢弃 ${held} 条待确认`,
+              danger: true,
+            }
+          : {
+              title: '删除消费者',
+              body: `消费者「${label}」没有待确认消息，删除后从这个组的消费者列表里移除。`,
+              confirmText: '删除',
+              danger: true,
+            },
+      )
+      if (!ok || mine !== detailEpoch) return
+    }
+
+    let dropped: number
+    try {
+      dropped = await deleteStreamConsumer(props.sessionId, props.keyName, group, consumer)
+    } catch (error) {
+      await groupWriteFailed(error, '删除消费者失败', group, groupName)
+      return
+    }
+    if (!(await reloadAfterWrite(group, groupName))) return
+    // 比确认时读到的多：这期间它又被投递了消息，用户没看到这个数
+    const more = dropped > current.pending
+    ui.notify(
+      more ? 'warn' : 'ok',
+      `已删除消费者「${label}」`,
+      dropped > 0 ? `随之丢弃 ${formatCount(dropped)} 条待确认消息${more ? '（比删除前读到的多，这期间它又被投递了消息）' : ''}` : undefined,
+    )
+  } finally {
+    consumerBusy.value = false
+  }
+}
+
+/** 删除持有消息的消费者之前，先把它持有的筛出来认领给别人：切到待确认消息并按它筛。 */
+function showHeld(row: StreamConsumer) {
+  segment.value = 'pending'
+  pickHolder(base64Of(row.name))
+}
+
 /** 选中时组表的高度：表头 30px + 底边 1px + 行，行高与 VirtualTable 同用 `--h-row`。 */
 const cappedGroupsHeight = computed(
   () => `calc(31px + ${Math.min(groups.value.length, CAPPED_GROUP_ROWS)} * var(--h-row))`,
@@ -484,6 +718,16 @@ const cappedGroupsHeight = computed(
       </span>
       <span class="spacer" />
       <Btn size="sm" :icon="refreshing ? 'loader' : 'refresh'" :disabled="refreshing" @click="refresh">刷新</Btn>
+      <!-- 写入口与条目页一致：只读会话下置灰并说明，不隐藏 -->
+      <Btn
+        size="sm"
+        icon="plus"
+        :disabled="readonly"
+        :title="readonly ? '该连接为只读模式' : undefined"
+        @click="createOpen = true"
+      >
+        新建消费组…
+      </Btn>
     </div>
 
     <div v-if="groupsState.status === 'loading'" class="emptyline">
@@ -545,6 +789,24 @@ const cappedGroupsHeight = computed(
             </template>
           </span>
           <span class="spacer" />
+          <!-- 组级操作。入口是普通样式，危险色留给确认框里真正执行的按钮 -->
+          <Btn
+            size="sm"
+            :disabled="readonly || groupBusy"
+            :title="readonly ? '该连接为只读模式' : '改这个组接下来从哪条消息开始收'"
+            @click="openSetId"
+          >
+            设置读取位置…
+          </Btn>
+          <Btn
+            size="sm"
+            icon="trash"
+            :disabled="readonly || groupBusy"
+            :title="readonly ? '该连接为只读模式' : undefined"
+            @click="destroySelected"
+          >
+            删除消费组
+          </Btn>
           <Btn size="sm" variant="ghost" icon="x" icon-only title="收起详情" @click="clearSelection" />
         </div>
 
@@ -580,6 +842,29 @@ const cappedGroupsHeight = computed(
             <template #inactive="{ row }">
               <span class="sg-reading num" :class="{ 'is-dim': row.inactiveMs === null || row.inactiveMs < 0 }">
                 {{ formatInactive(row.inactiveMs) }}
+              </span>
+            </template>
+            <template #actions="{ row }">
+              <span class="rowact">
+                <!-- 删除持有消息的消费者前的出路：按它筛出持有的消息，勾选后认领给别人 -->
+                <Btn
+                  v-if="row.pending > 0"
+                  variant="ghost"
+                  size="sm"
+                  icon="filter"
+                  icon-only
+                  title="查看持有的消息"
+                  @click.stop="showHeld(row)"
+                />
+                <Btn
+                  variant="ghost"
+                  size="sm"
+                  icon="trash"
+                  icon-only
+                  :disabled="readonly || consumerBusy"
+                  :title="readonly ? '该连接为只读模式' : '删除消费者'"
+                  @click.stop="deleteConsumer(row)"
+                />
               </span>
             </template>
           </VirtualTable>
@@ -704,7 +989,7 @@ const cappedGroupsHeight = computed(
       </section>
     </template>
 
-    <!-- Dlg 自带 Portal；放在详情的条件外，详情回到未选中时由 onClaimFailed / onClaimed 关掉 -->
+    <!-- Dlg 自带 Portal；放在详情的条件外，详情回到未选中时由各自的 failed / 成功回调关掉 -->
     <StreamClaimDialog
       v-if="claimTarget"
       :session-id="sessionId"
@@ -715,6 +1000,24 @@ const cappedGroupsHeight = computed(
       @close="claimTarget = null"
       @claimed="onClaimed"
       @failed="onClaimFailed"
+    />
+    <StreamGroupCreateDialog
+      v-if="createOpen"
+      :session-id="sessionId"
+      :key-name="keyName"
+      :groups="groups"
+      @close="createOpen = false"
+      @created="onCreated"
+      @failed="onCreateFailed"
+    />
+    <StreamGroupSetIdDialog
+      v-if="setIdTarget"
+      :session-id="sessionId"
+      :key-name="keyName"
+      :group="setIdTarget"
+      @close="setIdTarget = null"
+      @done="onSetIdDone"
+      @failed="onSetIdFailed"
     />
   </div>
 </template>

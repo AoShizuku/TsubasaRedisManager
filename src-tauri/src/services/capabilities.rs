@@ -132,6 +132,8 @@ pub enum CapabilityId {
     HashFieldTtl,
     HashSetEx,
     XpendingIdle,
+    Xautoclaim,
+    Xnack,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -286,6 +288,22 @@ const REGISTRY: &[Entry] = &[
                 (ServerFlavor::Valkey, Since::Always),
             ],
         },
+        when_unknown: WhenUnknown::Allow,
+    },
+    // 用户：Stream 消费组页的「认领闲置消息…」（values.rs 的 `stream_autoclaim`）。命令是 6.2 加的。
+    // 未知时允许：不认的服务端对整条命令报 unknown command，不会认领错东西（并且会触发运行时降级）。
+    Entry {
+        id: CapabilityId::Xautoclaim,
+        label: "批量认领闲置消息（XAUTOCLAIM）",
+        criterion: Criterion::Command("XAUTOCLAIM"),
+        when_unknown: WhenUnknown::Allow,
+    },
+    // 用户：Stream 待确认消息的「释放…」（values.rs 的 `stream_nack`）。命令是 Redis 8.8 加的。
+    // 未知时允许：理由同上，不认的服务端报 unknown command。
+    Entry {
+        id: CapabilityId::Xnack,
+        label: "释放待确认消息（XNACK）",
+        criterion: Criterion::Command("XNACK"),
         when_unknown: WhenUnknown::Allow,
     },
 ];
@@ -710,6 +728,50 @@ mod tests {
         ));
     }
 
+    /// 命令级判据：只看 COMMAND INFO，与版本号无关。XAUTOCLAIM 是 6.2 加的，XNACK 是 Redis 8.8 加的。
+    #[test]
+    fn xautoclaim_and_xnack_follow_command_info() {
+        use CapabilityState::{Supported, Unknown, Unsupported};
+        // redis:5-alpine 两条都没有；6.2 / 7.x / Valkey 有 XAUTOCLAIM 没有 XNACK；8.12 两条都有
+        let without = |missing: &[&str]| {
+            CommandProbe::Listed(
+                probed_commands()
+                    .into_iter()
+                    .filter(|name| !missing.contains(name))
+                    .collect(),
+            )
+        };
+        let redis7 = ServerIdentity::parse(REDIS_7);
+        for (probe, autoclaim, nack) in [
+            (without(&["XAUTOCLAIM", "XNACK"]), Unsupported, Unsupported),
+            (without(&["XNACK"]), Supported, Unsupported),
+            (all_listed(), Supported, Supported),
+            (CommandProbe::Denied, Unknown, Unknown),
+            (CommandProbe::Unavailable, Unknown, Unknown),
+        ] {
+            let claim = capability(&redis7, &probe, CapabilityId::Xautoclaim);
+            assert_eq!(claim.state, autoclaim, "{probe:?}: {}", claim.reason);
+            let release = capability(&redis7, &probe, CapabilityId::Xnack);
+            assert_eq!(release.state, nack, "{probe:?}: {}", release.reason);
+            // 未知时都允许：不认的服务端只会对整条命令报 unknown command
+            assert_eq!(claim.usable, autoclaim != Unsupported);
+            assert_eq!(release.usable, nack != Unsupported);
+        }
+        assert_eq!(
+            capability(&redis7, &without(&["XNACK"]), CapabilityId::Xnack).reason,
+            "`XNACK` 不存在或已被改名，释放待确认消息（XNACK）不可用"
+        );
+        assert!(looks_unsupported(
+            CapabilityId::Xnack,
+            "ERR unknown command 'XNACK', with args beginning with: "
+        ));
+        // 命令级能力不把语法错误当成不支持：那是参数拼错了，不是服务端没有这条命令
+        assert!(!looks_unsupported(
+            CapabilityId::Xautoclaim,
+            "ERR syntax error"
+        ));
+    }
+
     /// 字段 TTL 是 Redis 7.4 / Valkey 9 加的，HSETEX 晚一步（Redis 8 / Valkey 9）：
     /// 7.4 上两项分开，正是保存要走脚本的那个区间。
     #[test]
@@ -794,7 +856,17 @@ mod tests {
         let names = probed_commands();
         assert_eq!(
             names,
-            vec!["EXPIRE", "SET", "EVAL", "XTRIM", "HPERSIST", "HSETEX", "XPENDING"]
+            vec![
+                "EXPIRE",
+                "SET",
+                "EVAL",
+                "XTRIM",
+                "HPERSIST",
+                "HSETEX",
+                "XPENDING",
+                "XAUTOCLAIM",
+                "XNACK"
+            ]
         );
 
         let info = redis::Value::Array(vec![redis::Value::Int(1)]);
@@ -805,13 +877,21 @@ mod tests {
             info.clone(),
             info.clone(),
             info.clone(),
+            info.clone(),
             info,
+            redis::Value::Nil,
         ]);
         let probe = CommandProbe::parse(&names, Some(&reply));
         assert_eq!(
             probe,
             CommandProbe::Listed(vec![
-                "EXPIRE", "SET", "XTRIM", "HPERSIST", "HSETEX", "XPENDING"
+                "EXPIRE",
+                "SET",
+                "XTRIM",
+                "HPERSIST",
+                "HSETEX",
+                "XPENDING",
+                "XAUTOCLAIM"
             ])
         );
 
@@ -830,6 +910,8 @@ mod tests {
             info.clone(),
             info.clone(),
             redis::Value::Nil,
+            info.clone(),
+            info.clone(),
             info.clone(),
             info.clone(),
             info,

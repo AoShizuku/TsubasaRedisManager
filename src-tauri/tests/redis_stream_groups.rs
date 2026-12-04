@@ -1,12 +1,14 @@
 //! Stream 消费组与 PEL 的端到端测试：读取（XINFO GROUPS / CONSUMERS、XPENDING 汇总与明细）、
-//! 确认与认领（XACK、XCLAIM … JUSTID）与组管理（XGROUP CREATE / DESTROY / SETID / DELCONSUMER）。
+//! 确认与认领（XACK、XCLAIM … JUSTID）、组管理（XGROUP CREATE / DESTROY / SETID / DELCONSUMER）
+//! 与恢复（XAUTOCLAIM … JUSTID、XNACK）。
 //! 默认忽略，由 scripts/dev/e2e.ps1 运行。
 //!
 //! 纯函数部分（回复解析、命令拼装、开区间换算、分块）在 `services/values.rs` 有单元测试；
 //! 这里验的是只有真实服务端才说得清的事：各版本 XINFO 多出哪些字段、空 PEL 的汇总形状、
 //! 续页在不认 `(` 的 Redis 5 上照样走通、非 UTF-8 的组名与消费者名原样往返、Redis 5 不认 `IDLE`、
 //! 认领已删除条目与建出消费者的版本差异。
-//! 凡是两个版本都该成立的，Redis 7（`TEST_REDIS_PORT`）与 Redis 5（`TEST_REDIS_5_PORT`）各跑一次。
+//! 凡是两个版本都该成立的，Redis 7（`TEST_REDIS_PORT`）与 Redis 5（`TEST_REDIS_5_PORT`）各跑一次；
+//! Redis 5 没有的命令（XAUTOCLAIM 6.2、XNACK 8.8）在 Redis 7 / Redis 8（`TEST_REDIS_8_PORT`）上跑。
 
 use std::time::Duration;
 
@@ -24,8 +26,9 @@ use tsubasa_redis_manager_lib::services::connection::{
 };
 use tsubasa_redis_manager_lib::services::values::{
     get_stream_consumers, get_stream_groups, get_stream_pending, get_stream_pending_summary,
-    stream_ack, stream_claim, stream_create_group, stream_delete_consumer, stream_destroy_group,
-    stream_set_group_id, StreamGroup, StreamPendingEntry, StreamPendingQuery,
+    stream_ack, stream_autoclaim, stream_claim, stream_create_group, stream_delete_consumer,
+    stream_destroy_group, stream_nack, stream_set_group_id, StreamGroup, StreamNackMode,
+    StreamPendingEntry, StreamPendingQuery,
 };
 use tsubasa_redis_manager_lib::state::AppState;
 
@@ -1507,4 +1510,505 @@ async fn group_management_takes_non_utf8_names_as_bytes() {
         cli(&state, conn, &format!("DEL {key}")).await;
         close_connection(&state, conn).await.unwrap();
     }
+}
+
+/* ── 恢复（XAUTOCLAIM … JUSTID、XNACK） ──────────────── */
+
+/// XAUTOCLAIM 是 6.2 加的：Redis 7 与 Redis 8 各跑一次。
+const AUTOCLAIM_SERVERS: [&str; 2] = ["TEST_REDIS_PORT", "TEST_REDIS_8_PORT"];
+
+/// 把能力强行改成某个状态，模拟建连时判断错了（认不出的兼容实现得 unknown、照常发）。
+async fn force_capability(state: &AppState, conn: &str, id: CapabilityId, to: CapabilityState) {
+    let sessions = state.sessions.lock().await;
+    sessions.get(conn).unwrap().runtime.set_capability(
+        id,
+        Capability {
+            state: to,
+            usable: true,
+            reason: "forced by test".into(),
+        },
+    );
+}
+
+async fn session_capability(state: &AppState, conn: &str, id: CapabilityId) -> Capability {
+    let sessions = state.sessions.lock().await;
+    sessions.get(conn).unwrap().runtime.capability(id)
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn autoclaim_stops_at_the_limit_and_resumes_from_next() {
+    for server in AUTOCLAIM_SERVERS {
+        let state = AppState::default();
+        let opened = open(&state, server).await;
+        let conn = &opened.connection_id;
+        let key = test_key("autoclaim");
+        seed(&state, conn, &key).await;
+        let group = b64(b"g");
+        let carol = b64(b"carol");
+        // 2-1 的条目没了，PEL 里留着悬空引用
+        cli(&state, conn, &format!("XDEL {key} 2-1")).await;
+
+        // 悬空引用也占 COUNT：第一轮 COUNT 2 认领 1-1、清掉 2-1，第二轮只剩 1 的余量
+        let first = stream_autoclaim(&state, conn, &key, &group, &carol, 0, "0-0", 2)
+            .await
+            .unwrap_or_else(|err| panic!("{server}: XAUTOCLAIM failed: {err:?}"));
+        assert_eq!(first.claimed, ["1-1", "3-1"], "{server}");
+        assert_eq!(first.deleted, ["2-1"], "{server}");
+        assert_eq!(first.next, "4-1", "{server}");
+        // 悬空引用已经从 PEL 清掉
+        assert_eq!(
+            get_stream_pending_summary(&state, conn, &key, &group)
+                .await
+                .unwrap()
+                .count,
+            4,
+            "{server}"
+        );
+
+        // 从 next 接着做：扫到末尾，游标回到 0-0
+        let rest = stream_autoclaim(&state, conn, &key, &group, &carol, 0, &first.next, 100)
+            .await
+            .unwrap();
+        assert_eq!(rest.claimed, ["4-1", "5-1"], "{server}");
+        assert!(rest.deleted.is_empty(), "{server}");
+        assert_eq!(rest.next, "0-0", "{server}");
+
+        let entries = pel(&state, conn, &key, &group).await;
+        assert_eq!(
+            owners(&entries),
+            [
+                ("1-1", "carol"),
+                ("3-1", "carol"),
+                ("4-1", "carol"),
+                ("5-1", "carol")
+            ],
+            "{server}"
+        );
+        // JUSTID：批量认领不算一次投递
+        for entry in &entries {
+            assert_eq!(entry.deliveries, 1, "{server}: {entry:?}");
+        }
+        assert!(
+            consumer_names(&state, conn, &key, &group)
+                .await
+                .contains(&"carol".to_string()),
+            "{server}"
+        );
+
+        // 闲置不足的不认领：刚认领过，闲置都清零了
+        let fresh = stream_autoclaim(
+            &state,
+            conn,
+            &key,
+            &group,
+            &b64(b"dave"),
+            3_600_000,
+            "0-0",
+            100,
+        )
+        .await
+        .unwrap();
+        assert!(fresh.claimed.is_empty(), "{server}: {fresh:?}");
+        assert_eq!(fresh.next, "0-0", "{server}");
+
+        // 拼命令前就拒绝的；组与 key 不在了
+        let empty =
+            fault(stream_autoclaim(&state, conn, &key, &group, &b64(b""), 0, "0-0", 10).await);
+        assert_eq!(empty.code, "redis.stream_invalid_consumer", "{server}");
+        let bad_start =
+            fault(stream_autoclaim(&state, conn, &key, &group, &carol, 0, "0", 10).await);
+        assert_eq!(bad_start.code, "redis.stream_invalid_id", "{server}");
+        let too_many =
+            fault(stream_autoclaim(&state, conn, &key, &group, &carol, 0, "0-0", 10_001).await);
+        assert_eq!(too_many.code, "redis.stream_invalid_count", "{server}");
+        let nope =
+            fault(stream_autoclaim(&state, conn, &key, &b64(b"nope"), &carol, 0, "0-0", 10).await);
+        assert_eq!(nope.code, "redis.stream_no_group", "{server}: {nope:?}");
+        cli(&state, conn, &format!("DEL {key}")).await;
+        let gone = fault(stream_autoclaim(&state, conn, &key, &group, &carol, 0, "0-0", 10).await);
+        assert_eq!(gone.code, "redis.stream_no_group", "{server}: {gone:?}");
+
+        close_connection(&state, conn).await.unwrap();
+    }
+}
+
+/// 过百条要发多轮：每轮 COUNT 100，最后一轮取剩余量，认领数恰好停在 limit。
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn autoclaim_spans_rounds_and_takes_exactly_the_limit() {
+    for server in AUTOCLAIM_SERVERS {
+        let state = AppState::default();
+        let opened = open(&state, server).await;
+        let conn = &opened.connection_id;
+        let key = test_key("autoclaim-rounds");
+        let mut raw = direct(server).await;
+        let mut pipe = redis::pipe();
+        for ms in 1..=250 {
+            pipe.cmd("XADD")
+                .arg(&key)
+                .arg(format!("{ms}-1"))
+                .arg("f")
+                .arg("v")
+                .ignore();
+        }
+        pipe.cmd("XGROUP")
+            .arg("CREATE")
+            .arg(&key)
+            .arg("g")
+            .arg("0")
+            .ignore();
+        pipe.cmd("XREADGROUP")
+            .arg("GROUP")
+            .arg("g")
+            .arg("alice")
+            .arg("COUNT")
+            .arg(1_000)
+            .arg("STREAMS")
+            .arg(&key)
+            .arg(">")
+            .ignore();
+        let _: () = pipe.query_async(&mut raw).await.unwrap();
+        let group = b64(b"g");
+        let bob = b64(b"bob");
+
+        let first = stream_autoclaim(&state, conn, &key, &group, &bob, 0, "0-0", 130)
+            .await
+            .unwrap();
+        let expected: Vec<String> = (1..=130).map(|ms| format!("{ms}-1")).collect();
+        assert_eq!(first.claimed, expected, "{server}");
+        assert_eq!(first.next, "131-1", "{server}");
+
+        let rest = stream_autoclaim(&state, conn, &key, &group, &bob, 0, &first.next, 10_000)
+            .await
+            .unwrap();
+        assert_eq!(rest.claimed.len(), 120, "{server}");
+        assert_eq!(rest.claimed.first().map(String::as_str), Some("131-1"));
+        assert_eq!(rest.next, "0-0", "{server}");
+        let consumers = get_stream_consumers(&state, conn, &key, &group)
+            .await
+            .unwrap();
+        let held: Vec<(&str, u64)> = consumers
+            .iter()
+            .map(|consumer| (text(&consumer.name), consumer.pending))
+            .collect();
+        assert_eq!(held, [("alice", 0), ("bob", 250)], "{server}");
+
+        cli(&state, conn, &format!("DEL {key}")).await;
+        close_connection(&state, conn).await.unwrap();
+    }
+}
+
+/// Redis 6.2 之前没有 XAUTOCLAIM：入口守卫在发命令之前拦下，原因原样是能力的 reason；
+/// 判断错了（强行判成可用）时服务端报 unknown command，本次按能力不足报告并在会话内降级。
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn autoclaim_is_refused_on_redis_5_and_a_wrong_guess_degrades() {
+    let state = AppState::default();
+    let opened = open(&state, "TEST_REDIS_5_PORT").await;
+    let conn = &opened.connection_id;
+    let capability = opened.capabilities[&CapabilityId::Xautoclaim].clone();
+    assert_eq!(capability.state, CapabilityState::Unsupported);
+    assert!(!capability.usable);
+    let key = test_key("autoclaim-5");
+    seed(&state, conn, &key).await;
+    let group = b64(b"g");
+
+    let refused =
+        fault(stream_autoclaim(&state, conn, &key, &group, &b64(b"bob"), 0, "0-0", 10).await);
+    assert_eq!(refused.code, "redis.capability_unsupported");
+    assert_eq!(refused.message, capability.reason);
+
+    force_capability(
+        &state,
+        conn,
+        CapabilityId::Xautoclaim,
+        CapabilityState::Unknown,
+    )
+    .await;
+    let rejected =
+        fault(stream_autoclaim(&state, conn, &key, &group, &b64(b"bob"), 0, "0-0", 10).await);
+    assert_eq!(
+        rejected.code, "redis.capability_unsupported",
+        "{rejected:?}"
+    );
+    let degraded = session_capability(&state, conn, CapabilityId::Xautoclaim).await;
+    assert_eq!(degraded.state, CapabilityState::Unsupported);
+    assert!(!degraded.usable);
+    // 什么都没认领
+    assert_eq!(
+        text(&pel(&state, conn, &key, &group).await[0].consumer),
+        "alice"
+    );
+
+    cli(&state, conn, &format!("DEL {key}")).await;
+    close_connection(&state, conn).await.unwrap();
+}
+
+/// LLONG_MAX：`XNACK FATAL` 把投递次数置成它，作为永久失败的标记。
+const FATAL_DELIVERIES: u64 = i64::MAX as u64;
+
+/// XNACK 是 Redis 8.8 加的，只在 Redis 8 上跑。
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn nack_releases_holders_and_sets_deliveries_by_mode() {
+    let state = AppState::default();
+    let opened = open(&state, "TEST_REDIS_8_PORT").await;
+    let conn = &opened.connection_id;
+    assert_eq!(
+        opened.capabilities[&CapabilityId::Xnack].state,
+        CapabilityState::Supported
+    );
+    let key = test_key("nack");
+    seed(&state, conn, &key).await;
+    let group = b64(b"g");
+    // 让闲置明显大于 0，才看得出释放把它清成了「随时可认领」
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let silent = stream_nack(
+        &state,
+        conn,
+        &key,
+        &group,
+        &id_list(&["1-1"]),
+        StreamNackMode::Silent,
+    )
+    .await
+    .unwrap_or_else(|err| panic!("XNACK failed: {err:?}"));
+    assert_eq!(silent, 1);
+    // 9-9 不在 PEL 里，不计
+    let fail = stream_nack(
+        &state,
+        conn,
+        &key,
+        &group,
+        &id_list(&["2-1", "9-9"]),
+        StreamNackMode::Fail,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fail, 1);
+    let fatal = stream_nack(
+        &state,
+        conn,
+        &key,
+        &group,
+        &id_list(&["4-1"]),
+        StreamNackMode::Fatal,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fatal, 1);
+
+    let entries = pel(&state, conn, &key, &group).await;
+    let seen: Vec<(&str, &str, i64, u64)> = entries
+        .iter()
+        .map(|entry| {
+            let idle = if entry.idle_ms < 0 { -1 } else { 0 };
+            (
+                entry.id.as_str(),
+                text(&entry.consumer),
+                idle,
+                entry.deliveries,
+            )
+        })
+        .collect();
+    // 释放的：持有者为空、闲置回 -1（最后投递时间置 0）；投递次数 SILENT 减一、FAIL 不变、FATAL 是 LLONG_MAX
+    assert_eq!(
+        seen,
+        [
+            ("1-1", "", -1, 0),
+            ("2-1", "", -1, 1),
+            ("3-1", "alice", 0, 1),
+            ("4-1", "", -1, FATAL_DELIVERIES),
+            ("5-1", "bob", 0, 1),
+        ]
+    );
+    assert!(entries[2].idle_ms >= 100, "{:?}", entries[2]);
+    // 不从 PEL 移除；没有持有者的不算在任何消费者头上
+    let summary = get_stream_pending_summary(&state, conn, &key, &group)
+        .await
+        .unwrap();
+    assert_eq!(summary.count, 5);
+    let holders: Vec<(&str, u64)> = summary
+        .consumers
+        .iter()
+        .map(|consumer| (text(&consumer.name), consumer.count))
+        .collect();
+    assert_eq!(holders, [("alice", 1), ("bob", 1)]);
+
+    // 已经没有持有者的再释放一次照样计；SILENT 不会把投递次数减到 0 以下
+    let again = stream_nack(
+        &state,
+        conn,
+        &key,
+        &group,
+        &id_list(&["1-1"]),
+        StreamNackMode::Silent,
+    )
+    .await
+    .unwrap();
+    assert_eq!(again, 1);
+    assert_eq!(pel(&state, conn, &key, &group).await[0].deliveries, 0);
+
+    // 释放的随时可认领：最小闲置一小时照样拿得到，没释放的拿不到
+    let claimed = stream_claim(
+        &state,
+        conn,
+        &key,
+        &group,
+        &b64(b"dave"),
+        3_600_000,
+        &id_list(&["1-1", "3-1"]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(claimed, ["1-1"]);
+    let swept = stream_autoclaim(
+        &state,
+        conn,
+        &key,
+        &group,
+        &b64(b"dave"),
+        3_600_000,
+        "0-0",
+        100,
+    )
+    .await
+    .unwrap();
+    assert_eq!(swept.claimed, ["2-1", "4-1"]);
+
+    assert_eq!(
+        stream_nack(&state, conn, &key, &group, &[], StreamNackMode::Fail)
+            .await
+            .unwrap(),
+        0
+    );
+    let nope = fault(
+        stream_nack(
+            &state,
+            conn,
+            &key,
+            &b64(b"nope"),
+            &id_list(&["3-1"]),
+            StreamNackMode::Fail,
+        )
+        .await,
+    );
+    assert_eq!(nope.code, "redis.stream_no_group", "{nope:?}");
+    cli(&state, conn, &format!("DEL {key}")).await;
+    let gone = fault(
+        stream_nack(
+            &state,
+            conn,
+            &key,
+            &group,
+            &id_list(&["3-1"]),
+            StreamNackMode::Fail,
+        )
+        .await,
+    );
+    assert_eq!(gone.code, "redis.stream_no_group", "{gone:?}");
+    close_connection(&state, conn).await.unwrap();
+}
+
+/// Redis 7 没有 XNACK：入口守卫拦下；强行判成可用时服务端报 unknown command，降级。
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn nack_is_refused_without_xnack_and_a_wrong_guess_degrades() {
+    let state = AppState::default();
+    let opened = open(&state, "TEST_REDIS_PORT").await;
+    let conn = &opened.connection_id;
+    let capability = opened.capabilities[&CapabilityId::Xnack].clone();
+    assert_eq!(capability.state, CapabilityState::Unsupported);
+    let key = test_key("nack-7");
+    seed(&state, conn, &key).await;
+    let group = b64(b"g");
+
+    let refused = fault(
+        stream_nack(
+            &state,
+            conn,
+            &key,
+            &group,
+            &id_list(&["1-1"]),
+            StreamNackMode::Silent,
+        )
+        .await,
+    );
+    assert_eq!(refused.code, "redis.capability_unsupported");
+    assert_eq!(refused.message, capability.reason);
+
+    force_capability(&state, conn, CapabilityId::Xnack, CapabilityState::Unknown).await;
+    let rejected = fault(
+        stream_nack(
+            &state,
+            conn,
+            &key,
+            &group,
+            &id_list(&["1-1"]),
+            StreamNackMode::Silent,
+        )
+        .await,
+    );
+    assert_eq!(
+        rejected.code, "redis.capability_unsupported",
+        "{rejected:?}"
+    );
+    let degraded = session_capability(&state, conn, CapabilityId::Xnack).await;
+    assert_eq!(degraded.state, CapabilityState::Unsupported);
+    assert_eq!(
+        text(&pel(&state, conn, &key, &group).await[0].consumer),
+        "alice"
+    );
+
+    cli(&state, conn, &format!("DEL {key}")).await;
+    close_connection(&state, conn).await.unwrap();
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn a_readonly_session_can_neither_autoclaim_nor_nack() {
+    let writer = AppState::default();
+    let opened = open(&writer, "TEST_REDIS_8_PORT").await;
+    let key = test_key("readonly-recover");
+    seed(&writer, &opened.connection_id, &key).await;
+
+    let state = AppState::default();
+    let mut readonly = config("TEST_REDIS_8_PORT");
+    readonly.connection_read_only = Some(true);
+    let session = open_connection(&state, readonly).await.unwrap();
+    let conn = &session.connection_id;
+    let group = b64(b"g");
+    assert!(matches!(
+        stream_autoclaim(&state, conn, &key, &group, &b64(b"bob"), 0, "0-0", 10).await,
+        Err(AppError::ReadonlyWriteRejected(_))
+    ));
+    assert!(matches!(
+        stream_nack(
+            &state,
+            conn,
+            &key,
+            &group,
+            &id_list(&["1-1"]),
+            StreamNackMode::Fatal
+        )
+        .await,
+        Err(AppError::ReadonlyWriteRejected(_))
+    ));
+    let entries = pel(&state, conn, &key, &group).await;
+    assert_eq!(owners(&entries)[0], ("1-1", "alice"));
+    assert_eq!(entries[0].deliveries, 1);
+    close_connection(&state, conn).await.unwrap();
+
+    cli(&writer, &opened.connection_id, &format!("DEL {key}")).await;
+    close_connection(&writer, &opened.connection_id)
+        .await
+        .unwrap();
 }

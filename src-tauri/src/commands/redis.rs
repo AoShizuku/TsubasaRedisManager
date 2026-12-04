@@ -650,6 +650,55 @@ pub async fn redis_stream_claim(
     .await
 }
 
+/// XAUTOCLAIM … JUSTID，从 `start` 起扫 PEL、把闲置至少 `minIdleMs` 的认领给目标消费者。
+/// 一次调用至多认领 `limit` 条、至多发有限的几轮；`next` 不是 `0-0` 时可以从它接着做。
+/// 依赖能力 `xautoclaim`。
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn redis_stream_autoclaim(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    group_base64: String,
+    consumer_base64: String,
+    min_idle_ms: u64,
+    start: String,
+    limit: usize,
+) -> AppResult<values::StreamAutoclaimResult> {
+    values::stream_autoclaim(
+        state.inner(),
+        &connection_id,
+        &key,
+        &group_base64,
+        &consumer_base64,
+        min_idle_ms,
+        &start,
+        limit,
+    )
+    .await
+}
+
+/// XNACK `mode` IDS …：把消息放回 PEL、清掉持有者，返回放回的条数。依赖能力 `xnack`。
+#[tauri::command]
+pub async fn redis_stream_nack(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    group_base64: String,
+    ids: Vec<String>,
+    mode: values::StreamNackMode,
+) -> AppResult<u64> {
+    values::stream_nack(
+        state.inner(),
+        &connection_id,
+        &key,
+        &group_base64,
+        &ids,
+        mode,
+    )
+    .await
+}
+
 /// XGROUP CREATE（不带 MKSTREAM）。`startId` 是 `$`、`0` 或完整 ID。
 /// 重名报 `redis.stream_group_exists`，key 不存在报 `redis.stream_key_missing`。
 #[tauri::command]

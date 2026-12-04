@@ -1,6 +1,6 @@
 # 服务端能力
 
-覆盖：`src-tauri/src/services/capabilities.rs`、`src-tauri/src/services/connection.rs`（`probe_server`）、`src-tauri/src/state.rs`（`RedisSessionRuntime.capabilities`、`capability_sink`）、`src-tauri/src/error.rs`（`PermissionDenied`、`CapabilityUnsupported`、`AppError::classify`）、`src-tauri/src/services/values.rs`（`set_string_value`、`get_hash_entries`、`set_hash_field`、`set_hash_field_ttl`、`rename_hash_field`、`stream_trim`、`get_stream_pending`）、`src/lib/capabilities.ts`、`src/stores/sessions.ts`（`applyCapabilityChange`）、`src/api/events.ts`（`onCapabilityChange`）、`src-tauri/tests/redis_capabilities.rs`、`src-tauri/tests/redis_hash_save.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_stream_groups.rs`
+覆盖：`src-tauri/src/services/capabilities.rs`、`src-tauri/src/services/connection.rs`（`probe_server`）、`src-tauri/src/state.rs`（`RedisSessionRuntime.capabilities`、`capability_sink`）、`src-tauri/src/error.rs`（`PermissionDenied`、`CapabilityUnsupported`、`AppError::classify`）、`src-tauri/src/services/values.rs`（`set_string_value`、`get_hash_entries`、`set_hash_field`、`set_hash_field_ttl`、`rename_hash_field`、`stream_trim`、`get_stream_pending`、`stream_autoclaim`、`stream_nack`）、`src/lib/capabilities.ts`、`src/stores/sessions.ts`（`applyCapabilityChange`）、`src/api/events.ts`（`onCapabilityChange`）、`src-tauri/tests/redis_capabilities.rs`、`src-tauri/tests/redis_hash_save.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_stream_groups.rs`
 
 一条规矩：**能力不足要在界面上说，不要等用户点下去才报错。** 要说得出，就得先知道服务端会什么。
 这里定的是：能力从哪里来、几种状态、未知时怎么办、权限算不算能力。
@@ -85,6 +85,8 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
   （并且会触发运行时降级）。
 - `xpendingIdle` 未知时允许：不认 `IDLE` 的服务端（5.x / 6.0）按参数个数对整条 `XPENDING` 报语法错误，
   不会把阈值当成 ID 静默过滤错（并且会触发运行时降级）。
+- `xautoclaim`、`xnack` 未知时允许：命令级判据，不认这条命令的服务端对整条命令报 unknown command，
+  不会认领错或释放错东西（并且会触发运行时降级）。
 
 ## 探测
 
@@ -115,6 +117,8 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
 | `setKeepTtl` | `set_string_value`，见下一节 | `StringViewer` 保存按钮（仅在它与 `scripting` 都不可用时置灰） |
 | `xtrimMinId` | `stream_trim`（仅 `MinId`） | `StreamTrimDialog`「删除早于」选项置灰，提示用 `reason` |
 | `xpendingIdle` | `get_stream_pending`（带 `minIdleMs` 时），结果包 `guard`。见 [ipc-contract](ipc-contract.md)「Stream 消费组读取」 | 消费组页 PEL 明细的「最小闲置时间」筛选 |
+| `xautoclaim` | `stream_autoclaim`，每一轮的结果包 `guard`。见 [ipc-contract](ipc-contract.md)「Stream 恢复」 | 组详情头的「认领闲置消息…」 |
+| `xnack` | `stream_nack`，分块发送的结果包 `guard`（第一块的 unknown command 原样穿过错误翻译） | 待确认勾选条的「释放…」 |
 | `hashFieldTtl` | `set_hash_field_ttl`；`set_hash_field` 带 `ttl` 时；`get_hash_entries` 不拦而是不取 TTL、结果包 `guard`。见 [ipc-contract](ipc-contract.md)「Hash 字段 TTL」 | `HashViewer` 的 TTL 列、单行与批量设置、新增字段的过期时间 |
 | `hashSetEx` / `hashFieldTtl`（保存与改名） | `set_hash_field`（不带 `ttl`）、`rename_hash_field`，见「Hash 保存」 | 无：不可用时换路径，只有无路可走时由后端拒绝 |
 

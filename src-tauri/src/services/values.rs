@@ -2090,7 +2090,7 @@ pub async fn get_stream_pending(
 
 /* ── STREAM 写入 ──────────────────────────────────────── */
 
-/// 带 ID 清单的写命令（`XDEL` / `XACK` / `XCLAIM`）一次调用最多带的 ID 数。
+/// 带 ID 清单的写命令（`XDEL` / `XACK` / `XCLAIM` / `XNACK`）一次调用最多带的 ID 数。
 /// 勾选只来自已加载的行，到这个量级已经是误操作，所以它们是命令而不是任务。
 const MAX_STREAM_BATCH_IDS: usize = 10_000;
 /// 每条命令带的 ID 数：单条命令的参数越多，服务端单次阻塞越久。
@@ -2440,24 +2440,36 @@ fn build_xclaim_chunks(
         .collect())
 }
 
-/// `XCLAIM … JUSTID` 的回复：认领到的 ID。不在 PEL 的、闲置不足 `min-idle` 的、
-/// （7.0 起）条目已被删除的都不在里面。
-fn absorb_claimed(claimed: &mut Vec<String>, value: redis::Value) -> AppResult<()> {
+/// 一串 ID（`JUSTID` 的回复形状）。nil 当成空：老服务端对空结果有时回 nil。
+/// 某一格不是字符串就整次报错 —— 悄悄跳过会让调用方少算一条已经发生的认领。
+fn id_array(value: redis::Value, command: &str) -> AppResult<Vec<String>> {
     let items = match value {
         redis::Value::Array(items) => items,
         redis::Value::Nil => Vec::new(),
         _ => {
-            return Err(AppError::RedisCommandFailed(
-                "XCLAIM reply is malformed: not an array".into(),
-            ))
+            return Err(AppError::RedisCommandFailed(format!(
+                "{command} reply is malformed: not an array"
+            )))
         }
     };
-    for item in &items {
-        let id = optional_bytes(Some(item)).ok_or_else(|| {
-            AppError::RedisCommandFailed("XCLAIM reply is malformed: an ID is not a string".into())
-        })?;
-        claimed.push(String::from_utf8_lossy(&id).into_owned());
-    }
+    items
+        .iter()
+        .map(|item| {
+            optional_bytes(Some(item))
+                .map(|id| String::from_utf8_lossy(&id).into_owned())
+                .ok_or_else(|| {
+                    AppError::RedisCommandFailed(format!(
+                        "{command} reply is malformed: an ID is not a string"
+                    ))
+                })
+        })
+        .collect()
+}
+
+/// `XCLAIM … JUSTID` 的回复：认领到的 ID。不在 PEL 的、闲置不足 `min-idle` 的、
+/// （7.0 起）条目已被删除的都不在里面。
+fn absorb_claimed(claimed: &mut Vec<String>, value: redis::Value) -> AppResult<()> {
+    claimed.extend(id_array(value, "XCLAIM")?);
     Ok(())
 }
 
@@ -2661,6 +2673,284 @@ pub async fn stream_delete_consumer(
         .await
         .map_err(translate_group_error)?;
     Ok(crate::services::redis_values::optional_value::<u64>(Some(&value)).unwrap_or(0))
+}
+
+/* ── STREAM 消费组：恢复与清理 ────────────────────────── */
+
+/// `XAUTOCLAIM` 每一轮的 `COUNT`。服务端每轮至多扫 `COUNT × 10` 条 PEL，
+/// 所以它同时是单条命令阻塞时间的上界。
+const AUTOCLAIM_BATCH: usize = 100;
+/// 一次 `redis_stream_autoclaim` 最多认领的条数。认领到的 ID 整串带回界面，与带 ID 清单的写命令同一个量级。
+const MAX_AUTOCLAIM_LIMIT: usize = MAX_STREAM_BATCH_IDS;
+/// 一次调用最多发几轮。满足闲置条件的消息稀疏时，一轮可能扫了 1000 条只认领到几条；
+/// 设上限是为了一次点击的耗时有界（同 `BITPOS_SCAN_LIMIT`），没扫完就由前端从 `next` 接着做。
+const MAX_AUTOCLAIM_ROUNDS: usize = 100;
+/// `XAUTOCLAIM` 的游标回到它表示 PEL 已经扫完。
+const AUTOCLAIM_DONE: &str = "0-0";
+
+/// `redis_stream_autoclaim` 的结果。
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamAutoclaimResult {
+    /// 认领到的 ID，按轮的顺序拼接。
+    pub claimed: Vec<String>,
+    /// 条目已不存在、被服务端顺手从 PEL 清掉的 ID（7.0 起；6.2 恒空，那里它们照常被认领）。
+    pub deleted: Vec<String>,
+    /// 下一次从哪里接着扫；`0-0` 表示扫完了。
+    pub next: String,
+}
+
+/// 一轮 `XAUTOCLAIM … JUSTID` 的回复。
+#[derive(Debug, PartialEq, Eq)]
+struct AutoclaimRound {
+    next: String,
+    claimed: Vec<String>,
+    deleted: Vec<String>,
+}
+
+fn malformed_xautoclaim(what: &str) -> AppError {
+    AppError::RedisCommandFailed(format!("XAUTOCLAIM reply is malformed: {what}"))
+}
+
+/// `[next, claimed, deleted]`（7.0+）或 `[next, claimed]`（6.2）。`JUSTID` 下第二格是一串 ID（e2e 实测）。
+fn parse_xautoclaim(value: redis::Value) -> AppResult<AutoclaimRound> {
+    let redis::Value::Array(parts) = value else {
+        return Err(malformed_xautoclaim("not an array"));
+    };
+    if !(2..=3).contains(&parts.len()) {
+        return Err(malformed_xautoclaim("does not have two or three parts"));
+    }
+    let mut parts = parts.into_iter();
+    let next = parts
+        .next()
+        .and_then(|cursor| optional_bytes(Some(&cursor)))
+        .map(|cursor| String::from_utf8_lossy(&cursor).into_owned())
+        .ok_or_else(|| malformed_xautoclaim("the cursor is not a string"))?;
+    let claimed = id_array(parts.next().unwrap_or(redis::Value::Nil), "XAUTOCLAIM")?;
+    let deleted = match parts.next() {
+        Some(deleted) => id_array(deleted, "XAUTOCLAIM")?,
+        None => Vec::new(),
+    };
+    Ok(AutoclaimRound {
+        next,
+        claimed,
+        deleted,
+    })
+}
+
+/// 拼命令之前就能拒绝的：空消费者名（服务端会真的建出一个叫空串的消费者，同 `build_xclaim_chunks`）、
+/// 不完整的起点、越界的上限。
+fn check_autoclaim(consumer: &[u8], start: &str, limit: usize) -> AppResult<()> {
+    if consumer.is_empty() {
+        return Err(stream_fault("invalid_consumer", "目标消费者的名字不能为空"));
+    }
+    if parse_stream_id(start).is_none() {
+        return Err(stream_fault(
+            "invalid_id",
+            format!("起点必须是完整的 <毫秒>-<序号>（从头扫是 0-0），收到「{start}」"),
+        ));
+    }
+    if limit == 0 || limit > MAX_AUTOCLAIM_LIMIT {
+        return Err(stream_fault(
+            "invalid_count",
+            format!("一次认领的条数必须在 1 至 {MAX_AUTOCLAIM_LIMIT} 之间，收到 {limit}"),
+        ));
+    }
+    Ok(())
+}
+
+/// 拼一轮 `XAUTOCLAIM key group consumer min-idle start COUNT n JUSTID`。
+///
+/// 只带 `JUSTID`，理由同 `build_xclaim_chunks`：管理员挪消息不是一次投递，不该递增投递次数。
+fn build_xautoclaim(
+    key: &str,
+    group: &[u8],
+    consumer: &[u8],
+    min_idle_ms: u64,
+    start: &str,
+    count: usize,
+) -> redis::Cmd {
+    let mut command = redis::cmd("XAUTOCLAIM");
+    command
+        .arg(key)
+        .arg(group)
+        .arg(consumer)
+        .arg(min_idle_ms)
+        .arg(start)
+        .arg("COUNT")
+        .arg(count)
+        .arg("JUSTID");
+    command
+}
+
+/// 已经认领了一些之后的失败。已认领的闲置时间已经清零，`JUSTID` 也不加投递次数，所以重做是安全的。
+fn partial_autoclaim_fault(done: &StreamAutoclaimResult, error: AppError) -> AppError {
+    let cleaned = if done.deleted.is_empty() {
+        String::new()
+    } else {
+        format!("、清理悬空引用 {} 条", done.deleted.len())
+    };
+    partial_stream_fault(
+        "autoclaim_partial",
+        format!(
+            "批量认领中途失败：已确认认领 {} 条{cleaned}，其余请重新加载后再认领（重新执行是安全的，不增加投递次数）",
+            done.claimed.len()
+        ),
+        error,
+    )
+}
+
+/// XAUTOCLAIM … JUSTID：从 `start` 起扫这个组的 PEL，把闲置至少 `min_idle_ms` 的认领给 `consumer`。
+///
+/// 循环发，直到游标回到 `0-0`、认领数到 `limit`（最后一轮的 `COUNT` 取剩余量），或轮数到
+/// `MAX_AUTOCLAIM_ROUNDS`；返回 `next` 让前端接着做。每轮单独借一次连接，轮与轮之间交互命令可以插队。
+///
+/// 第一轮就失败原样返回（经 `translate_group_error`）；之后失败报 `redis.stream_autoclaim_partial`，
+/// 只说已认领的部分 —— 前几轮已经生效，不能当没发生。回复形状不对同样按中途失败报。
+/// 目标消费者不存在时会被建出来。
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_autoclaim(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    group_base64: &str,
+    consumer_base64: &str,
+    min_idle_ms: u64,
+    start: &str,
+    limit: usize,
+) -> AppResult<StreamAutoclaimResult> {
+    let group = decode_arg(group_base64)?;
+    let consumer = decode_arg(consumer_base64)?;
+    check_autoclaim(&consumer, start, limit)?;
+    let runtime = writable_runtime(state, connection_id, "XAUTOCLAIM").await?;
+    capabilities::require(&runtime, CapabilityId::Xautoclaim)?;
+
+    let mut done = StreamAutoclaimResult {
+        next: start.to_string(),
+        ..Default::default()
+    };
+    // 游标只往前走，同一条按说不会被报两次；万一服务端重复报，悬空引用的计数也不能翻倍
+    let mut seen_deleted = std::collections::HashSet::new();
+    for round in 0..MAX_AUTOCLAIM_ROUNDS {
+        let count = AUTOCLAIM_BATCH.min(limit - done.claimed.len());
+        let command = build_xautoclaim(key, &group, &consumer, min_idle_ms, &done.next, count);
+        let reply = {
+            let mut executor = runtime.executor.lock().await;
+            executor.query_raw(command).await
+        };
+        let reply = capabilities::guard(
+            state,
+            connection_id,
+            &runtime,
+            CapabilityId::Xautoclaim,
+            reply,
+        );
+        let parsed = match reply {
+            Ok(value) => parse_xautoclaim(value),
+            Err(error) if round == 0 => return Err(translate_group_error(error)),
+            Err(error) => Err(translate_group_error(error)),
+        };
+        let parsed = parsed.map_err(|error| partial_autoclaim_fault(&done, error))?;
+        done.claimed.extend(parsed.claimed);
+        for id in parsed.deleted {
+            if seen_deleted.insert(id.clone()) {
+                done.deleted.push(id);
+            }
+        }
+        done.next = parsed.next;
+        if done.next == AUTOCLAIM_DONE || done.claimed.len() >= limit {
+            break;
+        }
+    }
+    Ok(done)
+}
+
+/// XNACK 的三种模式，只差在投递次数：`silent` 减一（撤销这次投递），`fail` 不变，
+/// `fatal` 置为 `LLONG_MAX`（永久失败的标记）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamNackMode {
+    Silent,
+    Fail,
+    Fatal,
+}
+
+impl StreamNackMode {
+    fn token(self) -> &'static str {
+        match self {
+            StreamNackMode::Silent => "SILENT",
+            StreamNackMode::Fail => "FAIL",
+            StreamNackMode::Fatal => "FATAL",
+        }
+    }
+}
+
+/// 校验并分块拼 `XNACK key group MODE IDS n id…`。
+///
+/// 不发 `RETRYCOUNT` / `FORCE`：文档标明是内部参数。
+fn build_xnack_chunks(
+    key: &str,
+    group: &[u8],
+    mode: StreamNackMode,
+    ids: &[String],
+) -> AppResult<Vec<redis::Cmd>> {
+    Ok(stream_id_chunks(ids, "释放")?
+        .map(|chunk| {
+            let mut command = redis::cmd("XNACK");
+            command
+                .arg(key)
+                .arg(group)
+                .arg(mode.token())
+                .arg("IDS")
+                .arg(chunk.len())
+                .arg(chunk);
+            command
+        })
+        .collect())
+}
+
+/// 重复释放不是无害的：`silent` 每次都把投递次数再减一。已释放的持有者为空，重新加载后看得出来。
+fn partial_nack_fault(released: u64, error: AppError) -> AppError {
+    partial_stream_fault(
+        "nack_partial",
+        format!("释放中途失败：已确认释放 {released} 条，其余请重新加载后再释放（已释放的持有者为空，不要重复勾选）"),
+        error,
+    )
+}
+
+/// XNACK，返回放回 PEL 的条数：不在 PEL 里的不计。已经没有持有者的照样计（再释放一次）。
+///
+/// 成功后这些消息没有持有者、最后投递时间置 0（之后任何认领都能立刻拿到），排到 PEL 头部优先再投递；
+/// 不从 PEL 移除。组或 key 不存在报 `NOGROUP`（`translate_group_error`）。
+pub async fn stream_nack(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    group_base64: &str,
+    ids: &[String],
+    mode: StreamNackMode,
+) -> AppResult<u64> {
+    let group = decode_arg(group_base64)?;
+    let commands = build_xnack_chunks(key, &group, mode, ids)?;
+    if commands.is_empty() {
+        return Ok(0);
+    }
+    let runtime = writable_runtime(state, connection_id, "XNACK").await?;
+    capabilities::require(&runtime, CapabilityId::Xnack)?;
+    let result = {
+        let mut executor = runtime.executor.lock().await;
+        send_stream_chunks(
+            &mut executor,
+            commands,
+            0,
+            add_count,
+            translate_group_error,
+            |released, error| partial_nack_fault(*released, error),
+        )
+        .await
+    };
+    // 第一块的「不认识这条命令」原样穿过 translate_group_error，在这里降级；之后的块失败已经是 nack_partial
+    capabilities::guard(state, connection_id, &runtime, CapabilityId::Xnack, result)
 }
 
 /* ── 按定位符重取完整值 ───────────────────────────────── */
@@ -4101,6 +4391,197 @@ mod tests {
             "NOGROUP No such key 'events' or consumer group 'nope'",
         ));
         assert_eq!(error.payload().code, "redis.stream_no_group");
+    }
+
+    /* ── 恢复与清理（XAUTOCLAIM、XNACK） ──────────────── */
+
+    #[test]
+    fn xautoclaim_sends_count_and_justid_after_the_start() {
+        let command = build_xautoclaim("events", &[0xff, b'g'], &[0x1f, 0x8b], 60_000, "0-0", 37);
+        assert_eq!(
+            arg_bytes(&command),
+            [
+                b"XAUTOCLAIM".to_vec(),
+                b"events".to_vec(),
+                vec![0xff, b'g'],
+                vec![0x1f, 0x8b],
+                b"60000".to_vec(),
+                b"0-0".to_vec(),
+                b"COUNT".to_vec(),
+                b"37".to_vec(),
+                b"JUSTID".to_vec()
+            ]
+        );
+    }
+
+    #[test]
+    fn xautoclaim_refuses_an_empty_consumer_a_partial_start_and_a_bad_limit() {
+        assert!(check_autoclaim(b"c", "0-0", 1).is_ok());
+        assert!(check_autoclaim(b"c", "1700000000000-5", MAX_AUTOCLAIM_LIMIT).is_ok());
+        let code = |result: AppResult<()>| result.expect_err("should fail").payload().code;
+        assert_eq!(
+            code(check_autoclaim(b"", "0-0", 10)),
+            "redis.stream_invalid_consumer"
+        );
+        for bad in ["", "0", "-", "+", "(1-1", "1-", "abc"] {
+            assert_eq!(
+                code(check_autoclaim(b"c", bad, 10)),
+                "redis.stream_invalid_id",
+                "{bad:?}"
+            );
+        }
+        for bad in [0, MAX_AUTOCLAIM_LIMIT + 1] {
+            assert_eq!(
+                code(check_autoclaim(b"c", "0-0", bad)),
+                "redis.stream_invalid_count",
+                "{bad}"
+            );
+        }
+    }
+
+    /// 7.0+ 三格（第三格是被清掉的悬空引用），6.2 两格；`JUSTID` 下第二格是一串 ID。
+    #[test]
+    fn xautoclaim_replies_have_two_or_three_parts() {
+        let ids = |items: &[&[u8]]| redis::Value::Array(items.iter().map(|id| bulk(id)).collect());
+        assert_eq!(
+            parse_xautoclaim(redis::Value::Array(vec![
+                bulk(b"3-1"),
+                ids(&[b"1-1"]),
+                ids(&[b"2-1"]),
+            ]))
+            .unwrap(),
+            AutoclaimRound {
+                next: "3-1".into(),
+                claimed: vec!["1-1".into()],
+                deleted: vec!["2-1".into()],
+            }
+        );
+        assert_eq!(
+            parse_xautoclaim(redis::Value::Array(vec![
+                bulk(b"0-0"),
+                ids(&[b"1-1", b"2-1"]),
+            ]))
+            .unwrap(),
+            AutoclaimRound {
+                next: "0-0".into(),
+                claimed: vec!["1-1".into(), "2-1".into()],
+                deleted: Vec::new(),
+            }
+        );
+        // RESP3 下游标是 simple string 也认
+        let simple = parse_xautoclaim(redis::Value::Array(vec![
+            redis::Value::SimpleString("0-0".into()),
+            ids(&[]),
+            ids(&[]),
+        ]))
+        .unwrap();
+        assert_eq!(simple.next, "0-0");
+
+        for bad in [
+            redis::Value::Nil,
+            redis::Value::Array(vec![bulk(b"0-0")]),
+            redis::Value::Array(vec![bulk(b"0-0"), ids(&[]), ids(&[]), ids(&[])]),
+            redis::Value::Array(vec![redis::Value::Nil, ids(&[])]),
+            // 不带 JUSTID 时第二格是整条消息，这里不该出现
+            redis::Value::Array(vec![
+                bulk(b"0-0"),
+                redis::Value::Array(vec![redis::Value::Array(vec![bulk(b"1-1")])]),
+            ]),
+        ] {
+            assert!(parse_xautoclaim(bad.clone()).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_autoclaim_failure_after_some_rounds_reports_what_was_claimed() {
+        let done = StreamAutoclaimResult {
+            claimed: vec!["1-1".into(), "2-1".into()],
+            deleted: vec!["3-1".into()],
+            next: "4-1".into(),
+        };
+        let payload = partial_autoclaim_fault(&done, command_failed("timed out")).payload();
+        assert_eq!(payload.code, "redis.stream_autoclaim_partial");
+        assert!(
+            payload
+                .message
+                .contains("已确认认领 2 条、清理悬空引用 1 条"),
+            "{}",
+            payload.message
+        );
+        assert_eq!(
+            payload.detail.as_deref(),
+            Some("Redis command failed：timed out")
+        );
+    }
+
+    #[test]
+    fn xnack_writes_mode_then_ids_numids_in_every_chunk() {
+        assert!(
+            build_xnack_chunks("events", b"g", StreamNackMode::Fail, &[])
+                .unwrap()
+                .is_empty()
+        );
+        let chunks =
+            build_xnack_chunks("events", &[0xff, b'g'], StreamNackMode::Fatal, &ids(1_001))
+                .unwrap();
+        assert_eq!(chunks.len(), 2);
+        for (command, count) in chunks.iter().zip([1_000usize, 1]) {
+            let args = arg_bytes(command);
+            assert_eq!(
+                args[..6],
+                [
+                    b"XNACK".to_vec(),
+                    b"events".to_vec(),
+                    vec![0xff, b'g'],
+                    b"FATAL".to_vec(),
+                    b"IDS".to_vec(),
+                    count.to_string().into_bytes()
+                ]
+            );
+            // 不带 RETRYCOUNT / FORCE：ID 之后什么都没有
+            assert_eq!(args.len(), 6 + count);
+        }
+        assert_eq!(arg_bytes(&chunks[1])[6], b"1000-0");
+        for (mode, token) in [
+            (StreamNackMode::Silent, "SILENT"),
+            (StreamNackMode::Fail, "FAIL"),
+        ] {
+            let command = &build_xnack_chunks("events", b"g", mode, &ids(1)).unwrap()[0];
+            assert_eq!(arg_bytes(command)[3], token.as_bytes());
+        }
+        assert_eq!(
+            write_fault(
+                build_xnack_chunks("events", b"g", StreamNackMode::Silent, &ids(10_001))
+                    .map(|_| redis::cmd("PING"))
+            ),
+            "redis.stream_too_many_ids"
+        );
+        assert_eq!(
+            write_fault(
+                build_xnack_chunks("events", b"g", StreamNackMode::Silent, &["5".to_string()])
+                    .map(|_| redis::cmd("PING"))
+            ),
+            "redis.stream_invalid_id"
+        );
+    }
+
+    #[test]
+    fn nack_mode_deserializes_the_lowercase_wire_shape() {
+        for (wire, mode) in [
+            (r#""silent""#, StreamNackMode::Silent),
+            (r#""fail""#, StreamNackMode::Fail),
+            (r#""fatal""#, StreamNackMode::Fatal),
+        ] {
+            assert_eq!(serde_json::from_str::<StreamNackMode>(wire).unwrap(), mode);
+        }
+        assert!(serde_json::from_str::<StreamNackMode>(r#""FATAL""#).is_err());
+        let payload = partial_nack_fault(3, command_failed("timed out")).payload();
+        assert_eq!(payload.code, "redis.stream_nack_partial");
+        assert!(
+            payload.message.contains("已确认释放 3 条"),
+            "{}",
+            payload.message
+        );
     }
 
     #[test]

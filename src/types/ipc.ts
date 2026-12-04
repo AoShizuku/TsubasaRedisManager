@@ -199,6 +199,8 @@ export const CAPABILITY_IDS = {
   hashFieldTtl: 'hashFieldTtl',
   hashSetEx: 'hashSetEx',
   xpendingIdle: 'xpendingIdle',
+  xautoclaim: 'xautoclaim',
+  xnack: 'xnack',
 } as const
 export type CapabilityId = (typeof CAPABILITY_IDS)[keyof typeof CAPABILITY_IDS]
 
@@ -514,6 +516,22 @@ export interface StreamPendingEntry {
    */
   deliveries: number
 }
+
+/** `redis_stream_autoclaim` 的结果。 */
+export interface StreamAutoclaimResult {
+  /** 认领到的 ID。 */
+  claimed: string[]
+  /** 条目已不存在、被服务端顺手从 PEL 清掉的 ID（7.0 起；6.2 恒空）。 */
+  deleted: string[]
+  /** 下一次从哪里接着扫；`'0-0'` 表示扫完了。 */
+  next: string
+}
+
+/**
+ * XNACK 的模式，只差在投递次数：`silent` 减一（撤销这次投递），`fail` 不变，
+ * `fatal` 置为 `LLONG_MAX`（永久失败的标记）。
+ */
+export type StreamNackMode = 'silent' | 'fail' | 'fatal'
 
 /** `redis_get_stream_pending` 的查询：ID 区间 + 筛选，改筛选即重读。 */
 export interface StreamPendingQuery {

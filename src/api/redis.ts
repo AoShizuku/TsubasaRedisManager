@@ -25,9 +25,11 @@ import type {
   MemoryAnalysisTaskOptions,
   RedisText,
   ServerMemory,
+  StreamAutoclaimResult,
   StreamConsumer,
   StreamFieldInput,
   StreamGroup,
+  StreamNackMode,
   StreamPage,
   StreamPendingEntry,
   StreamPendingQuery,
@@ -524,6 +526,39 @@ export function claimStreamPending(
   ids: string[],
 ): Promise<string[]> {
   return call('redis_stream_claim', { connectionId, key, groupBase64, consumerBase64, minIdleMs, ids })
+}
+
+/**
+ * XAUTOCLAIM … JUSTID：从 `start`（从头是 `'0-0'`）起扫组的 PEL，把闲置至少 `minIdleMs` 的认领给
+ * `consumerBase64`（不存在会被建出来），不递增投递次数。至多认领 `limit` 条（上限 10000），一次调用的轮数有上限；
+ * `next` 不是 `'0-0'` 时从它接着做。依赖能力 xautoclaim。组或 key 不存在报 `redis.stream_no_group`，
+ * 中途失败报 `redis.stream_autoclaim_partial`。
+ */
+export function autoclaimStreamPending(
+  connectionId: string,
+  key: string,
+  groupBase64: string,
+  consumerBase64: string,
+  minIdleMs: number,
+  start: string,
+  limit: number,
+): Promise<StreamAutoclaimResult> {
+  return call('redis_stream_autoclaim', { connectionId, key, groupBase64, consumerBase64, minIdleMs, start, limit })
+}
+
+/**
+ * XNACK：把这些消息放回组的 PEL、清掉持有者、最后投递时间置 0，投递次数按 `mode` 改。
+ * 返回放回的条数，不在 PEL 里的不计。依赖能力 xnack。ID 上限与分块同 `ackStreamPending`；
+ * 组或 key 不存在报 `redis.stream_no_group`，中途失败报 `redis.stream_nack_partial`。
+ */
+export function nackStreamPending(
+  connectionId: string,
+  key: string,
+  groupBase64: string,
+  ids: string[],
+  mode: StreamNackMode,
+): Promise<number> {
+  return call('redis_stream_nack', { connectionId, key, groupBase64, ids, mode })
 }
 
 /**

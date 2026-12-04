@@ -18,6 +18,7 @@ Start-Process "doc\fe_ref\index.html"
 | `05-key-viewers.html` | 六种 Key 类型 + CLI 的显示样式（点标签切换）；ZSET 标签内含 TTL 编辑浮层 |
 | `06-tree-modes.html` | 紧凑路径（单链合并）、分段命中、缩进参考线，以及主区的 Key 浏览器分析表 |
 | `07-hyperloglog.html` | HyperLogLog 查看器（STRING 子形态）：基数仪表盘 + 结构查看器（头部染色解析 + 寄存器热力图 / 原始 hex），损坏态为同一查看器的降级（点标签切换） |
+| `08-bitmap.html` | Bitmap 模式（未实现，见 [backlog](../backlog.md)「Bitmap」）：StringViewer 的「位图」查看模式，网格可交互；页头可切换可写 / 只读会话 |
 | `assets/tokens.css` | 设计令牌，可直接搬进 Vue 工程的 `:root` |
 | `assets/ui.css` | 原型组件样式 |
 | `assets/proto.js` | 图标 sprite、标签切换、缩放控制（仅原型用） |

@@ -7,9 +7,15 @@ import {
   formatInactive,
   groupNamed,
   isFatalDeliveries,
+  isReleasedEntry,
+  MAX_AUTOCLAIM_LIMIT,
   minIdleOf,
+  NACK_MODES,
+  nackShortfallNote,
+  parseAutoclaimLimit,
   parseClaimIdle,
   parseIdleFilter,
+  parseMinIdle,
   pendingTotal,
   positionArg,
   readPositionEffect,
@@ -139,6 +145,53 @@ describe('shortfall notes', () => {
     const claim = claimShortfallNote(1_200)
     expect(claim).toContain('另外 1,200 条')
     for (const cause of ['已被确认', '被别人认领', '条目已被删除']) expect(claim).toContain(cause)
+  })
+})
+
+describe('isReleasedEntry', () => {
+  it('reads the -1 idle that XPENDING reports after XNACK', () => {
+    expect(isReleasedEntry({ idleMs: -1 })).toBe(true)
+    expect(isReleasedEntry({ idleMs: 0 })).toBe(false)
+    expect(isReleasedEntry({ idleMs: 12_000 })).toBe(false)
+  })
+})
+
+describe('parseMinIdle', () => {
+  it('requires a value: 0 claims everything and has to be written out', () => {
+    expect(parseMinIdle('', 60_000)).toEqual({ ok: false, reason: '要填最小闲置时间' })
+    expect(parseMinIdle('0', 60_000)).toEqual({ ok: true, ms: 0 })
+    expect(parseMinIdle(' 5 ', 60_000)).toEqual({ ok: true, ms: 300_000 })
+  })
+
+  it('rejects fractions, negatives and unsafe products', () => {
+    for (const text of ['-1', '1.5', '1e3', 'abc', '9'.repeat(16)]) {
+      expect(parseMinIdle(text, 3_600_000).ok).toBe(false)
+    }
+  })
+})
+
+describe('parseAutoclaimLimit', () => {
+  it('accepts 1 … the backend limit', () => {
+    expect(parseAutoclaimLimit('1')).toEqual({ ok: true, value: 1 })
+    expect(parseAutoclaimLimit(String(MAX_AUTOCLAIM_LIMIT))).toEqual({ ok: true, value: MAX_AUTOCLAIM_LIMIT })
+  })
+
+  it('rejects 0, over the limit and non-integers', () => {
+    for (const text of ['', '0', String(MAX_AUTOCLAIM_LIMIT + 1), '1.5', '-3', 'x']) {
+      expect(parseAutoclaimLimit(text).ok).toBe(false)
+    }
+  })
+})
+
+describe('NACK_MODES', () => {
+  it('lists the three modes in the order of the dialog, each saying what happens to the delivery count', () => {
+    expect(NACK_MODES.map((mode) => mode.value)).toEqual(['silent', 'fail', 'fatal'])
+    for (const mode of NACK_MODES) expect(mode.effect).toContain('投递次数')
+  })
+
+  it('reports a shortfall only when something was not in the PEL', () => {
+    expect(nackShortfallNote(0)).toBeNull()
+    expect(nackShortfallNote(2)).toContain('另外 2 条')
   })
 })
 

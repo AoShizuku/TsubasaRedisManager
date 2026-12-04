@@ -1,13 +1,14 @@
 # Stream 查看器
 
-覆盖：`src/components/keys/viewers/StreamViewer.vue`、`src/components/keys/viewers/StreamGroupsPanel.vue`、`src/components/dialogs/StreamAddDialog.vue`、`src/components/dialogs/StreamTrimDialog.vue`、`src/components/dialogs/StreamClaimDialog.vue`、`src/components/dialogs/StreamGroupCreateDialog.vue`、`src/components/dialogs/StreamGroupSetIdDialog.vue`、`src/lib/streamWrite.ts`、`src/lib/streamGroups.ts`、`src/lib/format.ts`（`formatDuration`）、`src/components/keys/KeyTab.vue`（`onChanged`、`onChangedInPlace`、`vanished`）、`src/styles/table.css`（`.stream-fields`、`.stream-groups-error`、`.sg-*`）、`src/styles/keywrite.css`（`.streamtrim-*`、`.streamclaim-*`、`.streamgroup-*`）
+覆盖：`src/components/keys/viewers/StreamViewer.vue`、`src/components/keys/viewers/StreamGroupsPanel.vue`、`src/components/dialogs/StreamAddDialog.vue`、`src/components/dialogs/StreamTrimDialog.vue`、`src/components/dialogs/StreamClaimDialog.vue`、`src/components/dialogs/StreamConsumerPicker.vue`、`src/components/dialogs/StreamAutoclaimDialog.vue`、`src/components/dialogs/StreamNackDialog.vue`、`src/components/dialogs/StreamGroupCreateDialog.vue`、`src/components/dialogs/StreamGroupSetIdDialog.vue`、`src/lib/streamWrite.ts`、`src/lib/streamGroups.ts`、`src/lib/format.ts`（`formatDuration`）、`src/components/keys/KeyTab.vue`（`onChanged`、`onChangedInPlace`、`vanished`）、`src/styles/table.css`（`.stream-fields`、`.stream-groups-error`、`.sg-*`）、`src/styles/keywrite.css`（`.streamtrim-*`、`.streamclaim-*`、`.streamautoclaim-*`、`.streamnack-*`、`.streamgroup-*`）
 
 条目按 ID 区间分页，端点与 `XREVRANGE` 的反序由后端处理，见 [backend/ipc-contract](../backend/ipc-contract.md)
 「参数形状按分页语义」。三个写命令（`XADD` / `XDEL` / `XTRIM`）的后端约定见同文「Stream 写命令」，
 消费组页用的四个读命令见同文「Stream 消费组读取」，确认与认领（`XACK` / `XCLAIM`）见同文「Stream 确认与认领」，
-组管理（`XGROUP CREATE` / `DESTROY` / `SETID` / `DELCONSUMER`）见同文「Stream 组管理」。
+组管理（`XGROUP CREATE` / `DESTROY` / `SETID` / `DELCONSUMER`）见同文「Stream 组管理」，批量认领闲置消息与释放
+（`XAUTOCLAIM` / `XNACK`）见同文「Stream 恢复」。
 
-写入口（追加消息、裁剪、删除勾选，消费组页的确认、认领与组管理）在只读会话下置灰并写明「该连接为只读模式」，不隐藏；
+写入口（追加消息、裁剪、删除勾选，消费组页的确认、认领、释放、批量认领与组管理）在只读会话下置灰并写明「该连接为只读模式」，不隐藏；
 只读依据只认会话，见 [backend/sessions](../backend/sessions.md)「只读属于会话」。
 
 ## 字段级选中
@@ -95,6 +96,8 @@
   按闲置时间筛时没有命令能直接回答，不给 M 而不是给一个错的。
 - 投递次数达到 `Number.MAX_SAFE_INTEGER` 时写「永久失败」：那是 `XNACK FATAL` 的标记 `LLONG_MAX`，
   到 JS 里已经失真，显示出来的数字是错的。
+- 被释放（`XNACK`）、还没被人认领的条目，服务端回的持有者是空串、闲置是 `-1`（`isReleasedEntry`）。
+  持有者写「无持有者（已释放）」、闲置写「可立即认领」，都是灰色界面字体：说状态，不显示一个空名字和「0 毫秒」。
 - 时长用 `formatDuration`：两级单位、向下取整（闲置只增不减，读数是「至少这么久」），用界面字体加
   `tabular-nums`——它带中文单位，不是数据。组名、消费者名、ID 是数据，等宽。
 - 表的 rowKey 是 ID，带复选框列，勾选之后的确认与认领见「确认与认领」。
@@ -115,9 +118,10 @@
 这张表没有「当前行」（点行不做任何事），勾选集合是唯一的选择状态。
 
 - **改筛选、刷新、换组、回到未选中都清空勾选**（PEL 表换了一批），「加载更多」不清。
-- 有勾选时表下方出现 `.dt-bulkbar`：「已选 N 条」「仅限已加载的 N 条」、「认领给…」、`dangerSolid` 的「确认 N 条」、「取消选择」。
-  只读会话下勾选照常可用，两个写按钮置灰并写「该连接为只读模式」。一次至多 `MAX_PEL_WRITE_IDS` 条（与后端同一个上限）。
-- 两个操作都只发勾中的 ID，按表里的顺序；确认框与对话框里列出的 ID 与屏幕一致。
+- 有勾选时表下方出现 `.dt-bulkbar`：「已选 N 条」「仅限已加载的 N 条」、「认领给…」、「释放…」（见「释放」）、
+  `dangerSolid` 的「确认 N 条」、「取消选择」。只读会话下勾选照常可用，写按钮置灰并写「该连接为只读模式」。
+  一次至多 `MAX_PEL_WRITE_IDS` 条（与后端同一个上限）。
+- 这些操作都只发勾中的 ID，按表里的顺序；确认框与对话框里列出的 ID 与屏幕一致。
 
 ### 确认
 
@@ -133,7 +137,8 @@
 「认领给…」打开 `StreamClaimDialog`（骨架同「裁剪」：失败写在对话框里、不关窗）。打开时把勾中的行与当前组拍成快照：
 对话框开着时表可能被重读，它要的是打开时勾的那些。
 
-- **目标消费者**二选一：已有的（下拉，带各自的待确认数，默认选一个不持有这些消息的——认领给原持有者只是把闲置清零），
+- **目标消费者**二选一（`StreamConsumerPicker`，与「批量认领闲置消息」共用）：已有的（下拉，带各自的待确认数，
+  默认选一个不持有这些消息的——认领给原持有者只是把闲置清零），
   或新名字（服务端会建出这个消费者）。新名字按 UTF-8 编码成 base64 发出，不 trim：首尾空格也是名字的一部分；
   和已有消费者字节相同时提示「会认领给它」。空名字不能提交（服务端真的会建出一个叫空串的消费者）。
 - **最小闲置时间**（毫秒）默认是勾选行里读取时看到的最小闲置（`minIdleOf`），旁边写出换算后的时长，并解释这是一道
@@ -156,6 +161,52 @@
 | 认领 | 已被确认；读取之后被重新投递或被别人认领（闲置清零，不满足最小闲置）；条目已被删除 |
 
 失败（确认的失败只发通知）时同「删除勾选的条目」：发送前就被拒的不重读，其余整体重读——后端分块发，中途失败时前面的块已经生效。
+
+## 恢复
+
+两个操作都改 PEL，成功后同样走 `reloadAfterWrite`，失败的处理同「认领」（`pelDialogFailed`：组或 key 不在了关窗走
+「并发与失效」，发送前就被拒的——含能力不足 `redis.capability_unsupported`——什么都不做，其余重读、对话框留着）。
+
+### 批量认领闲置消息
+
+组详情头的「认领闲置消息…」打开 `StreamAutoclaimDialog`：按闲置时间扫**整个组**的 PEL（`XAUTOCLAIM … JUSTID`），
+不看勾选。PEL 有几十万条时不可能先勾再认领，这是「某个消费者挂了，把它手上积压的转给别人」的那条路。
+
+- 依赖能力 `xautoclaim`：不可用时入口置灰，悬停原样显示后端的 `reason`（挂在外层，禁用的按钮收不到悬停）。
+- **目标消费者**同「认领」（`StreamConsumerPicker`），默认选第一个已有的。
+- **最小闲置时间必填**（数字 + 秒 / 分钟 / 小时，`parseMinIdle`）：填 0 会把正在被处理的消息也抢过来，
+  原持有者处理完再确认时消息已经在别人手里，所以要用户自己写出来；填 0 时说明里写出这个后果。
+  被释放过的消息不论闲置多久都会被认领，说明里也写。
+- **最多认领条数**默认 1000，上限 `MAX_AUTOCLAIM_LIMIT`（与后端相同）。
+- 一次执行后对话框**不关**，结果写在对话框里：「已认领 N 条」，有悬空引用被清掉时加一句「清理了 M 条已删除消息的悬空引用」
+  （7.0 起服务端扫到条目已被删除的引用会顺手从 PEL 清掉）。后端回的 `next` 不是 `0-0` 时说明「还没扫完」，
+  执行按钮变成「继续」，从 `next` 接着扫；扫完后按钮是「从头再扫一遍」。数字是这一轮扫描（同一个条件下的「继续」）的累计；
+  **改了目标或最小闲置时间就从头算**——换了条件是另一次扫描，接着旧游标扫会漏掉前面那段。改最多认领条数不影响进度。
+- 每执行一次都重读：持有者与闲置时间都变了。组在这期间没了就关窗。
+- 页脚写「持有者与闲置时间改变，投递次数不变」，命令形状 `XAUTOCLAIM <key> <组> <消费者> <最小闲置> <游标> COUNT 100 JUSTID`
+  并注明是循环、至多认领多少条。执行按钮 `primary`：认领不丢数据。
+
+### 释放
+
+待确认勾选条的「释放…」打开 `StreamNackDialog`（`XNACK`）。依赖能力 `xnack`（Redis 8.8 起）：不可用时置灰，悬停原样显示 `reason`。
+打开时把勾中的行与当前组拍成快照，理由同「认领」。
+
+三种模式只差在投递次数，选项下面写出它变成多少（`NACK_MODES`）：
+
+| 选项 | 模式 | 投递次数 | 执行按钮 |
+|---|---|---|---|
+| 释放，不计为失败 | `silent` | 减一，撤销这次投递 | `primary`「释放 N 条」 |
+| 释放，计为一次失败（默认） | `fail` | 不变 | `primary`「释放 N 条」 |
+| 标记为永久失败 | `fatal` | 置为最大值，表里显示「永久失败」 | `dangerSolid`「标记 N 条为永久失败」，选项名用危险色 |
+
+- 默认「计为一次失败」：三者里唯一不改投递次数的。投递次数是死信判断的依据，改它要用户自己选。
+- 「三种都会」一节写共同效果：清掉持有者；最后投递时间置 0，之后任何认领都能立刻拿到，不论最小闲置时间；
+  排到待确认列表的头部、优先被再次投递；不从待确认列表移除，消息本身也不删。
+- 页脚写「不在待确认列表里的不计」，命令形状 `XNACK <key> <组> <模式> IDS <N> <N 个 ID>`。
+- 返回数小于勾选数时 `warn` 说出差额（`nackShortfallNote`）：不在待确认列表里的不计，多半是刚被别处确认了。
+  已经释放过、还没人认领的再释放一次照样计。
+- 后端中途失败（`redis.stream_nack_partial`）时重读；重复释放不是无害的——「不计为失败」每次都会再减一次投递次数，
+  文案提示重新加载后只勾没释放的（已释放的持有者为空）。
 
 ## 组管理
 
@@ -343,11 +394,11 @@ Hash / List / Set / ZSet 删到空，key 随之消失，KeyTab 重取元信息�
   核对只能逐条比内容。与 List 追加（`push_list_item`）一致。显式 ID 重试是安全的，第二次会被判为过小。
 - **`<ms>-*` 半自动 ID、`XADD` 内联裁剪、`NOMKSTREAM`、`XTRIM LIMIT`。** 没有用户；它们要新版本服务端，
   按规则不预先登记能力（[backend/capabilities](../backend/capabilities.md)「不做」）。
-- **PEL 的恢复清理**（`XAUTOCLAIM`、`XNACK`、确认并删除）。见
+- **确认并删除、带引用策略的删除与裁剪**（`XACKDEL` / `XDELEX`，8.2）。见
   [backlog](../backlog.md)「Stream 的消费组与 PEL 只能去 CLI 管」，设计在 [proposals/stream-groups](../proposals/stream-groups.md)。
 - **从 PEL 行跳到条目**：PEL 里的 ID 可能早已不在已加载的条目页里，跳过去要按 ID 重新定位分页。
-- **`XCLAIM` 的 `IDLE` / `TIME` / `RETRYCOUNT` / `FORCE` / `LASTID`**：文档标明是内部参数，见
-  [backend/ipc-contract](../backend/ipc-contract.md)「Stream 确认与认领」。
+- **`XCLAIM` 的 `IDLE` / `TIME` / `RETRYCOUNT` / `FORCE` / `LASTID`、`XNACK` 的 `RETRYCOUNT` / `FORCE`**：文档标明是内部参数，见
+  [backend/ipc-contract](../backend/ipc-contract.md)「Stream 确认与认领」「Stream 恢复」。
 - **`XGROUP CREATECONSUMER`**：认领给一个新名字时 `XCLAIM` 自己会建；一个空消费者没有用处。
 - **`SETID` / 建组的 `ENTRIESREAD`**：它是服务端算 `lag` 用的内部状态，手填只会把 `lag` 算错。
 - **建组的 `MKSTREAM`**：查看器开着说明 key 在；key 刚被别处删掉时报错，不悄悄建一个空 Stream。

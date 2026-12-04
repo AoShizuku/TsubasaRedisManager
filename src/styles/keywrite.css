@@ -31,9 +31,10 @@
 .keywrite-bytes .field-err { margin-top: 3px; }
 
 /* ============================================================
-   Stream 追加消息 / 裁剪 / 认领 / 新建消费组 / 设置读取位置对话框（StreamAddDialog、StreamTrimDialog、
-   StreamClaimDialog、StreamGroupCreateDialog、StreamGroupSetIdDialog）
-   骨架与上面相同；裁剪多一行「方式」下的试算说明，认领与两个组管理对话框借用同一套单选说明。
+   Stream 追加消息 / 裁剪 / 认领 / 批量认领 / 释放 / 新建消费组 / 设置读取位置对话框（StreamAddDialog、
+   StreamTrimDialog、StreamClaimDialog、StreamAutoclaimDialog、StreamNackDialog、StreamGroupCreateDialog、
+   StreamGroupSetIdDialog）
+   骨架与上面相同；裁剪多一行「方式」下的试算说明，认领、释放与两个组管理对话框借用同一套单选说明。
    ============================================================ */
 
 /* 试算与能力说明挂在单选项下面，左缩进对齐单选框之后的文字（14px 圆点 + 8px 间距）。 */
@@ -50,6 +51,12 @@
 /* 最小闲置时间那一行没有单选框，说明不缩进 */
 .streamclaim-idle-note { margin-left: 0; }
 
-/* 设置读取位置（StreamGroupSetIdDialog）：「后果」一节是正文，不是灰色注脚 —— 这几句话就是确认的内容。
+/* 批量认领闲置消息（StreamAutoclaimDialog）：结果横幅里一句一行。 */
+.streamautoclaim-result { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+
+/* 释放（StreamNackDialog）：「标记为永久失败」是危险项，选项名用危险色，执行按钮随之变成 dangerSolid。 */
+.streamnack-fatal { color: var(--danger); }
+
+/* 设置读取位置（StreamGroupSetIdDialog）与释放（StreamNackDialog）：「后果」「共同效果」一节是正文，不是灰色注脚 —— 这几句话就是确认的内容。
    ID 是数据（等宽），长 ID 换行而不是撑宽对话框。 */
 .streamgroup-effect { margin: 0 0 6px; font-size: var(--fs-12); color: var(--fg-2); overflow-wrap: anywhere; }

@@ -4,9 +4,11 @@ import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import Seg from '@/components/ui/Seg.vue'
 import VirtualTable, { type Column } from '@/components/ui/VirtualTable.vue'
+import StreamAutoclaimDialog from '@/components/dialogs/StreamAutoclaimDialog.vue'
 import StreamClaimDialog from '@/components/dialogs/StreamClaimDialog.vue'
 import StreamGroupCreateDialog from '@/components/dialogs/StreamGroupCreateDialog.vue'
 import StreamGroupSetIdDialog from '@/components/dialogs/StreamGroupSetIdDialog.vue'
+import StreamNackDialog from '@/components/dialogs/StreamNackDialog.vue'
 import { toFault, type AppFault } from '@/api/invoke'
 import {
   ackStreamPending,
@@ -26,7 +28,9 @@ import {
   groupNamed,
   IDLE_UNITS,
   isFatalDeliveries,
+  isReleasedEntry,
   MAX_PEL_WRITE_IDS,
+  nackShortfallNote,
   parseIdleFilter,
   PENDING_PAGE,
   pendingTotal,
@@ -39,12 +43,18 @@ import {
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
-import type { StreamConsumer, StreamGroup, StreamPendingEntry, StreamPendingSummary } from '@/types/ipc'
+import type {
+  StreamConsumer,
+  StreamGroup,
+  StreamNackMode,
+  StreamPendingEntry,
+  StreamPendingSummary,
+} from '@/types/ipc'
 
 /**
- * Stream 的消费组页：组表 + 选中组的详情（消费者、待确认消息），待确认消息上的确认与认领，
- * 以及组管理（新建、设置读取位置、删除组、删除消费者）。
- * 见 doc/frontend/stream-viewer.md「消费组页」「确认与认领」「组管理」。
+ * Stream 的消费组页：组表 + 选中组的详情（消费者、待确认消息），待确认消息上的确认、认领与释放，
+ * 批量认领闲置消息，以及组管理（新建、设置读取位置、删除组、删除消费者）。
+ * 见 doc/frontend/stream-viewer.md「消费组页」「确认与认领」「恢复」「组管理」。
  *
  * 组表的状态归 StreamViewer：条目页删除与裁剪前要重读它来写警告。这里只读 `groupsState`，
  * 刷新时调 `reloadGroups`；选中的组与详情是这一页自己的。
@@ -118,7 +128,13 @@ const consumerColumns: Column[] = [
 const pendingColumns: Column[] = [
   { key: 'id', label: 'ID', width: 200 },
   { key: 'consumer', label: '持有者', grow: true },
-  { key: 'idle', label: '闲置', width: 130, align: 'right', title: '距这条消息上次被投递' },
+  {
+    key: 'idle',
+    label: '闲置',
+    width: 130,
+    align: 'right',
+    title: '距这条消息上次被投递或认领。被释放（XNACK）的写「可立即认领」',
+  },
   { key: 'deliveries', label: '投递次数', width: 100, align: 'right' },
 ]
 
@@ -181,6 +197,13 @@ const idleBlocked = computed(() =>
   capabilityBlockedReason(sessions.sessions.get(props.sessionId)?.capabilities, 'xpendingIdle'),
 )
 const idleFilter = computed(() => parseIdleFilter(idleText.value, idleUnit.value))
+/** 批量认领与释放各自依赖一项能力；不可用时入口置灰，原因原样用后端的 reason。 */
+const autoclaimBlocked = computed(() =>
+  capabilityBlockedReason(sessions.sessions.get(props.sessionId)?.capabilities, 'xautoclaim'),
+)
+const nackBlocked = computed(() =>
+  capabilityBlockedReason(sessions.sessions.get(props.sessionId)?.capabilities, 'xnack'),
+)
 /** 生效的最小闲置时间。不可用时不带：能力在运行时降级后，已填的值不能再发出去。 */
 const minIdleMs = computed(() => (idleBlocked.value || !idleFilter.value.ok ? null : idleFilter.value.ms))
 const holderBase64 = computed(() => (holder.value === '' ? null : holder.value))
@@ -472,17 +495,74 @@ async function onClaimed(ids: string[], consumer: string) {
   ui.notify(note ? 'warn' : 'ok', `已把 ${formatCount(ids.length)} 条消息认领给「${consumer}」`, note ?? undefined)
 }
 
-/** 对话框里已经写出了错误；这里只管失效与重读。 */
-async function onClaimFailed(code: string) {
-  const target = claimTarget.value
-  if (!target) return
+/**
+ * 改 PEL 的对话框（认领、批量认领、释放）失败：对话框里已经写出了错误，这里只管失效与重读。
+ * 组或 key 不在了就关窗走失效路径；其余可能已经写了一部分，重读，对话框留着可以重试。
+ */
+async function pelDialogFailed(code: string, group: StreamGroup, close: () => void) {
   if (code === STREAM_NO_GROUP || code === STREAM_KEY_MISSING) {
-    claimTarget.value = null
+    close()
     await handleGone(code)
     return
   }
-  // 可能已经认领了一部分：重读，对话框留着可以重试
-  if (!REJECTED_BEFORE_PEL_WRITE.has(code)) void reloadAfterWrite(base64Of(target.group.name), textOf(target.group.name))
+  if (!REJECTED_BEFORE_PEL_WRITE.has(code)) void reloadAfterWrite(base64Of(group.name), textOf(group.name))
+}
+
+function onClaimFailed(code: string) {
+  const target = claimTarget.value
+  if (target) void pelDialogFailed(code, target.group, () => (claimTarget.value = null))
+}
+
+/* ── 恢复：释放（XNACK）与批量认领闲置消息（XAUTOCLAIM） ── */
+
+/** 释放对话框打开时的快照，理由同 `claimTarget`。 */
+const nackTarget = shallowRef<{ group: StreamGroup; entries: StreamPendingEntry[] } | null>(null)
+
+function openNack() {
+  const group = selectedGroup.value
+  if (props.readonly || nackBlocked.value || !group) return
+  const entries = checkedEntries.value
+  if (!entries.length || tooMany(entries.length, '释放')) return
+  nackTarget.value = { group, entries }
+}
+
+async function onNacked(released: number, mode: StreamNackMode) {
+  const target = nackTarget.value
+  nackTarget.value = null
+  if (!target) return
+  if (!(await reloadAfterWrite(base64Of(target.group.name), textOf(target.group.name)))) return
+  const note = nackShortfallNote(target.entries.length - released)
+  const title =
+    mode === 'fatal'
+      ? `已把 ${formatCount(released)} 条消息标记为永久失败`
+      : `已释放 ${formatCount(released)} 条消息`
+  ui.notify(note ? 'warn' : 'ok', title, note ?? undefined)
+}
+
+function onNackFailed(code: string) {
+  const target = nackTarget.value
+  if (target) void pelDialogFailed(code, target.group, () => (nackTarget.value = null))
+}
+
+/** 批量认领对话框的组：它扫的是整个组的 PEL，不看勾选。对话框执行后不关（可能要「继续」）。 */
+const autoclaimTarget = shallowRef<StreamGroup | null>(null)
+
+function openAutoclaim() {
+  const group = selectedGroup.value
+  if (props.readonly || autoclaimBlocked.value || !group) return
+  autoclaimTarget.value = group
+}
+
+/** 每执行一次就重读：持有者与闲置时间都变了。组在这期间没了就关窗（`reloadAfterWrite` 已经通知）。 */
+async function onAutoclaimed() {
+  const target = autoclaimTarget.value
+  if (!target) return
+  if (!(await reloadAfterWrite(base64Of(target.name), textOf(target.name)))) autoclaimTarget.value = null
+}
+
+function onAutoclaimFailed(code: string) {
+  const target = autoclaimTarget.value
+  if (target) void pelDialogFailed(code, target, () => (autoclaimTarget.value = null))
 }
 
 /* ── 组管理 ───────────────────────────────────────────── */
@@ -789,7 +869,11 @@ const cappedGroupsHeight = computed(
             </template>
           </span>
           <span class="spacer" />
-          <!-- 组级操作。入口是普通样式，危险色留给确认框里真正执行的按钮 -->
+          <!-- 组级操作。入口是普通样式，危险色留给确认框里真正执行的按钮。
+               能力不可用时置灰，原因原样用后端的 reason；title 挂在外层，禁用的按钮收不到悬停 -->
+          <span class="sg-gate" :title="readonly ? '该连接为只读模式' : (autoclaimBlocked ?? '按闲置时间把整个组的待确认消息转给一个消费者')">
+            <Btn size="sm" :disabled="readonly || !!autoclaimBlocked" @click="openAutoclaim">认领闲置消息…</Btn>
+          </span>
           <Btn
             size="sm"
             :disabled="readonly || groupBusy"
@@ -949,8 +1033,17 @@ const cappedGroupsHeight = computed(
             selectable
           >
             <template #id="{ row }"><span class="k">{{ row.id }}</span></template>
-            <template #consumer="{ row }"><span class="v">{{ textOf(row.consumer) }}</span></template>
-            <template #idle="{ row }"><span class="sg-reading num">{{ formatDuration(row.idleMs) }}</span></template>
+            <!-- 被 XNACK 释放的：持有者是空串、闲置是 -1，说状态而不是显示一个空名字和「0 毫秒」 -->
+            <template #consumer="{ row }">
+              <span v-if="isReleasedEntry(row) && textOf(row.consumer) === ''" class="sg-reading is-dim">无持有者（已释放）</span>
+              <span v-else class="v">{{ textOf(row.consumer) }}</span>
+            </template>
+            <template #idle="{ row }">
+              <span v-if="isReleasedEntry(row)" class="sg-reading is-dim" title="最后投递时间被置 0：任何认领都能立刻拿到它">
+                可立即认领
+              </span>
+              <span v-else class="sg-reading num">{{ formatDuration(row.idleMs) }}</span>
+            </template>
             <template #deliveries="{ row }">
               <!-- XNACK FATAL 的标记是 LLONG_MAX，到 JS 已经失真：说状态，不显示一个错的数字 -->
               <span v-if="isFatalDeliveries(row.deliveries)" class="sg-fatal" title="已被标记为永久失败（XNACK FATAL）">
@@ -973,6 +1066,9 @@ const cappedGroupsHeight = computed(
             >
               认领给…
             </Btn>
+            <span class="sg-gate" :title="readonly ? '该连接为只读模式' : (nackBlocked ?? undefined)">
+              <Btn size="sm" :disabled="readonly || acking || !!nackBlocked" @click="openNack">释放…</Btn>
+            </span>
             <Btn
               size="sm"
               variant="dangerSolid"
@@ -1000,6 +1096,26 @@ const cappedGroupsHeight = computed(
       @close="claimTarget = null"
       @claimed="onClaimed"
       @failed="onClaimFailed"
+    />
+    <StreamNackDialog
+      v-if="nackTarget"
+      :session-id="sessionId"
+      :key-name="keyName"
+      :group-name="nackTarget.group.name"
+      :entries="nackTarget.entries"
+      @close="nackTarget = null"
+      @released="onNacked"
+      @failed="onNackFailed"
+    />
+    <StreamAutoclaimDialog
+      v-if="autoclaimTarget"
+      :session-id="sessionId"
+      :key-name="keyName"
+      :group-name="autoclaimTarget.name"
+      :consumers="consumers"
+      @close="autoclaimTarget = null"
+      @done="onAutoclaimed"
+      @failed="onAutoclaimFailed"
     />
     <StreamGroupCreateDialog
       v-if="createOpen"

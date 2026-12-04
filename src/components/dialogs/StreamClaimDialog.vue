@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
+import StreamConsumerPicker from './StreamConsumerPicker.vue'
 import { claimStreamPending } from '@/api/redis'
 import { toFault } from '@/api/invoke'
 import { formatCount, formatDuration } from '@/lib/format'
-import { base64FromText, base64Of, textOf } from '@/lib/redisText'
-import { minIdleOf, parseClaimIdle } from '@/lib/streamGroups'
+import { base64Of, textOf } from '@/lib/redisText'
+import { minIdleOf, parseClaimIdle, type ConsumerTarget } from '@/lib/streamGroups'
 import { useSessionsStore } from '@/stores/sessions'
 import type { RedisText, StreamConsumer, StreamPendingEntry } from '@/types/ipc'
 
@@ -46,30 +47,18 @@ const idsPreview = computed(() => {
 /* ── 目标消费者 ───────────────────────────────────────── */
 
 /**
- * 默认选一个不持有这些消息的已有消费者：认领给原持有者只是把闲置清零。
+ * 默认选一个不持有这些消息的已有消费者（`StreamConsumerPicker` 的 `avoid`）：认领给原持有者只是把闲置清零。
  * 都是持有者（或只有一个消费者）时退回第一个；没有消费者时默认「新名字」。
  */
 const holders = new Set(props.entries.map((entry) => base64Of(entry.consumer)))
-const initial = props.consumers.find((consumer) => !holders.has(base64Of(consumer.name))) ?? props.consumers[0]
-const mode = ref<'existing' | 'new'>(initial ? 'existing' : 'new')
-const existing = ref(initial ? base64Of(initial.name) : '')
-const newName = ref('')
-
-/** 新名字按 UTF-8 编码发出去；和已有消费者的名字字节相同时，就是认领给它。 */
-const sameAsExisting = computed(() => {
-  if (mode.value !== 'new' || newName.value === '') return null
-  const encoded = base64FromText(newName.value)
-  return props.consumers.find((consumer) => base64Of(consumer.name) === encoded) ?? null
-})
-
-const target = computed<{ base64: string; label: string } | null>(() => {
-  if (mode.value === 'existing') {
-    const consumer = props.consumers.find((candidate) => base64Of(candidate.name) === existing.value)
-    return consumer ? { base64: existing.value, label: textOf(consumer.name) } : null
-  }
-  // 不 trim：名字是字节，首尾空格也是名字的一部分
-  return newName.value === '' ? null : { base64: base64FromText(newName.value), label: newName.value }
-})
+const target = ref<ConsumerTarget | null>(null)
+// 按名字比：失败后父组件重读消费者列表，选择器会重新给出一个同名的对象，那不是用户改了目标，错误要留着
+watch(
+  () => target.value?.base64,
+  () => {
+    error.value = ''
+  },
+)
 
 /* ── 最小闲置时间 ─────────────────────────────────────── */
 
@@ -140,48 +129,7 @@ async function submit() {
 
         <div class="form-sec">
           <div class="cap">认领给</div>
-
-          <label class="pop-opt">
-            <span
-              class="radio"
-              :class="{ on: mode === 'existing', 'streamtrim-radio-off': !consumers.length }"
-              @click="consumers.length && (mode = 'existing')"
-            />
-            <span :class="{ muted: !consumers.length }">已有的消费者</span>
-            <span class="select grow">
-              <select
-                v-model="existing"
-                class="input mono streamclaim-select"
-                aria-label="已有的消费者"
-                :disabled="!consumers.length"
-                @focus="mode = 'existing'"
-              >
-                <option v-for="consumer in consumers" :key="base64Of(consumer.name)" :value="base64Of(consumer.name)">
-                  {{ textOf(consumer.name) }}（待确认 {{ formatCount(consumer.pending) }}）
-                </option>
-              </select>
-              <span class="caret"><Icon name="chevron-down" :size="12" /></span>
-            </span>
-          </label>
-          <p v-if="!consumers.length" class="streamtrim-note">这个组还没有消费者</p>
-
-          <label class="pop-opt">
-            <span class="radio" :class="{ on: mode === 'new' }" @click="mode = 'new'" />
-            <span>新名字</span>
-            <input
-              v-model="newName"
-              class="input mono grow"
-              spellcheck="false"
-              placeholder="消费者名"
-              aria-label="新的消费者名"
-              @focus="mode = 'new'"
-              @input="error = ''"
-            />
-          </label>
-          <p v-if="mode === 'new'" class="streamtrim-note">
-            <template v-if="sameAsExisting">已有同名的消费者，会认领给它。</template>
-            <template v-else>服务端会建出这个消费者。名字按 UTF-8 编码，首尾空格也算在名字里。</template>
-          </p>
+          <StreamConsumerPicker v-model="target" :consumers="consumers" :avoid="holders" />
         </div>
 
         <div class="form-sec">

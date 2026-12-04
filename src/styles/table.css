@@ -145,6 +145,8 @@ button.dt-fttl:hover { background: var(--bg-active); }
 .sg-idle .input { height: var(--h-ctl-sm); }
 .sg-blocked { font-size: var(--fs-11); color: var(--fg-4); min-width: 0;
               overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 包住可能被能力挡住的按钮，承载悬停说明（禁用的按钮收不到悬停）；inline-flex 不多出行高 */
+.sg-gate { display: inline-flex; flex: none; }
 /* XNACK FATAL 的标记：状态词，界面字体 */
 .sg-fatal { font-size: var(--fs-11); font-weight: 500; color: var(--warn); white-space: nowrap; }
 

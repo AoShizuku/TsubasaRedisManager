@@ -2,7 +2,7 @@ import type { AppFault } from '@/api/invoke'
 import { base64Of } from './redisText'
 import { formatCount, formatDuration } from './format'
 import { compareStreamIds, parseStreamId } from './streamWrite'
-import type { StreamGroup, StreamPendingEntry, StreamPendingSummary } from '@/types/ipc'
+import type { StreamGroup, StreamNackMode, StreamPendingEntry, StreamPendingSummary } from '@/types/ipc'
 
 /**
  * Stream 消费组页的纯函数与共享类型。见 doc/frontend/stream-viewer.md「消费组页」。
@@ -34,6 +34,14 @@ export const PENDING_PAGE = 200
  */
 export function isFatalDeliveries(deliveries: number): boolean {
   return deliveries >= Number.MAX_SAFE_INTEGER
+}
+
+/**
+ * 被 `XNACK` 释放过、还没被人认领的条目：最后投递时间被置 0，`XPENDING` 的闲置回 -1，持有者是空串。
+ * 正常的闲置不会是负数，所以负数就是这个状态。
+ */
+export function isReleasedEntry(entry: Pick<StreamPendingEntry, 'idleMs'>): boolean {
+  return entry.idleMs < 0
 }
 
 /**
@@ -90,16 +98,25 @@ export function parseIdleFilter(text: string, unitMs: number): IdleFilter {
 export const MAX_PEL_WRITE_IDS = 10_000
 
 /**
- * 这些错误在发出任何 XACK / XCLAIM 之前就被拒了：服务端什么都没变，表仍然准确，不必重读。
+ * 这些错误在发出任何 XACK / XCLAIM / XAUTOCLAIM / XNACK 之前就被拒了（能力不足要么是入口守卫拦下，
+ * 要么是服务端不认这条命令），服务端什么都没变，表仍然准确，不必重读。
  * 其余失败（含中途失败、超时）都可能已经写了一部分，要整体重读。
  */
 export const REJECTED_BEFORE_PEL_WRITE: ReadonlySet<string> = new Set([
   'redis.stream_too_many_ids',
   'redis.stream_invalid_id',
   'redis.stream_invalid_consumer',
+  'redis.stream_invalid_count',
+  'redis.capability_unsupported',
   'redis.readonly_write_rejected',
   'redis.connection_not_found',
 ])
+
+/** 认领的目标消费者：发给后端的 `base64` 与界面上的显示名。 */
+export interface ConsumerTarget {
+  base64: string
+  label: string
+}
 
 /**
  * 认领对话框默认的最小闲置时间：勾选行里读取时看到的最小闲置。
@@ -134,6 +151,66 @@ export function ackShortfallNote(missing: number): string | null {
 export function claimShortfallNote(missing: number): string | null {
   if (missing <= 0) return null
   return `另外 ${formatCount(missing)} 条没有认领到：可能已被确认，或在读取之后被重新投递、被别人认领（闲置时间因此清零，不满足最小闲置时间），也可能条目已被删除。`
+}
+
+/* ── 恢复：批量认领闲置消息（XAUTOCLAIM）与释放（XNACK） ── */
+
+/** 一次批量认领最多认领的条数，与后端 `values::MAX_AUTOCLAIM_LIMIT` 相同。 */
+export const MAX_AUTOCLAIM_LIMIT = 10_000
+/** 批量认领的游标回到它表示 PEL 扫完了；也是从头扫的起点。 */
+export const AUTOCLAIM_DONE = '0-0'
+
+/**
+ * 批量认领的最小闲置时间 → 毫秒。**必填**：0 会把正在被处理的消息也抢过来，要用户自己写出来；
+ * 只认非负整数，同 `parseIdleFilter`。
+ */
+export function parseMinIdle(text: string, unitMs: number): ClaimIdle {
+  const trimmed = text.trim()
+  if (trimmed === '') return { ok: false, reason: '要填最小闲置时间' }
+  if (!/^[0-9]+$/.test(trimmed)) return { ok: false, reason: '最小闲置时间要填非负整数' }
+  const ms = Number(trimmed) * unitMs
+  if (!Number.isSafeInteger(ms)) return { ok: false, reason: '最小闲置时间太大' }
+  return { ok: true, ms }
+}
+
+export type AutoclaimLimit = { ok: true; value: number } | { ok: false; reason: string }
+
+/** 最多认领条数：1 … `MAX_AUTOCLAIM_LIMIT` 的整数。 */
+export function parseAutoclaimLimit(text: string): AutoclaimLimit {
+  const trimmed = text.trim()
+  const reason = `最多认领条数要填 1 至 ${formatCount(MAX_AUTOCLAIM_LIMIT)} 之间的整数`
+  if (!/^[0-9]+$/.test(trimmed)) return { ok: false, reason }
+  const value = Number(trimmed)
+  if (value < 1 || value > MAX_AUTOCLAIM_LIMIT) return { ok: false, reason }
+  return { ok: true, value }
+}
+
+/**
+ * 释放的三种模式，只差在投递次数。文案方向见 doc/frontend/stream-viewer.md「释放」：
+ * 按投递次数判断死信的消费者看到的是投递次数，所以每一项都写出它变成多少。
+ */
+export const NACK_MODES: readonly { value: StreamNackMode; label: string; effect: string }[] = [
+  {
+    value: 'silent',
+    label: '释放，不计为失败',
+    effect: '投递次数减一，撤销这次投递：像从没投递过一样。',
+  },
+  {
+    value: 'fail',
+    label: '释放，计为一次失败',
+    effect: '投递次数不变：这次投递算数，按投递次数判断死信的消费者会把它计入重试。',
+  },
+  {
+    value: 'fatal',
+    label: '标记为永久失败',
+    effect: '投递次数置为最大值（表里显示「永久失败」）：按投递次数判断死信的消费者会把它当成已超过任何重试上限。',
+  },
+]
+
+/** 释放数少于勾选数时，差额是怎么来的。XNACK 只认 PEL 里还在的（已经释放过的照样计）。 */
+export function nackShortfallNote(missing: number): string | null {
+  if (missing <= 0) return null
+  return `另外 ${formatCount(missing)} 条已经不在待确认列表里：可能刚被别处确认，没有释放。`
 }
 
 /* ── 组管理 ───────────────────────────────────────────── */

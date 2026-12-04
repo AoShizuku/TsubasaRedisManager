@@ -80,7 +80,14 @@ const scriptingBlocked = computed(() =>
   capabilityBlockedReason(destination.value?.capabilities, 'scripting')
   ?? (cloning.value ? capabilityBlockedReason(source.value?.capabilities, 'scripting') : null),
 )
-const canSubmit = computed(() => !!source.value && !busy.value && !running.value && !written.value && !uncertain.value && !destination.value?.readonly && !scriptingBlocked.value)
+/**
+ * 源是二进制 key 时目标名不预填（`suggestedName`），这时的空名是「还没填」而不是「要克隆到空名 key」：
+ * 不给提交，提示换成「请输入文本目标名」。源是文本 key 时空名照旧合法。
+ */
+const needsTargetName = computed(() => target.value?.mode === 'clone' && isBinaryKey(target.value.key) && name.value === '')
+const canSubmit = computed(() => !!source.value && !busy.value && !running.value && !written.value && !uncertain.value && !destination.value?.readonly && !scriptingBlocked.value && !needsTargetName.value)
+/** 克隆任务快照里的目标名。目标名来自文本输入框，但快照是 `RedisText`，显示照常走 `keyLabel`。 */
+const jobTarget = computed(() => job.value ? keyId(job.value.targetKey) : null)
 /**
  * 克隆目标名的预填。目标名是文本输入框：源是二进制 key 时**不预填** ——
  * 预填 `keyLabel` 会把 `\xff` 当成四个字面字符写进去（doc/frontend/key-write-dialog.md「克隆的目标与过期时间」）。
@@ -317,9 +324,17 @@ async function submit() {
           <div class="field">
             <label for="keywrite-name">Key 名</label>
             <div class="field-ctl">
-              <input id="keywrite-name" ref="nameInput" v-model="name" class="input mono" spellcheck="false" />
+              <input
+                id="keywrite-name"
+                ref="nameInput"
+                v-model="name"
+                class="input mono"
+                spellcheck="false"
+                :placeholder="target?.mode === 'clone' && isBinaryKey(target.key) ? '新的 Key 名（文本）' : undefined"
+              />
             </div>
-            <p v-if="name === ''" class="field-hint">当前名称为空字符串，将创建空名称 Key。</p>
+            <p v-if="needsTargetName" class="field-hint">源 Key 是二进制，目标名不能沿用，请输入文本 Key 名。</p>
+            <p v-else-if="name === ''" class="field-hint">当前名称为空字符串，将创建空名称 Key。</p>
           </div>
         </div>
 
@@ -384,7 +399,10 @@ async function submit() {
             <span>{{ job.message }}</span>
             <span v-if="job.bytes !== null" class="muted num">{{ formatBytes(job.bytes) }}</span>
           </div>
-          <p class="field-hint">{{ job.targetName }} · <span class="mono">{{ job.targetKey }}</span></p>
+          <p v-if="jobTarget !== null" class="field-hint">
+            {{ job.targetName }} · <span class="mono">{{ keyLabel(jobTarget) }}</span>
+            <span v-if="isBinaryKey(jobTarget)" class="key-bin">二进制</span>
+          </p>
           <p v-if="running" class="field-hint">可关闭此窗口，稍后从状态栏「克隆任务」查看结果。</p>
         </div>
       </div>

@@ -74,7 +74,8 @@ Redis 连接、协议细节与长耗时任务都在后端。
 
 树与数据表的行高在 `tokens.css`（`--h-tree`、`--h-row`，随密度切换）和虚拟化的 JS 常量
 （`KeyTree.vue`、`VirtualTable.vue` 里的 `ROW_HEIGHT`）里各有一份。虚拟化必须在 JS 里
-知道行高，**改一处要改两处**。
+知道行高，**改一处要改两处**。位图网格同理：`--bm-row-4` / `--bm-row-8` 对 `lib/bitmap.ts` 的 `BITMAP_ROW_HEIGHT`
+（[frontend/bitmap-mode](frontend/bitmap-mode.md)「网格」）。
 
 ### Monaco
 

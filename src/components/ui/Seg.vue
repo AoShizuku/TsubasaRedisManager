@@ -8,6 +8,8 @@ export interface SegOption<T extends string> {
   label: string
   icon?: IconName
   title?: string
+  /** 置灰。原因写在 `title` 里 —— 灰着却不说为什么，用户只会以为是 bug */
+  disabled?: boolean
 }
 
 defineProps<{ options: SegOption<string>[] }>()
@@ -23,6 +25,7 @@ const model = defineModel<string>({ required: true })
       role="radio"
       :aria-checked="model === option.value"
       :title="option.title"
+      :disabled="option.disabled"
       :class="{ 'is-active': model === option.value }"
       @click="model = option.value"
     >

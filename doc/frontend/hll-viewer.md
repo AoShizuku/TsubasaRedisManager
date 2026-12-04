@@ -13,6 +13,7 @@ HLL 的 `TYPE` 就是 `string`。不单独识别的话，HLL key 会落进 Strin
 
 所以这个查看器首先是一次**防损坏**：识别出来，挡住裸编辑；其次才是把基数、结构这些真正有用的信息呈现出来。
 `KeyTab.vue` 在 StringViewer **之前**按 `meta.hll` 分发到 `HllViewer`——顺序反过来，就是把这条路径重新打开。
+StringViewer 的位图模式（[bitmap-mode](bitmap-mode.md)）也靠这个顺序：HLL key 到不了那里，逐位 `SETBIT` 同样是裸改字节。
 
 ## 定位：string 的子形态
 

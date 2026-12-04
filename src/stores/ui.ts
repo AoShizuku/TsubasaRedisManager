@@ -5,11 +5,21 @@ import type { KeyScope } from '@/lib/keyScope'
 
 export type ToastKind = 'ok' | 'warn' | 'danger' | 'info'
 
+/**
+ * 通知上的一个动作，目前只有位图翻转的「撤销」用它。
+ * 点了就执行并关掉这条通知；没点就随通知一起过期 —— 撤销不是承诺，是顺手的出口。
+ */
+export interface ToastAction {
+  label: string
+  run: () => void
+}
+
 export interface Toast {
   id: number
   kind: ToastKind
   text: string
   detail: string | null
+  action: ToastAction | null
 }
 
 export type SettingsSection =
@@ -105,13 +115,24 @@ export const useUiStore = defineStore('ui', () => {
     section: 'general',
   })
 
-  function notify(kind: ToastKind, text: string, detail: string | null = null) {
+  function notify(
+    kind: ToastKind,
+    text: string,
+    detail: string | null = null,
+    action: ToastAction | null = null,
+  ) {
     const id = (toastId += 1)
-    toasts.value.push({ id, kind, text, detail })
-    // 危险级别的消息不自动消失：用户需要时间读完错误详情
+    toasts.value.push({ id, kind, text, detail, action })
+    // 危险级别的消息不自动消失：用户需要时间读完错误详情。
+    // 带动作的多留一会儿：读完再决定点不点「撤销」，4 秒不够
     if (kind !== 'danger') {
-      window.setTimeout(() => dismiss(id), 4200)
+      window.setTimeout(() => dismiss(id), action ? 8000 : 4200)
     }
+  }
+
+  function runAction(toast: Toast) {
+    dismiss(toast.id)
+    toast.action?.run()
   }
 
   /** 统一的错误落地口：把 AppFault 的 code/detail 一并带给用户。 */
@@ -289,6 +310,7 @@ export const useUiStore = defineStore('ui', () => {
     notify,
     notifyError,
     dismiss,
+    runAction,
     openConnectionDialog,
     closeConnectionDialog,
     openSettings,

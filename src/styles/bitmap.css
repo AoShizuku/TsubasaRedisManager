@@ -1,0 +1,91 @@
+/* ── 位图模式（StringViewer）────────────────────────────
+   网格 + 选中位详情 + 底部状态行。视觉规格见 doc/fe_ref/08-bitmap.html，
+   规则见 doc/frontend/bitmap-mode.md。1 是数据不是强调：中性深灰；
+   选中、命中、hex 联动一律 --accent；不用类型色，不用红。 */
+
+.bm { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative;
+      background: var(--bg-app); }
+.bm[data-per="4"] { --bm-per: 4; --bm-row: var(--bm-row-4); --bm-cw: var(--bm-cell-w-4); --bm-ch: var(--bm-cell-h-4);
+                    --bm-cg: var(--bm-cell-gap-4); --bm-bg: var(--bm-byte-gap-4); }
+.bm[data-per="8"] { --bm-per: 8; --bm-row: var(--bm-row-8); --bm-cw: var(--bm-cell-w-8); --bm-ch: var(--bm-cell-h-8);
+                    --bm-cg: var(--bm-cell-gap-8); --bm-bg: var(--bm-byte-gap-8); }
+
+.bm-jump { flex: none; width: 210px; }
+.bm-win { font-size: var(--fs-11); color: var(--fg-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bm-count { font-size: var(--fs-11); color: var(--fg-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bm-count b { color: var(--fg); font-weight: 600; }
+.bm-label { font-size: var(--fs-11); color: var(--fg-3); white-space: nowrap; }
+
+/* 列头与行用同一套列宽，否则 +0 / +1 对不上字节 */
+.bm-head { flex: none; height: 24px; display: flex; align-items: center; padding: 0 14px;
+           background: var(--bg-subtle); border-bottom: 1px solid var(--bd);
+           font-size: var(--fs-10); color: var(--fg-4); }
+.bm-scroll { flex: 1; min-height: 0; overflow: auto; position: relative; outline: none; }
+.bm-scroll:focus-visible { box-shadow: inset var(--ring); }
+.bm-rows { position: relative; }
+.bm-row { position: absolute; left: 0; right: 0; height: var(--bm-row); display: flex; align-items: center;
+          padding: 0 14px; }
+.bm-row:hover { background: var(--bg-subtle); }
+.bm-loading .bm-rows { opacity: .5; }
+
+/* offset 最大 4,294,967,295：13 个字符 */
+.bm-off  { width: 96px; flex: none; text-align: right; padding-right: 8px; }
+.bm-boff { width: 84px; flex: none; text-align: right; padding-right: 14px; }
+.bm-row .bm-off, .bm-row .bm-boff { font-family: var(--ff-mono-user); font-size: var(--fs-11);
+                                    font-variant-numeric: tabular-nums; }
+.bm-row .bm-off  { color: var(--fg-3); }
+.bm-row .bm-boff { color: var(--fg-4); }
+.bm-bits { display: flex; gap: var(--bm-bg); flex: none; }
+/* 定宽：值末尾不满一行时 hex 列不跟着左移 */
+.bm-row .bm-bits, .bm-head .bm-bits { width: calc((var(--bm-cw) * 8 + var(--bm-cg) * 7) * var(--bm-per)
+                                            + var(--bm-bg) * (var(--bm-per) - 1)); }
+.bm-byte { display: flex; gap: var(--bm-cg); flex: none; }
+.bm-head .bm-byte { width: calc(var(--bm-cw) * 8 + var(--bm-cg) * 7); }
+
+.bm-c { width: var(--bm-cw); height: var(--bm-ch); border-radius: 2px; background: var(--bg-active); flex: none;
+        display: flex; align-items: center; justify-content: center; font-family: var(--ff-mono-user);
+        font-size: var(--fs-10); font-style: normal; color: var(--fg-4); cursor: default; }
+.bm[data-per="8"] .bm-rows .bm-c { font-size: 0; }
+.bm-c.on { background: var(--fg-2); color: var(--bg-app); }
+.bm-c:hover { box-shadow: 0 0 0 1px var(--accent-bd); }
+.bm-c.cur { box-shadow: 0 0 0 2px var(--accent); position: relative; z-index: 1; }
+
+.bm-hex { margin-left: 16px; display: flex; gap: 5px; flex: none; font-family: var(--ff-mono-user);
+          font-size: var(--fs-11); color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.bm-hex span { padding: 0 1px; border-radius: 2px; }
+.bm-hex span.cur { background: var(--accent-weak); color: var(--accent); }
+.bm-head .bm-hex { font-family: var(--ff-ui-user); font-size: var(--fs-10); color: var(--fg-4); }
+
+.bm-tip { position: absolute; z-index: 5; pointer-events: none; padding: 4px 8px; border-radius: var(--r-4);
+          background: var(--fg); color: var(--bg-app); font-size: var(--fs-11); white-space: nowrap;
+          box-shadow: var(--sh-2); transform: translate(-50%, calc(-100% - 6px));
+          font-variant-numeric: tabular-nums; }
+.bm-tip .mono { font-size: var(--fs-11); }
+
+/* 选中位详情 */
+.bm-detail { flex: none; height: 58px; display: flex; align-items: center; gap: 18px; padding: 0 14px;
+             border-top: 1px solid var(--bd); background: var(--bg-subtle); }
+.bd-cap { font-size: var(--fs-10); color: var(--fg-4); }
+.bd-off { font-family: var(--ff-mono-user); font-size: var(--fs-16); font-weight: 600; line-height: 1.3;
+          font-variant-numeric: tabular-nums; }
+.bd-meta { font-size: var(--fs-11); color: var(--fg-2); line-height: 1.7; font-variant-numeric: tabular-nums; }
+.bd-meta .mono { font-size: var(--fs-11); }
+.bd-meta .bd-dim { color: var(--fg-4); }
+.bd-strip { display: flex; flex-direction: column; gap: 3px; }
+.bd-cells { display: flex; gap: 2px; align-items: center; }
+.bd-cells .bm-c { width: var(--bm-cell-detail); height: var(--bm-cell-detail); }
+.bd-cells .hx { margin-left: 8px; font-family: var(--ff-mono-user); font-size: var(--fs-11); color: var(--fg-2); }
+.bd-marks { display: flex; gap: 2px; }
+.bd-marks span { width: var(--bm-cell-detail); text-align: center; font-family: var(--ff-mono-user);
+                 font-size: var(--fs-10); color: var(--fg-4); }
+.bd-marks span.cur { color: var(--accent); font-weight: 600; }
+
+/* 底部状态行：上一个动作发了什么、扩展提示、键位说明 */
+.bm-foot { flex: none; height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 10px;
+           border-top: 1px solid var(--bd); font-size: var(--fs-11); color: var(--fg-3); white-space: nowrap; }
+.bm-foot .mono { font-size: var(--fs-11); color: var(--fg-2); }
+.bm-foot .bm-err { color: var(--danger); }
+.bm-foot .bm-note { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.bm-link { border: 0; background: transparent; padding: 0 2px; color: var(--accent); font-size: var(--fs-11);
+           font-weight: 500; cursor: pointer; }
+.bm-link:hover { text-decoration: underline; }

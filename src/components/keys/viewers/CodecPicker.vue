@@ -33,6 +33,11 @@ const props = defineProps<{
   source: RedisText
   /** 已经应用的解码链。空链 = 还没解过。 */
   chain: CodecChain
+  /**
+   * 整个选择器不适用时的原因（位图模式：读写的是服务端原始字节，不经过编解码）。
+   * 非空即置灰，原因进 title。
+   */
+  blocked?: string | null
 }>()
 
 /**
@@ -116,7 +121,9 @@ function reset() {
   <Menu align="start" :width="248">
     <template #trigger>
       <!-- 链条摆在按钮上：解了两层之后，"编码"两个字说不清现在看的是什么 -->
-      <Btn size="sm" icon="braces" :disabled="busy">{{ label }}</Btn>
+      <Btn size="sm" icon="braces" :disabled="busy || Boolean(blocked)" :title="blocked ?? undefined">
+        {{ label }}
+      </Btn>
     </template>
 
     <!-- 接不上下一步时整张菜单的解码项都不可用，理由说在最上面，不用逐项重复 -->

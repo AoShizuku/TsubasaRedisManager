@@ -39,6 +39,7 @@ const TASK_TYPE_LABEL: Record<string, string> = {
   import_commands: '导入命令',
   export_keys: '导出 Key',
   clone_key: '克隆 Key',
+  bitcount: '位图计数',
 }
 
 function taskLabel(taskType: string): string {

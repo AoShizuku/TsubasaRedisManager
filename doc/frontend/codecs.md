@@ -125,7 +125,8 @@ msgpack / protobuf 因此只能手点，见 [backlog](../backlog.md)「msgpack �
   旧值——那是界面在说「这就是库里的东西」，最难被怀疑的一种谎。层序也因此可以被断言。
 
 `CodecPicker` 是**受控组件**：链归调用方，因为保存要沿链反向 encode，那份状态必须待在有保存路径的
-一侧。抽屉换行时调用方重建链，按钮上不会留着上一行的 codec 名。
+一侧。抽屉换行时调用方重建链，按钮上不会留着上一行的 codec 名。整个选择器不适用时调用方传 `blocked`（原因进 title）：
+StringViewer 的位图模式读写服务端原始字节，不经过编解码，见 [bitmap-mode](bitmap-mode.md)「入口与模式切换」。
 
 `StringViewer` 的保存走 `encodeAlongChain`。**压缩类的链完全可编辑**（gzip 解开 → 改 JSON → 存回去
 仍然是 gzip），那是最常见的真实用例；不按链反向 encode 的话，解码后点保存会把明文写回去、覆盖掉原本

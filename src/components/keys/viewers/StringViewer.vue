@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import Seg from '@/components/ui/Seg.vue'
+import BitmapView from './BitmapView.vue'
 import CodecPicker from './CodecPicker.vue'
 import { getStringValue, setStringValue } from '@/api/redis'
 import {
@@ -37,7 +38,7 @@ import { useUiStore } from '@/stores/ui'
 import type { RedisText } from '@/types/ipc'
 
 const props = defineProps<{ sessionId: string; keyName: string; readonly: boolean }>()
-const emit = defineEmits<{ changed: [] }>()
+const emit = defineEmits<{ changed: []; changedInPlace: [] }>()
 
 const sessions = useSessionsStore()
 const settings = useSettingsStore()
@@ -98,10 +99,59 @@ const fallback = computed(() => {
   }
 })
 
-const modeOptions = [
+/*
+ * 位图不是 Monaco 的语言，所以是另一个状态 `mode`，不塞进 `language`。模式不持久化，
+ * 只活在这个标签页里。见 doc/frontend/bitmap-mode.md「入口与模式切换」。
+ */
+const mode = ref<'text' | 'bitmap'>('text')
+/** 位图模式下写过位：回到文本时整个值要重读，文本、解码链、二进制判定都按新值重来 */
+let bitmapWritten = false
+/** 位图读回的总长。文本模式量的是编辑器里那一层，位图看的是服务端原始字节 */
+const bitmapLength = ref<number | null>(null)
+
+const BITMAP_REASON = '位图按服务端原始字节解释，不经过编解码'
+
+const modeOptions = computed(() => [
   { value: 'plaintext', label: '纯文本' },
   { value: 'json', label: 'JSON' },
-]
+  {
+    value: 'bitmap',
+    label: '位图',
+    // 位图显示的是服务端的字节，不是编辑器里的文本：带着未保存的改动切过去，
+    // 屏幕上两边说的不是同一个值
+    disabled: dirty.value,
+    title: dirty.value
+      ? '编辑器里有未保存的改动：先保存，或刷新放弃改动，再切到位图'
+      : '把值的原始字节铺成位网格，逐位查看与修改',
+  },
+])
+
+const modeValue = computed({
+  get: () => (mode.value === 'bitmap' ? 'bitmap' : language.value),
+  set: (value: string) => {
+    if (value === 'bitmap') {
+      if (dirty.value) return
+      mode.value = 'bitmap'
+      return
+    }
+    language.value = value === 'json' ? 'json' : 'plaintext'
+    if (mode.value === 'bitmap') leaveBitmap()
+  },
+})
+
+function leaveBitmap() {
+  mode.value = 'text'
+  bitmapLength.value = null
+  if (bitmapWritten) {
+    bitmapWritten = false
+    void load()
+  }
+}
+
+function onBitmapWrite() {
+  bitmapWritten = true
+  emit('changedInPlace')
+}
 
 /* 动态 import 之间组件可能已经被卸载（快速切标签页），那时再 create 就会把一个
    编辑器实例连同它的 worker 一起漏掉。取值那条路现在也要看它 —— 并行之后
@@ -317,64 +367,88 @@ const saveTitle = computed(() => {
 
 <template>
   <div class="toolbar">
-    <Seg v-model="language" :options="modeOptions" />
+    <Seg v-model="modeValue" :options="modeOptions" />
     <!-- 编辑器就绪前这个按钮点下去是空转（`editor` 还是 null），而屏幕上摆着的
          是静态回退视图 —— 该禁用而不是假装能用 -->
     <Btn
       size="sm"
       icon="wand"
-      :disabled="language !== 'json' || !editorReady"
-      title="格式化 JSON"
+      :disabled="mode === 'bitmap' || language !== 'json' || !editorReady"
+      :title="mode === 'bitmap' ? '位图模式下不适用' : '格式化 JSON'"
       @click="editor?.format()"
     >
       格式化
     </Btn>
     <span class="vsep" />
-    <CodecPicker :source="codecSource" :chain="chain" @change="onChain" />
+    <CodecPicker
+      :source="codecSource"
+      :chain="chain"
+      :blocked="mode === 'bitmap' ? BITMAP_REASON : null"
+      @change="onChain"
+    />
 
     <span class="spacer" />
-    <span v-if="structReason" class="tag tag-accent">结构</span>
-    <span v-else-if="binary" class="tag tag-warn">二进制</span>
-    <span class="muted num" style="font-size: var(--fs-11)">{{ formatBytes(byteLength) }}</span>
-    <span class="vsep" />
-    <Btn
-      variant="primary"
-      size="sm"
-      icon="check"
-      :disabled="readonly || keepTtlBlocked !== null || truncated || binary || Boolean(structReason) || !dirty || saving"
-      :title="saveTitle"
-      @click="save"
-    >
-      保存
-    </Btn>
+    <template v-if="mode === 'bitmap'">
+      <span class="muted num" style="font-size: var(--fs-11)">{{ formatBytes(bitmapLength) }}</span>
+      <span class="vsep" />
+      <span class="muted" style="font-size: var(--fs-11)">逐位写入，无需保存</span>
+    </template>
+    <template v-else>
+      <span v-if="structReason" class="tag tag-accent">结构</span>
+      <span v-else-if="binary" class="tag tag-warn">二进制</span>
+      <span class="muted num" style="font-size: var(--fs-11)">{{ formatBytes(byteLength) }}</span>
+      <span class="vsep" />
+      <Btn
+        variant="primary"
+        size="sm"
+        icon="check"
+        :disabled="readonly || keepTtlBlocked !== null || truncated || binary || Boolean(structReason) || !dirty || saving"
+        :title="saveTitle"
+        @click="save"
+      >
+        保存
+      </Btn>
+    </template>
   </div>
+
+  <!-- 位图模式。编辑器区只是藏起（v-show）：Monaco 冷启动贵，来回切不该重建 -->
+  <BitmapView
+    v-if="mode === 'bitmap'"
+    :session-id="sessionId"
+    :key-name="keyName"
+    :readonly="readonly"
+    @changed-in-place="onBitmapWrite"
+    @length="bitmapLength = $event"
+  />
 
   <!-- 结构视图排在最前：此刻编辑器里根本不是这个 key 的字节，
        再提"值太大"或"不是 UTF-8"只会误导 -->
-  <div v-if="structReason" class="banner banner-warn" style="margin: 10px 14px 0">
-    <Icon name="alert-triangle" :size="16" />
-    <span>{{ structReason }}编辑器已切换为只读。</span>
-  </div>
+  <template v-if="mode === 'text'">
+    <div v-if="structReason" class="banner banner-warn" style="margin: 10px 14px 0">
+      <Icon name="alert-triangle" :size="16" />
+      <span>{{ structReason }}编辑器已切换为只读。</span>
+    </div>
 
-  <div v-else-if="truncated" class="banner banner-warn" style="margin: 10px 14px 0">
-    <Icon name="alert-triangle" :size="16" />
-    <span>
-      这个值太大，只显示了前 {{ formatBytes(byteLength) }}（共
-      {{ formatBytes(current.totalBytes ?? 0) }}）。为避免截断后保存把剩下的部分丢掉，
-      编辑器已切换为只读。
-    </span>
-  </div>
+    <div v-else-if="truncated" class="banner banner-warn" style="margin: 10px 14px 0">
+      <Icon name="alert-triangle" :size="16" />
+      <span>
+        这个值太大，只显示了前 {{ formatBytes(byteLength) }}（共
+        {{ formatBytes(current.totalBytes ?? 0) }}）。为避免截断后保存把剩下的部分丢掉，
+        编辑器已切换为只读。
+      </span>
+    </div>
 
-  <div v-else-if="binary" class="banner banner-warn" style="margin: 10px 14px 0">
-    <Icon name="alert-triangle" :size="16" />
-    <span>
-      {{ chain.steps.length ? '解出来的这一层' : '这个值' }}不是合法 UTF-8，上面显示的是十六进制。
-      照着这串十六进制保存等于把它当成值写进去，所以编辑器已切换为只读 ——
-      请再套一层编解码器，或改用命令行写入。
-    </span>
-  </div>
+    <div v-else-if="binary" class="banner banner-warn" style="margin: 10px 14px 0">
+      <Icon name="alert-triangle" :size="16" />
+      <span>
+        {{ chain.steps.length ? '解出来的这一层' : '这个值' }}不是合法 UTF-8，上面显示的是十六进制。
+        照着这串十六进制保存等于把它当成值写进去，所以编辑器已切换为只读 ——
+        请再套一层编解码器，或切到「位图」逐位修改，或改用命令行写入。
+      </span>
+    </div>
+  </template>
 
-  <div class="editor">
+  <div v-show="mode === 'text'" class="editor">
     <div ref="host" class="monaco-host" />
     <!-- 编辑器就绪前盖在它上面。从前这里只有一个「正在读取…」，而它盖住的大半
          是 Monaco 的冷启动 —— 分成两态之后，转圈的时候是真的在读 Redis，

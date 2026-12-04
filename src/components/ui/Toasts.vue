@@ -22,6 +22,9 @@ const ICON: Record<ToastKind, IconName> = {
         <div>{{ toast.text }}</div>
         <div v-if="toast.detail" class="toast-detail selectable">{{ toast.detail }}</div>
       </div>
+      <button v-if="toast.action" class="toast-action" @click="ui.runAction(toast)">
+        {{ toast.action.label }}
+      </button>
       <button class="btn btn-ghost btn-icon btn-sm" title="关闭" @click="ui.dismiss(toast.id)">
         <Icon name="x" :size="12" />
       </button>

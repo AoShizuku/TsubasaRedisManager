@@ -63,6 +63,7 @@ textarea.input { height: auto; padding: 7px 9px; line-height: 1.6; resize: verti
               display: inline-flex; align-items: center; gap: 5px; }
 .seg button:hover { color: var(--fg); }
 .seg button.is-active { background: #fff; color: var(--fg); box-shadow: var(--sh-1); }
+.seg button:disabled { color: var(--fg-4); cursor: default; }
 
 .radio { width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--bd-input);
          background: #fff; flex: none; }

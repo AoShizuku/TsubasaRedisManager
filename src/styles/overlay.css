@@ -94,6 +94,10 @@
 .toast svg { margin-top: 1px; flex: none; }
 .toast-detail { margin-top: 3px; font-family: var(--ff-mono-user); font-size: var(--fs-10);
                 opacity: .8; word-break: break-word; }
+/* 动作（撤销）是强调而不是危险：一律蓝色，见 doc/frontend/visual-language.md「Redis 红只用于品牌与危险」 */
+.toast-action { flex: none; height: 22px; padding: 0 6px; border: 0; border-radius: var(--r-4);
+                background: transparent; color: var(--accent); font-size: var(--fs-12); font-weight: 500; }
+.toast-action:hover { background: var(--accent-weak); }
 
 /* ── 设置窗 ─────────────────────────────────────────────── */
 .set-nav { width: 186px; flex: none; padding: 8px; border-right: 1px solid var(--bd); background: var(--bg-sidebar); overflow: auto; }

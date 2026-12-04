@@ -140,7 +140,7 @@ async function afterWrite() {
 /**
  * 两个写后事件的区别只在视图要不要重挂：
  * `changed` 递增 `revision`，视图整体重取，加载过的页和滚动位置全丢；
- * `changedInPlace` 是视图已经就地改好了自己的表（Stream 的 XDEL / XADD），
+ * `changedInPlace` 是视图已经就地改好了自己的表（Stream 的 XDEL / XADD、位图的 SETBIT），
  * 这里只转正、刷新元信息 —— 翻到第几页往往就是用户正在看的位置，重挂会把它扔掉。
  */
 async function onChanged() {
@@ -294,7 +294,7 @@ async function remove() {
     </div>
 
     <!-- HLL 在 StringViewer 之前分发：把一个 HLL 交给字符串编辑器，
-         等于把"裸编辑保存即损坏"的路径重新打开 -->
+         等于把"裸编辑保存即损坏"的路径重新打开 —— 位图模式的 SETBIT 也是那条路 -->
     <HllViewer
       v-if="meta.type.value === 'string' && meta.hll.value"
       :key="`hll-${revision}`"
@@ -310,6 +310,7 @@ async function remove() {
       :key-name="keyName"
       :readonly="readonly"
       @changed="onChanged"
+      @changed-in-place="onChangedInPlace"
     />
     <HashViewer
       v-else-if="meta.type.value === 'hash'"

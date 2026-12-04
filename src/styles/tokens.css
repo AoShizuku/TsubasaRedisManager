@@ -66,6 +66,16 @@
   --hx-bit-2: #fde8c8;  --hx-bit-3: #e9d5ff;
   --hx-miss-a: #111114; --hx-miss-b: #26262c;
 
+  /* ── 位图网格（StringViewer 的位图模式）─────────────────
+     每行 4 B / 8 B 两档。行高与 src/lib/bitmap.ts 的 BITMAP_ROW_HEIGHT 各登记一份，
+     改一处要改两处：虚拟化按 JS 常量算位置，CSS 按这里画行。 */
+  --bm-row-4: 26px;     --bm-row-8: 18px;
+  --bm-cell-w-4: 16px;  --bm-cell-w-8: 9px;    /* 格子宽 */
+  --bm-cell-h-4: 20px;  --bm-cell-h-8: 14px;   /* 格子高 */
+  --bm-cell-gap-4: 2px; --bm-cell-gap-8: 1px;  /* 字节内格间距 */
+  --bm-byte-gap-4: 10px; --bm-byte-gap-8: 5px; /* 字节间距 */
+  --bm-cell-detail: 18px;                      /* 详情里拆开的 8 格 */
+
   /* ── 排版 ──────────────────────────────────────────────── */
   --ff-ui: "Inter", "Inter Variable", "Segoe UI Variable Text", "Segoe UI",
            system-ui, -apple-system, "PingFang SC", "Microsoft YaHei UI",

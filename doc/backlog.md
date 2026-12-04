@@ -81,35 +81,10 @@ pickle 与 Java 序列化永远不进这条路（安全边界），界面上靠 
 参考：[Stream 幂等](https://redis.io/docs/latest/develop/data-types/streams/idempotency/)、
 [XREADGROUP](https://redis.io/docs/latest/commands/xreadgroup/)
 
-## Bitmap
+## ZSet 的 Geo 子模式
 
-*用 `SETBIT` 记的状态（某人本月的签到、一排功能开关）在 StringViewer 里只是一串不可见字节。
-想知道哪几位是 1，要么自己转 hex 心算——字节内 offset 0 是最高位，很容易数反——要么在 CLI
-一位一位敲 `GETBIT`。业务代码把位写偏一格这种 bug，不把整片位铺开根本看不出来。*
-
-Redis 官方明确 Bitmap 不是独立类型，而是对 String 的位操作解释
-（[文档](https://redis.io/docs/latest/develop/data-types/bitmaps/)）。做成 StringViewer 的「位图」模式：
-
-- 不自动识别——任意字符串都能解释成 bitmap，没有可靠魔数。
-- 分页读取小窗口（512–4096 字节）；不能把 256 KiB 窗口直接渲染成两百多万个 bit DOM。
-- 0/1 网格，行首显示 byte / bit offset；悬停显示 offset、所在字节与字节内下标；支持跳转。
-- 查找下一个 0/1：当前字节剩余的位本地查，查不到再从下一字节起 `BITPOS`（字节单位，
-  不需要 7.0 的 `BIT` 单位）；找 0 必须显式给 end，否则全 1 的值返回越界位置。
-- 窗口内计数对已读字节本地 popcount；全量 `BITCOUNT` 对大 key 可能阻塞，显式触发或走任务。
-- 单击只选中；翻转走按钮或 Space，即 `SETBIT`，写完可撤销。只读会话禁用。
-- 网格只画值里存在的位，误点不会扩展值。跳转框输入值之外的 offset 时，写明会补零扩展到多大，
-  确认后才 `SETBIT`；补零超过 1 MiB 走危险确认（一次分配、阻塞服务端）。扩展不能撤销缩回。
-
-提案见 [proposals/bitmap-mode](proposals/bitmap-mode.md)，原型见 [fe_ref/08-bitmap.html](fe_ref/08-bitmap.html)。
-
-不做：
-
-- 多 key `BITOP`——必须写目标 key，集群下要求同槽位（CROSSSLOT），大 key 阻塞主线程。
-  在 GUI 里为算一次交并集往库里写结果，没人敢用。
-- `BITFIELD` 位域读写——布局（`u4` / `i16`、起始 offset）不在数据里，每次都要用户声明，
-  用的人少；有真实场景再另起条目。
-
-同一思路以后可用于 ZSet 的 Geo 子模式。
+与 STRING 的位图模式（[frontend/bitmap-mode](frontend/bitmap-mode.md)）同一思路：Geo 不是独立类型，而是对 ZSet 分数的
+geohash 解释，可以做成 ZSetViewer 的显式查看模式，不自动识别、不加第七种类型。
 
 ## Redis 8 新类型与能力
 

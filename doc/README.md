@@ -50,6 +50,7 @@
 | `src/components/keys/viewers/HllViewer.vue`、`src/components/keys/KeyTab.vue`（HLL 分发、中性 tag、`HLL` 元信息格）、`src/styles/hll.css`、`src/styles/tokens.css`（`--hx-*`） | [frontend/hll-viewer](frontend/hll-viewer.md) |
 | `src/components/keys/viewers/StreamViewer.vue`、`src/components/dialogs/StreamAddDialog.vue`、`src/components/dialogs/StreamTrimDialog.vue`、`src/lib/streamWrite.ts`、`src/components/keys/KeyTab.vue`（`onChanged`、`onChangedInPlace`）、`src/styles/table.css`（`.stream-fields`、`.stream-groups-error`） | [frontend/stream-viewer](frontend/stream-viewer.md) |
 | `src-tauri/src/services/hll.rs`、`src-tauri/src/services/values.rs`（`get_hll_count`、`add_hll_elements`、`inspect_hll`、`HLL_INSPECT_FETCH_LIMIT`）、`src-tauri/src/services/connection.rs`（`get_key_meta` 的 HLL 探针）、`src-tauri/src/services/readonly.rs`（`PFCOUNT`）、`src-tauri/src/models.rs`（`HllMeta`） | [backend/hll](backend/hll.md) |
+| `src/components/keys/viewers/BitmapView.vue`、`src/components/keys/viewers/StringViewer.vue`（位图模式）、`src/lib/bitmap.ts`、`src/styles/bitmap.css`、`src/styles/tokens.css`（`--bm-*`）、`src/stores/ui.ts`（`ToastAction`）、`src/components/ui/Toasts.vue` | [frontend/bitmap-mode](frontend/bitmap-mode.md) |
 | `src-tauri/src/services/executor.rs`、`src-tauri/src/services/task.rs`（`KeyBatch`、`ScanPage`、`scan_cluster_one_page`、`delete_key_chunk`、`apply_ttl_batch`、`dump_key_chunk`、分块常量）、`src-tauri/src/services/connection.rs`（`annotate_keys`、集群游标编解码、`scan_cluster_keys`） | [backend/cluster](backend/cluster.md) |
 
 ## 文档规范

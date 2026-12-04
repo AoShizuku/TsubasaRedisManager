@@ -402,7 +402,7 @@ function onCountClick(event: MouseEvent, row: Extract<SidebarRow, { kind: 'node'
 }
 
 /** 「扫描此前缀」禁用时说明为什么，与只读禁用项同一套 title 提示风格。 */
-function scanPrefixHint(sessionId: string, prefix: string | null | undefined): string | undefined {
+function scanPrefixHint(sessionId: string, prefix: KeyId | undefined): string | undefined {
   if (!prefix) return undefined
   const session = sessions.sessions.get(sessionId)
   if (session && session.searchStatus !== 'idle') return '搜索进行中，先退出搜索'
@@ -711,7 +711,7 @@ watch(
               </MenuItem>
               <MenuItem
                 icon="refresh"
-                :disabled="!sessions.canScanPrefix(row.sessionId, ctxSegment?.path ?? '')"
+                :disabled="!ctxSegment || !sessions.canScanPrefix(row.sessionId, ctxSegment.path)"
                 :title="scanPrefixHint(row.sessionId, ctxSegment?.path)"
                 @select="ctxSegment && sessions.scanPrefix(row.sessionId, ctxSegment.path)"
               >
@@ -753,7 +753,7 @@ watch(
             </MenuItem>
             <MenuItem
               icon="refresh"
-              :disabled="!sessions.canScanPrefix(row.sessionId, ctxSegment?.path ?? '')"
+              :disabled="!ctxSegment || !sessions.canScanPrefix(row.sessionId, ctxSegment.path)"
               :title="scanPrefixHint(row.sessionId, ctxSegment?.path)"
               @select="ctxSegment && sessions.scanPrefix(row.sessionId, ctxSegment.path)"
             >

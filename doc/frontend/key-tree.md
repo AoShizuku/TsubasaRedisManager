@@ -257,7 +257,8 @@ SCAN 是对整个 keyspace 的无序采样：每个文件夹的内容随全库�
 
 「扫描此前缀」完成后，该子树成为**权威视图**：计数摘掉 `+`，显示精确值（`isCountExact`）。
 
-- 权威集按**完整前缀**存（`authoritativePrefixes`），不按行索引：紧凑合并行裂开后行索引会错位，与展开态同一个道理。
+- 权威集按**完整前缀**存（`authoritativePrefixes`，存文件夹的 `path`，即 `textKeyId(前缀)`），
+  不按行索引：紧凑合并行裂开后行索引会错位，与展开态同一个道理。
   包含关系对子前缀成立——`user` 权威则 `user:profile` 也权威；判定逐级剥段查集合，只认整段边界，
   `user` 不会覆盖 `userx:1`（`isPrefixCovered`）。
 - 会话内存态，不持久化。作废时机：重新扫描、进搜索态、keyspace 版本号递增（批量操作改了一个范围，`invalidateKeyspace`）、

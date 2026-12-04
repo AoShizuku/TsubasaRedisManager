@@ -178,7 +178,7 @@ export const useSessionsStore = defineStore('sessions', () => {
   /** sessionId → 搜索任务挂载点。普通 Map，见 SearchRuntime 的说明。 */
   const searchRuntimes = new Map<string, SearchRuntime>()
   /** sessionId → prefix → 前缀扫描挂载点。普通 Map，理由同上。 */
-  const prefixRuntimes = new Map<string, Map<string, PrefixScanRuntime>>()
+  const prefixRuntimes = new Map<string, Map<KeyId, PrefixScanRuntime>>()
   /**
    * 「扫描类任务当前应当暂停」的期望态（窗口隐藏 = true，doc/frontend/key-tree.md「取消时机」）。
    * setSearchTasksPaused 的广播只够得着已有 taskId 的任务；启动 invoke
@@ -192,11 +192,12 @@ export const useSessionsStore = defineStore('sessions', () => {
    * 作废时机：rescan、进搜索态、keyspace 版本号变化、会话关闭；
    * 全局 scanComplete 后所有前缀天然权威，集合清空即可。
    * reactive：树上的计数要靠它摘 `+`。
+   * 存的是文件夹的 path（`textKeyId(前缀)`），与树节点的 path 直接比较。
    */
-  const authoritativePrefixes = reactive(new Map<string, Set<string>>())
-  /** 扫描进行中的前缀（计数位换 spinner 用）。与权威集分开存：
+  const authoritativePrefixes = reactive(new Map<string, Set<KeyId>>())
+  /** 扫描进行中的前缀（计数位换 spinner 用），同样存文件夹的 path。与权威集分开存：
       任务取消/失败要把进行中清干净，但绝不能置权威。 */
-  const scanningPrefixes = reactive(new Map<string, Set<string>>())
+  const scanningPrefixes = reactive(new Map<string, Set<KeyId>>())
   /**
    * 已知失效的 key（doc/frontend/key-tree.md「失效的 key 标灰」）：sessionId → key 名集合。
    * 由 key 标签页取元信息时发现 key 已不在而写入，树上那一行标灰而不是摘掉 ——
@@ -849,7 +850,7 @@ export const useSessionsStore = defineStore('sessions', () => {
 
   /* ── 前缀扫描与前缀权威（doc/frontend/key-tree.md「文件夹内搜索与前缀权威」）──────────── */
 
-  function prefixRuntimesOf(sessionId: string): Map<string, PrefixScanRuntime> {
+  function prefixRuntimesOf(sessionId: string): Map<KeyId, PrefixScanRuntime> {
     let runtimes = prefixRuntimes.get(sessionId)
     if (!runtimes) {
       runtimes = new Map()
@@ -859,12 +860,12 @@ export const useSessionsStore = defineStore('sessions', () => {
   }
 
   /** 取回 reactive 代理而不是刚 new 出来的裸 Set —— 对裸 Set 的改动不触发依赖。 */
-  function authoritySetOf(sessionId: string): Set<string> {
+  function authoritySetOf(sessionId: string): Set<KeyId> {
     if (!authoritativePrefixes.has(sessionId)) authoritativePrefixes.set(sessionId, new Set())
     return authoritativePrefixes.get(sessionId)!
   }
 
-  function scanningSetOf(sessionId: string): Set<string> {
+  function scanningSetOf(sessionId: string): Set<KeyId> {
     if (!scanningPrefixes.has(sessionId)) scanningPrefixes.set(sessionId, new Set())
     return scanningPrefixes.get(sessionId)!
   }
@@ -873,7 +874,7 @@ export const useSessionsStore = defineStore('sessions', () => {
    * 树上某个前缀的计数是否精确（可以摘 `+`）：全库扫完，或被权威集覆盖。
    * 覆盖对子前缀也成立：`user` 权威则 `user:profile` 也权威。
    */
-  function isCountExact(sessionId: string, path: string): boolean {
+  function isCountExact(sessionId: string, path: KeyId): boolean {
     const session = sessions.get(sessionId)
     if (!session) return false
     if (session.scanComplete) return true
@@ -882,7 +883,7 @@ export const useSessionsStore = defineStore('sessions', () => {
   }
 
   /** 该前缀是否正在扫描（计数位换 spinner 用）。 */
-  function isPrefixScanning(sessionId: string, prefix: string): boolean {
+  function isPrefixScanning(sessionId: string, prefix: KeyId): boolean {
     return scanningPrefixes.get(sessionId)?.has(prefix) ?? false
   }
 
@@ -891,7 +892,7 @@ export const useSessionsStore = defineStore('sessions', () => {
    * 搜索态下不开这个入口 —— 不允许两条管线同时往一个会话灌 key；
    * 树已到上限时再扫也只会被立刻取消，不如从一开始就不可点。
    */
-  function canScanPrefix(sessionId: string, prefix: string): boolean {
+  function canScanPrefix(sessionId: string, prefix: KeyId): boolean {
     const session = sessions.get(sessionId)
     if (!session || !prefix) return false
     if (session.searchStatus !== 'idle') return false
@@ -903,7 +904,7 @@ export const useSessionsStore = defineStore('sessions', () => {
    * 拆掉一个前缀扫描：翻代际、退订、丢缓冲、通知后端取消、清进行中标记。
    * **绝不置权威** —— 那是 completed 专属的落点。
    */
-  function teardownPrefixScan(sessionId: string, prefix: string, runtime: PrefixScanRuntime) {
+  function teardownPrefixScan(sessionId: string, prefix: KeyId, runtime: PrefixScanRuntime) {
     runtime.epoch += 1
     runtime.unsubscribe?.()
     runtime.unsubscribe = null
@@ -934,7 +935,7 @@ export const useSessionsStore = defineStore('sessions', () => {
    */
   function flushPrefixItems(
     sessionId: string,
-    prefix: string,
+    prefix: KeyId,
     session: Session,
     runtime: PrefixScanRuntime,
   ) {
@@ -969,7 +970,7 @@ export const useSessionsStore = defineStore('sessions', () => {
 
   function schedulePrefixFlush(
     sessionId: string,
-    prefix: string,
+    prefix: KeyId,
     session: Session,
     runtime: PrefixScanRuntime,
   ) {
@@ -1085,7 +1086,7 @@ export const useSessionsStore = defineStore('sessions', () => {
    * 重建整棵树不便宜，所以真的少了东西才重建。
    */
   function forgetPrefix(sessionId: string, prefix: string) {
-    // `startsWith('')` 恒真：空前缀会把这个会话已加载的 key 全裁掉，
+    // 空前缀 `keyHasPrefix` 恒真：会把这个会话已加载的 key 全裁掉，
     // 而想清空的调用方要的是 `rescan`。store 的公开函数不该指望调用方守规矩。
     if (!prefix) return
     const session = sessions.get(sessionId)

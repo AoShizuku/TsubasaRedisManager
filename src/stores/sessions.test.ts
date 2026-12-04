@@ -702,21 +702,21 @@ describe('前缀作用域与前缀权威', () => {
     expect(vi.mocked(redis.startLoadAllKeys).mock.calls[0][1].pattern).toBe('user:*')
     // 树不进搜索态 —— 这是浏览态的叠加层，不是搜索
     expect(session.searchStatus).toBe('idle')
-    expect(store.isPrefixScanning(SESSION_ID, 'user')).toBe(true)
+    expect(store.isPrefixScanning(SESSION_ID, textKeyId('user'))).toBe(true)
 
     // user:1 已被全局扫描加载过，按 key 名去重
     emitTask(taskEvent('task-p', ['user:1', 'user:2']))
     await flush()
     expect(keyNames(session)).toEqual(['user:1', 'user:2'])
-    expect(store.isCountExact(SESSION_ID, 'user')).toBe(false)
+    expect(store.isCountExact(SESSION_ID, textKeyId('user'))).toBe(false)
 
     emitTask(taskEvent('task-p', [], 'completed'))
     await flush()
-    expect(store.isPrefixScanning(SESSION_ID, 'user')).toBe(false)
+    expect(store.isPrefixScanning(SESSION_ID, textKeyId('user'))).toBe(false)
     // 权威判定对子前缀也成立，且只认整段边界
-    expect(store.isCountExact(SESSION_ID, 'user')).toBe(true)
-    expect(store.isCountExact(SESSION_ID, 'user:profile')).toBe(true)
-    expect(store.isCountExact(SESSION_ID, 'userx')).toBe(false)
+    expect(store.isCountExact(SESSION_ID, textKeyId('user'))).toBe(true)
+    expect(store.isCountExact(SESSION_ID, textKeyId('user:profile'))).toBe(true)
+    expect(store.isCountExact(SESSION_ID, textKeyId('userx'))).toBe(false)
   })
 
   it('前缀扫描透传任务 COUNT 设置，启动在途期的暂停广播同样补发', async () => {
@@ -759,7 +759,7 @@ describe('前缀作用域与前缀权威', () => {
     emitTask(taskEvent('task-p', [], 'completed'))
     await flush()
     expect(keyNames(session)).toEqual(['user:1', 'user:2'])
-    expect(store.isCountExact(SESSION_ID, 'user')).toBe(true)
+    expect(store.isCountExact(SESSION_ID, textKeyId('user'))).toBe(true)
 
     // 「加载更多」：游标续扫的下一批必然含叠加层已并入的 user:2（SCAN 是
     // 全 keyspace 无序采样，不知道叠加层动过手）；同批内的重复（rehash）
@@ -786,8 +786,8 @@ describe('前缀作用域与前缀权威', () => {
 
     // 修复前：整页丢弃 + 终态无人认领 —— spinner 挂死、权威永不落账
     expect(keyNames(session)).toEqual(['user:1', 'user:2'])
-    expect(store.isPrefixScanning(SESSION_ID, 'user')).toBe(false)
-    expect(store.isCountExact(SESSION_ID, 'user')).toBe(true)
+    expect(store.isPrefixScanning(SESSION_ID, textKeyId('user'))).toBe(false)
+    expect(store.isCountExact(SESSION_ID, textKeyId('user'))).toBe(true)
   })
 
   it('作用域态（词空）下刷新：重启前缀搜索任务，不退回单批扫描', async () => {
@@ -811,11 +811,11 @@ describe('前缀作用域与前缀权威', () => {
     await store.scanPrefix(SESSION_ID, textKeyId('user'))
     emitTask(taskEvent('task-p', [], 'completed'))
     await flush()
-    expect(store.isCountExact(SESSION_ID, 'user')).toBe(true)
+    expect(store.isCountExact(SESSION_ID, textKeyId('user'))).toBe(true)
 
     vi.mocked(redis.scanKeys).mockResolvedValueOnce({ keys: [], cursor: '9', completed: false })
     await store.rescan(SESSION_ID)
-    expect(store.isCountExact(SESSION_ID, 'user')).toBe(false)
+    expect(store.isCountExact(SESSION_ID, textKeyId('user'))).toBe(false)
   })
 
   it('前缀扫描被取消：进行中标记清干净、不置权威，已并入的结果保留', async () => {
@@ -826,8 +826,8 @@ describe('前缀作用域与前缀权威', () => {
     await flush()
 
     expect(keyNames(session)).toEqual(['user:1', 'user:9'])
-    expect(store.isPrefixScanning(SESSION_ID, 'user')).toBe(false)
-    expect(store.isCountExact(SESSION_ID, 'user')).toBe(false)
+    expect(store.isPrefixScanning(SESSION_ID, textKeyId('user'))).toBe(false)
+    expect(store.isCountExact(SESSION_ID, textKeyId('user'))).toBe(false)
   })
 
   it('搜索态下前缀扫描的守卫直接弹回 —— 界面入口也已禁用', async () => {
@@ -847,7 +847,7 @@ describe('前缀作用域与前缀权威', () => {
     await store.startSearch(SESSION_ID, 'foo')
 
     expect(redis.cancelTask).toHaveBeenCalledWith('task-p')
-    expect(store.isPrefixScanning(SESSION_ID, 'user')).toBe(false)
+    expect(store.isPrefixScanning(SESSION_ID, textKeyId('user'))).toBe(false)
   })
 
   it('前缀扫描触到树节点上限：取消任务、不置权威（与搜索上限同一条规则）', async () => {
@@ -862,8 +862,8 @@ describe('前缀作用域与前缀权威', () => {
     expect(session.keys).toHaveLength(3)
     expect(session.truncated).toBe(true)
     expect(redis.cancelTask).toHaveBeenCalledWith('task-p')
-    expect(store.isPrefixScanning(SESSION_ID, 'user')).toBe(false)
-    expect(store.isCountExact(SESSION_ID, 'user')).toBe(false)
+    expect(store.isPrefixScanning(SESSION_ID, textKeyId('user'))).toBe(false)
+    expect(store.isCountExact(SESSION_ID, textKeyId('user'))).toBe(false)
   })
 })
 

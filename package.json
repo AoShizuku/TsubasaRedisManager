@@ -1,7 +1,7 @@
 {
   "name": "tsubasa-redis-manager",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "An independently implemented Vue 3 and Tauri desktop manager for Redis",
   "author": "AoShizuku",
   "license": "MIT",

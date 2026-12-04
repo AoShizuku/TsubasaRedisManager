@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-05
+
 ### 新增
 
 - Stream 可以写了：追加消息、勾选删除、按条数或按 ID 裁剪；删除与裁剪前提示会悬空的消费组待确认消息
@@ -67,5 +69,6 @@
 - 导入导出、内存分析，进度可取消
 - CLI、MONITOR、Pub/Sub
 
-[Unreleased]: https://github.com/AoShizuku/TsubasaRedisManager/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/AoShizuku/TsubasaRedisManager/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/AoShizuku/TsubasaRedisManager/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/AoShizuku/TsubasaRedisManager/releases/tag/v0.1.0

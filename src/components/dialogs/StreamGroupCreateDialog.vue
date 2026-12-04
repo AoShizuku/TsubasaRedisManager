@@ -107,13 +107,13 @@ async function submit() {
           <div class="cap">从哪里开始投递</div>
 
           <label class="pop-opt">
-            <span class="radio" :class="{ on: start === 'tail' }" @click="start = 'tail'" />
+            <button type="button" class="radio" :class="{ on: start === 'tail' }" :aria-pressed="start === 'tail'" aria-label="只收以后的新消息" @click="start = 'tail'" />
             <span>只收以后的新消息（<span class="mono">$</span>）</span>
           </label>
           <p v-if="start === 'tail'" class="streamtrim-note">Stream 里现有的消息都不会投递给这个组。</p>
 
           <label class="pop-opt">
-            <span class="radio" :class="{ on: start === 'head' }" @click="start = 'head'" />
+            <button type="button" class="radio" :class="{ on: start === 'head' }" :aria-pressed="start === 'head'" aria-label="从头投递全部现有消息" @click="start = 'head'" />
             <span>从头投递全部现有消息（<span class="mono">0</span>）</span>
           </label>
           <p v-if="start === 'head'" class="streamtrim-note">
@@ -121,7 +121,7 @@ async function submit() {
           </p>
 
           <label class="pop-opt">
-            <span class="radio" :class="{ on: start === 'id' }" @click="start = 'id'" />
+            <button type="button" class="radio" :class="{ on: start === 'id' }" :aria-pressed="start === 'id'" aria-label="从指定 ID 之后" @click="start = 'id'" />
             <span>从指定 ID 之后</span>
             <input
               v-model="afterId"

@@ -116,7 +116,7 @@ async function submit() {
           <div class="cap">新位置</div>
 
           <label class="pop-opt">
-            <span class="radio" :class="{ on: target === 'id' }" @click="target = 'id'" />
+            <button type="button" class="radio" :class="{ on: target === 'id' }" :aria-pressed="target === 'id'" aria-label="指定 ID" @click="target = 'id'" />
             <span>指定 ID</span>
             <input
               v-model="idText"
@@ -131,12 +131,12 @@ async function submit() {
           <p v-if="target === 'id' && !parsedId.ok" class="streamtrim-note is-err">{{ parsedId.reason }}</p>
 
           <label class="pop-opt">
-            <span class="radio" :class="{ on: target === 'head' }" @click="target = 'head'" />
+            <button type="button" class="radio" :class="{ on: target === 'head' }" :aria-pressed="target === 'head'" aria-label="回到开头" @click="target = 'head'" />
             <span>回到开头（<span class="mono">0</span>）</span>
           </label>
 
           <label class="pop-opt">
-            <span class="radio" :class="{ on: target === 'tail' }" @click="target = 'tail'" />
+            <button type="button" class="radio" :class="{ on: target === 'tail' }" :aria-pressed="target === 'tail'" aria-label="跳到末尾" @click="target = 'tail'" />
             <span>跳到末尾（<span class="mono">$</span>）</span>
           </label>
         </div>

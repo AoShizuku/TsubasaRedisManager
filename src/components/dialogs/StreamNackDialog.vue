@@ -4,10 +4,10 @@ import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import { nackStreamPending } from '@/api/redis'
-import { toFault } from '@/api/invoke'
+import { toFault, type AppFault } from '@/api/invoke'
 import { formatCount } from '@/lib/format'
 import { base64Of, textOf } from '@/lib/redisText'
-import { NACK_MODES } from '@/lib/streamGroups'
+import { NACK_MODES, REJECTED_BEFORE_PEL_WRITE } from '@/lib/streamGroups'
 import { useSessionsStore } from '@/stores/sessions'
 import type { RedisText, StreamNackMode, StreamPendingEntry } from '@/types/ipc'
 
@@ -15,7 +15,8 @@ import type { RedisText, StreamNackMode, StreamPendingEntry } from '@/types/ipc'
  * 释放勾选的待确认消息（XNACK）：放回组的 PEL、清掉持有者，投递次数按模式改。
  *
  * 由父组件 `v-if` 挂载，关窗只发 `close`；成功发 `released(放回的条数, 模式)`，重读与通知归父组件。
- * 失败写在对话框里、不关窗，同时发 `failed(code)`。见 doc/frontend/stream-viewer.md「释放」。
+ * 失败发 `failed(fault)`。只有发命令之前就被拒的（什么都没发生）把错误写在对话框里、留着重试；
+ * 其余可能已经释放了一部分，重复释放不是无害的，由父组件关窗、通知并重读。见 doc/frontend/stream-viewer.md「释放」。
  */
 const props = defineProps<{
   sessionId: string
@@ -24,7 +25,7 @@ const props = defineProps<{
   /** 勾选的行，按表里的顺序 */
   entries: StreamPendingEntry[]
 }>()
-const emit = defineEmits<{ close: []; released: [count: number, mode: StreamNackMode]; failed: [code: string] }>()
+const emit = defineEmits<{ close: []; released: [count: number, mode: StreamNackMode]; failed: [fault: AppFault] }>()
 
 const sessions = useSessionsStore()
 const session = computed(() => sessions.sessions.get(props.sessionId))
@@ -64,8 +65,8 @@ async function submit() {
     emit('released', released, chosen)
   } catch (cause) {
     const fault = toFault(cause)
-    error.value = fault.text
-    emit('failed', fault.code)
+    if (REJECTED_BEFORE_PEL_WRITE.has(fault.code)) error.value = fault.text
+    emit('failed', fault)
   } finally {
     busy.value = false
   }
@@ -103,7 +104,14 @@ async function submit() {
           <div class="cap">怎么释放</div>
           <template v-for="option in NACK_MODES" :key="option.value">
             <label class="pop-opt">
-              <span class="radio" :class="{ on: mode === option.value }" @click="pick(option.value)" />
+              <button
+                type="button"
+                class="radio"
+                :class="{ on: mode === option.value }"
+                :aria-pressed="mode === option.value"
+                :aria-label="option.label"
+                @click="pick(option.value)"
+              />
               <span :class="{ 'streamnack-fatal': option.value === 'fatal' }">{{ option.label }}</span>
             </label>
             <p class="streamtrim-note">{{ option.effect }}</p>

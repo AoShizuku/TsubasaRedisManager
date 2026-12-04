@@ -77,7 +77,7 @@ export function pendingTotal(
   return summary.consumers.find((consumer) => base64Of(consumer.name) === holderBase64)?.count ?? 0
 }
 
-/** 最小闲置时间的单位。内部一律毫秒（`XPENDING … IDLE` 的单位）。 */
+/** 最小闲置时间的单位。内部一律毫秒（`XPENDING` 回的闲置、`XCLAIM` 的 min-idle 都是毫秒）。 */
 export const IDLE_UNITS = [
   { value: 1_000, label: '秒' },
   { value: 60_000, label: '分钟' },
@@ -87,7 +87,7 @@ export const IDLE_UNITS = [
 export type IdleFilter = { ok: true; ms: number | null } | { ok: false; reason: string }
 
 /**
- * 最小闲置时间输入框 → 毫秒。空或 0 = 不筛（`IDLE 0` 与不带 `IDLE` 等价，少发一个参数）。
+ * 最小闲置时间输入框 → 毫秒。空或 0 = 不筛（闲置至少 0 就是全部，后端也按不筛处理）。
  * 只认非负整数：小数、负数、科学计数法都拒绝，不替用户猜。
  */
 export function parseIdleFilter(text: string, unitMs: number): IdleFilter {
@@ -126,12 +126,28 @@ export interface ConsumerTarget {
 }
 
 /**
+ * 勾选的全是已释放的消息时，认领对话框默认的最小闲置：1 天。
+ *
+ * 已释放的最后投递时间是 0，服务端按「现在 − 0」算闲置（几十年），不超过它的任何最小闲置都认领得到；
+ * 而在这期间被别人认领了的，闲置随之清零、远小于 1 天，不会被抢过来 —— 乐观检查照样成立
+ * （Redis 8.12 e2e 实测：同一条第二次以 1 天认领不到）。
+ */
+export const RELEASED_CLAIM_IDLE_MS = 86_400_000
+
+/**
  * 认领对话框默认的最小闲置时间：勾选行里读取时看到的最小闲置。
  * 闲置只会增长，除非消息被重新投递或被别人认领；用它认领等于「只认领我看到之后没人动过的」。
+ *
+ * 已释放的行（闲置 -1）不参与取最小值：把它当 0 会让默认变成 0，检查就失效了；它们本身不论这个值
+ * 都认领得到。全是已释放的时候用 `RELEASED_CLAIM_IDLE_MS`。
  */
 export function minIdleOf(entries: readonly StreamPendingEntry[]): number {
   if (!entries.length) return 0
-  return Math.max(0, Math.min(...entries.map((entry) => entry.idleMs)))
+  let min: number | null = null
+  for (const entry of entries) {
+    if (!isReleasedEntry(entry) && (min === null || entry.idleMs < min)) min = entry.idleMs
+  }
+  return min ?? RELEASED_CLAIM_IDLE_MS
 }
 
 export type ClaimIdle = { ok: true; ms: number } | { ok: false; reason: string }

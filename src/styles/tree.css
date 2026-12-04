@@ -42,7 +42,7 @@
    否则 user:profile:1001 在树里会被拆成两种字形：前两段界面字体、末段等宽，
    紧凑合并行（cache:page）挨着子 key（home / about）时尤其割裂。 */
 .trow.lv-key .tname,
-.trow.lv-ns .tname { font-family: var(--ff-mono-user); font-size: 11.5px; letter-spacing: -.1px; }
+.trow.lv-ns .tname { font-family: var(--ff-mono-user); font-size: var(--fs-data); letter-spacing: -.1px; }
 .trow.lv-ns .tname { color: var(--fg); }
 .trow.is-stale .tname { color: var(--fg-3); }
 

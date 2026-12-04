@@ -127,8 +127,8 @@ CJK 本身是全角等宽，栈尾补黑体不破坏列对齐。中英文出自�
 | 大数字展示（HLL 估算基数） | `--fs-32` | `--fg` |
 
 **等宽数据比同层的界面字体小半号**，因为 JetBrains Mono 的视觉高度略大于 Inter，同号并排时等宽显得更大。
-半号没有令牌，字面值写在用到的地方：`.dt .k` / `.dt .v`、树的 `.tname`、`.tab-name`、TTL chip 的 `.val`，
-以及 Key 元信息头的 key 名（`.keyhdr h2`，等宽 600）。
+`--fs-12` 这一层的半号是 `--fs-data`：`.dt .k` / `.dt .v`、字段 TTL 的 `.dt-fttl`、消费组页表外的数据（`.sg-data`）、
+树的 `.tname`、`.tab-name`、TTL chip 的 `.val`。Key 元信息头的 key 名（`.keyhdr h2`，等宽 600）只此一处，字面值写在那里。
 
 界面字体与等宽字体都可以在设置 → 外观里替换，候选来自 `native_get_fonts`。
 

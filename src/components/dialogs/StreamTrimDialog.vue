@@ -163,7 +163,7 @@ async function submit() {
           <div class="cap">方式</div>
 
           <label class="pop-opt">
-            <span class="radio" :class="{ on: strategy === 'maxLen' }" @click="strategy = 'maxLen'" />
+            <button type="button" class="radio" :class="{ on: strategy === 'maxLen' }" :aria-pressed="strategy === 'maxLen'" aria-label="保留最新" @click="strategy = 'maxLen'" />
             <span>保留最新</span>
             <input
               v-model="maxLen"
@@ -186,7 +186,15 @@ async function submit() {
           </p>
 
           <label class="pop-opt">
-            <span class="radio" :class="{ on: strategy === 'minId', 'streamtrim-radio-off': !!minIdBlocked }" @click="selectMinId" />
+            <button
+              type="button"
+              class="radio"
+              :class="{ on: strategy === 'minId' }"
+              :aria-pressed="strategy === 'minId'"
+              aria-label="删除早于"
+              :disabled="!!minIdBlocked"
+              @click="selectMinId"
+            />
             <span :class="{ muted: !!minIdBlocked }">删除早于</span>
             <input
               v-model="minId"

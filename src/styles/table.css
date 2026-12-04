@@ -6,7 +6,7 @@
 .tablewrap { flex: 1; overflow: auto; min-height: 0; background: var(--bg-app); position: relative; }
 
 .dt { width: 100%; table-layout: fixed; font-size: var(--fs-12); }
-.dt thead th { height: 30px; padding: 0 12px; text-align: left;
+.dt thead th { height: var(--h-thead); padding: 0 12px; text-align: left;
                font-size: var(--fs-10); font-weight: 600; letter-spacing: .05em; text-transform: uppercase;
                color: var(--fg-3); background: var(--bg-subtle); border-bottom: 1px solid var(--bd); white-space: nowrap; }
 /* 只有本身就是滚动容器的表格才吸顶，避免在设置页里跟着页面浮动 */
@@ -30,9 +30,9 @@
    值预览的结构是 <td><span class="vprev"><span class="v">…</span></span></td>，
    值在 span 上，限定 td 会让 JSON、十六进制这类数据掉回界面字体。
    十六进制掉字体最致命 —— 字节直接对不齐。 */
-.dt .k { font-family: var(--ff-mono-user); font-size: 11.5px; color: var(--fg);
+.dt .k { font-family: var(--ff-mono-user); font-size: var(--fs-data); color: var(--fg);
          overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.dt .v { font-family: var(--ff-mono-user); font-size: 11.5px; color: var(--fg-2);
+.dt .v { font-family: var(--ff-mono-user); font-size: var(--fs-data); color: var(--fg-2);
          overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .dt .rowact { display: flex; align-items: center; gap: 1px; justify-content: flex-end; visibility: hidden; }
 .dt tr:hover .rowact, .dt tr.is-sel .rowact { visibility: visible; }
@@ -75,7 +75,7 @@
    可编辑时是一个无边框按钮，只读时同样的外观但不可点。 */
 .dt-fttl { display: inline-flex; align-items: center; height: var(--h-ctl-sm); padding: 0 6px; margin-right: -6px;
            border: 0; border-radius: var(--r-4); background: transparent; color: var(--fg-2); white-space: nowrap;
-           font-family: var(--ff-mono-user); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+           font-family: var(--ff-mono-user); font-size: var(--fs-data); font-variant-numeric: tabular-nums; }
 button.dt-fttl:hover { background: var(--bg-active); }
 .dt-fttl.is-unknown { color: var(--fg-4); }
 .dt-fttl.is-persist { font-family: var(--ff-ui-user); font-size: var(--fs-11); color: var(--fg-3); }
@@ -129,7 +129,7 @@ button.dt-fttl:hover { background: var(--bg-active); }
 .sg-detail-hd { height: var(--h-bar); flex: none; display: flex; align-items: center; gap: 10px; padding: 0 10px;
                 border-bottom: 1px solid var(--bd); background: var(--bg-subtle); min-width: 0; }
 /* 组名、消费者名、ID 是数据，等宽；不在 .dt 里，借不到 .k / .v */
-.sg-data { font-family: var(--ff-mono-user); font-size: 11.5px; color: var(--fg); }
+.sg-data { font-family: var(--ff-mono-user); font-size: var(--fs-data); color: var(--fg); }
 .sg-detail-name { font-weight: 600; max-width: 240px; flex: none;
                   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sg-summary { font-size: var(--fs-11); color: var(--fg-3); min-width: 0;
@@ -143,16 +143,11 @@ button.dt-fttl:hover { background: var(--bg-active); }
 .sg-holder { width: 180px; height: var(--h-ctl-sm); }
 .sg-idle { display: inline-flex; align-items: center; gap: 6px; }
 .sg-idle .input { height: var(--h-ctl-sm); }
-.sg-blocked { font-size: var(--fs-11); color: var(--fg-4); min-width: 0;
-              overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 闲置时间输入不合法：错误写在输入旁边，并说清表里实际是什么筛选（不悄悄去掉筛选） */
+.sg-idle-err { font-size: var(--fs-11); color: var(--danger); min-width: 0;
+               overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 包住可能被能力挡住的按钮，承载悬停说明（禁用的按钮收不到悬停）；inline-flex 不多出行高 */
 .sg-gate { display: inline-flex; flex: none; }
-/* 因能力不可用而置灰的入口，原因写在看得见的地方：组详情头下面、勾选操作条下面，一个入口一行。
-   同底色、不加上边线。悬停说明只是补充 —— 见 doc/backend/capabilities.md「功能入口守卫」 */
-.sg-blocked-notes { flex: none; display: flex; flex-direction: column; gap: 2px; padding: 0 12px 6px;
-                    font-size: var(--fs-11); color: var(--fg-4); background: var(--bg-subtle); overflow-wrap: anywhere; }
-/* 详情头自带下边线，这一条接在线下面，所以自己留上边距、再画一条下边线 */
-.sg-blocked-notes.is-head { padding-top: 4px; border-bottom: 1px solid var(--bd); }
 /* XNACK FATAL 的标记：状态词，界面字体 */
 .sg-fatal { font-size: var(--fs-11); font-weight: 500; color: var(--warn); white-space: nowrap; }
 

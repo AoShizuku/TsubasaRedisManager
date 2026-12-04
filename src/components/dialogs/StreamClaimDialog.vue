@@ -8,7 +8,7 @@ import { claimStreamPending } from '@/api/redis'
 import { toFault } from '@/api/invoke'
 import { formatCount, formatDuration } from '@/lib/format'
 import { base64Of, textOf } from '@/lib/redisText'
-import { minIdleOf, parseClaimIdle, type ConsumerTarget } from '@/lib/streamGroups'
+import { isReleasedEntry, minIdleOf, parseClaimIdle, type ConsumerTarget } from '@/lib/streamGroups'
 import { useSessionsStore } from '@/stores/sessions'
 import type { RedisText, StreamConsumer, StreamPendingEntry } from '@/types/ipc'
 
@@ -26,6 +26,8 @@ const props = defineProps<{
   /** 勾选的行，按表里的顺序 */
   entries: StreamPendingEntry[]
   consumers: StreamConsumer[]
+  /** 消费者列表的读取状态，见 StreamConsumerPicker */
+  consumersStatus: 'loading' | 'ok' | 'error'
 }>()
 const emit = defineEmits<{ close: []; claimed: [ids: string[], consumer: string]; failed: [code: string] }>()
 
@@ -63,6 +65,9 @@ watch(
 /* ── 最小闲置时间 ─────────────────────────────────────── */
 
 const defaultIdle = minIdleOf(props.entries)
+/** 勾选里有几条是已释放的（闲置 -1）：默认值不看它们，说明里要写出来。 */
+const releasedCount = props.entries.filter(isReleasedEntry).length
+const allReleased = releasedCount > 0 && releasedCount === props.entries.length
 const idleText = ref(String(defaultIdle))
 const idle = computed(() => parseClaimIdle(idleText.value))
 
@@ -129,7 +134,7 @@ async function submit() {
 
         <div class="form-sec">
           <div class="cap">认领给</div>
-          <StreamConsumerPicker v-model="target" :consumers="consumers" :avoid="holders" />
+          <StreamConsumerPicker v-model="target" :consumers="consumers" :status="consumersStatus" :avoid="holders" />
         </div>
 
         <div class="form-sec">
@@ -148,9 +153,15 @@ async function submit() {
           </label>
           <p class="streamtrim-note streamclaim-idle-note" :class="{ 'is-err': !idle.ok }">
             <template v-if="!idle.ok">{{ idle.reason }}</template>
+            <template v-else-if="allReleased">
+              勾选的都是已释放的消息：它们的最后投递时间是 0，不论这里填多少（不超过几十年）都认领得到。
+              默认填 {{ formatDuration(defaultIdle) }}，是一道乐观检查：这期间被别人认领了的，闲置随之清零，不会被抢过来。
+              填 0 则不论闲置多久都认领。
+            </template>
             <template v-else>
               默认是勾选的消息里读取时看到的最小闲置时间（{{ formatDuration(defaultIdle) }}）。闲置只会增长，除非消息被重新投递或被别人认领，
               所以这是一道乐观检查：只认领你看到之后没人动过的。填 0 则不论闲置多久都认领。
+              <template v-if="releasedCount">其中 {{ formatCount(releasedCount) }} 条已释放的不看这个值，都认领得到。</template>
             </template>
           </p>
         </div>

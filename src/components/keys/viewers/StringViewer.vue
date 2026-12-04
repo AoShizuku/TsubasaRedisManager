@@ -345,7 +345,7 @@ const codecSource = computed<RedisText>(() =>
 /**
  * 保存要保留原有过期时间：KEEPTTL 不可用时后端改走脚本，脚本也不可用就只能拒绝 ——
  * 绝不退回裸 SET 悄悄清掉 TTL。见 doc/backend/capabilities.md「STRING 保存」。
- * 原因用后端的 reason，不自己拼服务端版本。
+ * 原因用后端的 reason，不自己拼服务端版本；写在工具条下面（`.blocked-notes`），悬停提示只是补充。
  */
 const keepTtlBlocked = computed(() => {
   const capabilities = sessions.sessions.get(props.sessionId)?.capabilities
@@ -410,6 +410,9 @@ const saveTitle = computed(() => {
         保存
       </Btn>
     </template>
+  </div>
+  <div v-if="mode === 'text' && keepTtlBlocked && !readonly" class="blocked-notes is-head">
+    <span>「保存」不可用：{{ keepTtlBlocked }}</span>
   </div>
 
   <!-- 位图模式。编辑器区只是藏起（v-show）：Monaco 冷启动贵，来回切不该重建 -->

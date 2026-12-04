@@ -40,7 +40,7 @@ const emit = defineEmits<{
   changed: []
   /**
    * 表已经就地改好（XDEL / XDELEX / 消费组页的确认并删除移除了行、XADD 插入了行），
-   * KeyTab 只需转正、刷新元信息，不重挂。
+   * 或消费组页写成功了（确认、认领、释放、组管理……，它自己重读）：KeyTab 只需转正、刷新元信息，不重挂。
    */
   changedInPlace: []
   /** 后端说这个 Stream 已不存在（`redis.stream_key_missing`）：KeyTab 重取元信息，确认后切到失效态。 */
@@ -652,6 +652,7 @@ function onTrimmed(deleted: number) {
     :reload-groups="loadGroups"
     @entries-deleted="onEntriesDeletedByGroup"
     @entries-stale="reloadEntries"
+    @changed-in-place="emit('changedInPlace')"
   />
 
   <!-- Dlg 自带 Portal，放在哪儿都浮在最上层；放在子标签的条件外，切到消费组也不会把对话框卸掉 -->

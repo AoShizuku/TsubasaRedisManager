@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, triggerRef, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import Seg from '@/components/ui/Seg.vue'
@@ -77,6 +77,11 @@ const emit = defineEmits<{
   entriesDeleted: [ids: string[]]
   /** 确认并删除中途失败：哪些条目已经删了说不准，条目页整体重读条目（不动消费组）。 */
   entriesStale: []
+  /**
+   * 这一页对这个 key 写成功了（或中途失败、前几块已经生效）：StreamViewer 转发成 `changedInPlace`，
+   * KeyTab 据此把预览页转正、重取元信息。确认并删除真的删了条目时走 `entriesDeleted`，不再发这个。
+   */
+  changedInPlace: []
 }>()
 
 const sessions = useSessionsStore()
@@ -203,10 +208,16 @@ const holderLabel = ref('')
 const idleText = ref('')
 const idleUnit = ref<number>(IDLE_UNITS[0].value)
 
-const idleBlocked = computed(() =>
-  capabilityBlockedReason(sessions.sessions.get(props.sessionId)?.capabilities, 'xpendingIdle'),
-)
 const idleFilter = computed(() => parseIdleFilter(idleText.value, idleUnit.value))
+/**
+ * 生效的最小闲置时间（毫秒，`null` = 不筛）。输入不合法（如 `1.5`）时保留上一个合法值、不重读：
+ * 悄悄去掉筛选会让人以为表里是筛过的。输入旁写出错误，并说清表里实际是什么筛选。
+ * 筛选由后端逐批读出后做，所有版本可用，见 doc/backend/ipc-contract.md「Stream 消费组读取」。
+ */
+const minIdleMs = ref<number | null>(null)
+watch(idleFilter, (filter) => {
+  if (filter.ok) minIdleMs.value = filter.ms
+})
 /**
  * 批量认领、释放、确认并删除各自依赖一项能力；不可用时入口置灰，原因原样用后端的 reason，
  * 写在看得见的地方（`blockedNotes`），不只放在悬停提示里。
@@ -236,8 +247,6 @@ const bulkBlockedNotes = computed(() =>
     ['确认并删除…', ackDeleteBlocked.value],
   ]),
 )
-/** 生效的最小闲置时间。不可用时不带：能力在运行时降级后，已填的值不能再发出去。 */
-const minIdleMs = computed(() => (idleBlocked.value || !idleFilter.value.ok ? null : idleFilter.value.ms))
 const holderBase64 = computed(() => (holder.value === '' ? null : holder.value))
 
 /**
@@ -257,9 +266,15 @@ const holderOptions = computed(() => {
 
 /**
  * PEL 可能有几十万条，行数组用 shallowRef：逐行深度响应式在这个量级上是纯开销。
- * 续页 push 后 `triggerRef`。
+ * 续页**换一个新数组**，不要 `push` + `triggerRef`：VirtualTable 拿到的还是同一个数组引用，
+ * 它的 `rows.length` / `keys` 不会重算，第二页起就不显示了。
  */
 const pendingRows = shallowRef<StreamPendingEntry[]>([])
+/**
+ * 下一页从哪里接着读：后端回的 `next`（这次扫描到的最后一个 ID），续页以 `(next` 开排他。
+ * 按闲置筛选时一次调用的扫描量有上限，页可能不满甚至是空的，所以读没读完只看它。
+ */
+const pendingNext = ref<string | null>(null)
 const pendingComplete = ref(false)
 const pendingLoading = ref(false)
 /** 第一页就读失败时在表的位置写出来；续页失败只发通知，已加载的行留着。 */
@@ -288,6 +303,7 @@ function resetPending() {
   pendingEpoch += 1
   appliedFilter = filterSignature.value
   pendingRows.value = []
+  pendingNext.value = null
   checked.value = new Set()
   pendingComplete.value = false
   pendingLoading.value = false
@@ -301,19 +317,19 @@ async function loadMorePending() {
   const mine = pendingEpoch
   pendingLoading.value = true
   try {
-    // 与条目分页同一个语义：续页从上一批最后一个 ID 开排他，`(` 由后端换成相邻 ID（5.x / 6.0 不认 `(`）
-    const last = pendingRows.value[pendingRows.value.length - 1]?.id
+    // 与条目分页同一个语义：续页从 `next` 开排他，`(` 由后端换成相邻 ID（5.x / 6.0 不认 `(`）
+    const next = pendingNext.value
     const page = await getStreamPending(props.sessionId, props.keyName, group, {
-      start: last ? `(${last}` : '-',
+      start: next === null ? '-' : `(${next}`,
       end: '+',
       count: PENDING_PAGE,
       consumerBase64: holderBase64.value,
       minIdleMs: minIdleMs.value,
     })
     if (mine !== pendingEpoch) return
-    pendingRows.value.push(...page)
-    triggerRef(pendingRows)
-    pendingComplete.value = page.length < PENDING_PAGE
+    if (page.entries.length) pendingRows.value = [...pendingRows.value, ...page.entries]
+    pendingNext.value = page.next
+    pendingComplete.value = page.next === null
   } catch (error) {
     if (mine !== pendingEpoch) return
     const fault = toFault(error)
@@ -364,6 +380,7 @@ function clearSelection() {
   consumersState.value = { status: 'loading' }
   summaryState.value = { status: 'loading' }
   pendingRows.value = []
+  pendingNext.value = null
   checked.value = new Set()
   pendingComplete.value = false
   pendingLoading.value = false
@@ -373,14 +390,18 @@ function clearSelection() {
 }
 
 /**
- * 读详情时发现对象不在了：组被别处删掉（`stream_no_group`），或 key 被删掉（`stream_key_missing`；
+ * 读详情或写时发现对象不在了：组被别处删掉（`stream_no_group`），或 key 被删掉（`stream_key_missing`；
  * `XPENDING` 对不存在的 key 回的也是 `stream_no_group`）。回到未选中并重读组表 ——
  * key 真的没了时，StreamViewer 从组表的读取结论里认出来，交给 KeyTab 切到失效态，这里不再多报一条。
+ *
+ * `group` 是撞上这个错误的那次请求针对的组（默认当前选中的）。只在它仍是选中的组时回到未选中：
+ * 等待期间用户可能已经换到了别的组，A 组的过期回复不能把选中的 B 组清掉。
  */
-async function handleGone(code: string): Promise<boolean> {
+async function handleGone(code: string, group: string | null = selectedKey.value, label?: string): Promise<boolean> {
   if (code !== STREAM_NO_GROUP && code !== STREAM_KEY_MISSING) return false
-  const name = selectedGroup.value ? textOf(selectedGroup.value.name) : ''
-  clearSelection()
+  const known = group === null ? null : groupNamed(groups.value, group)
+  const name = label ?? (known ? textOf(known.name) : '')
+  if (group === null || selectedKey.value === group) clearSelection()
   const state = await props.reloadGroups()
   const keyGone = state.status === 'error' && state.fault.code === STREAM_KEY_MISSING
   if (!keyGone) ui.notify('warn', '消费组已不存在，可能刚被别处删除', name || undefined)
@@ -446,6 +467,19 @@ async function reloadAfterWrite(group: string, name: string): Promise<boolean> {
   return true
 }
 
+/**
+ * 对这个 key 写成功了：告诉 KeyTab 转正、重取元信息（StreamViewer 转发）。按 KeyTab 的判据，
+ * 「对这个 key 动过手」就算，消费组上的写也是；中途失败（`*_partial`）前几块已经生效，同样算。
+ * 第一块就失败、结果未知的不算 —— 不知道动没动。
+ */
+function wrote() {
+  emit('changedInPlace')
+}
+
+function isPartialFault(code: string): boolean {
+  return code.startsWith('redis.stream_') && code.endsWith('_partial')
+}
+
 /** 确认框里的 ID 清单：几千个 ID 全列出来没人看，只列开头几个。 */
 function idsPreview(ids: string[]): string {
   const head = ids.slice(0, 5).join('  ')
@@ -491,11 +525,13 @@ async function ackChecked() {
     try {
       acked = await ackStreamPending(props.sessionId, props.keyName, group, ids)
     } catch (error) {
-      ui.notifyError(error, '确认失败')
+      const fault = ui.notifyError(error, '确认失败')
+      if (isPartialFault(fault.code)) wrote()
       // 分块发送可能中途失败（或第一块超时却已在服务端执行），PEL 里哪些还在说不准，整体重读
-      if (!REJECTED_BEFORE_PEL_WRITE.has(toFault(error).code)) await reloadAfterWrite(group, name)
+      if (!REJECTED_BEFORE_PEL_WRITE.has(fault.code)) await reloadAfterWrite(group, name)
       return
     }
+    wrote()
     if (!(await reloadAfterWrite(group, name))) return
     const note = ackShortfallNote(ids.length - acked)
     ui.notify(note ? 'warn' : 'ok', `已确认 ${formatCount(acked)} 条消息`, note ?? undefined)
@@ -522,21 +558,24 @@ async function onClaimed(ids: string[], consumer: string) {
   const target = claimTarget.value
   claimTarget.value = null
   if (!target) return
+  wrote()
   if (!(await reloadAfterWrite(base64Of(target.group.name), textOf(target.group.name)))) return
   const note = claimShortfallNote(target.entries.length - ids.length)
   ui.notify(note ? 'warn' : 'ok', `已把 ${formatCount(ids.length)} 条消息认领给「${consumer}」`, note ?? undefined)
 }
 
 /**
- * 改 PEL 的对话框（认领、批量认领、释放）失败：对话框里已经写出了错误，这里只管失效与重读。
- * 组或 key 不在了就关窗走失效路径；其余可能已经写了一部分，重读，对话框留着可以重试。
+ * 改 PEL 的对话框（认领、批量认领、确认并删除）失败：对话框里已经写出了错误，这里只管失效与重读。
+ * 组或 key 不在了就关窗走失效路径；其余可能已经写了一部分，重读，对话框留着可以重试
+ * （这几种重复执行都无害；释放不是，见 `onNackFailed`）。
  */
 async function pelDialogFailed(code: string, group: StreamGroup, close: () => void) {
   if (code === STREAM_NO_GROUP || code === STREAM_KEY_MISSING) {
     close()
-    await handleGone(code)
+    await handleGone(code, base64Of(group.name), textOf(group.name))
     return
   }
+  if (isPartialFault(code)) wrote()
   if (!REJECTED_BEFORE_PEL_WRITE.has(code)) void reloadAfterWrite(base64Of(group.name), textOf(group.name))
 }
 
@@ -562,6 +601,7 @@ async function onNacked(released: number, mode: StreamNackMode) {
   const target = nackTarget.value
   nackTarget.value = null
   if (!target) return
+  wrote()
   if (!(await reloadAfterWrite(base64Of(target.group.name), textOf(target.group.name)))) return
   const note = nackShortfallNote(target.entries.length - released)
   const title =
@@ -571,9 +611,25 @@ async function onNacked(released: number, mode: StreamNackMode) {
   ui.notify(note ? 'warn' : 'ok', title, note ?? undefined)
 }
 
-function onNackFailed(code: string) {
+/**
+ * 释放失败。重复释放不是无害的（「不计为失败」每次都再减一次投递次数），所以与别的对话框不同：
+ * 只有发命令之前就被拒的（`REJECTED_BEFORE_PEL_WRITE`，什么都没发生）才留在对话框里重试；
+ * 其余 —— 中途失败（`stream_nack_partial`）、第一块超时或断线（结果未知）、服务端报错 —— 一律关窗、
+ * 通知并重读，让用户先看到重读后的持有者再决定，而不是对着原来那批勾选再点一次。
+ */
+function onNackFailed(fault: AppFault) {
   const target = nackTarget.value
-  if (target) void pelDialogFailed(code, target.group, () => (nackTarget.value = null))
+  if (!target || REJECTED_BEFORE_PEL_WRITE.has(fault.code)) return
+  nackTarget.value = null
+  const group = base64Of(target.group.name)
+  const name = textOf(target.group.name)
+  if (fault.code === STREAM_NO_GROUP || fault.code === STREAM_KEY_MISSING) {
+    void handleGone(fault.code, group, name)
+    return
+  }
+  if (isPartialFault(fault.code)) wrote()
+  ui.notify('danger', '释放没有全部完成，已重新加载待确认消息', fault.text)
+  void reloadAfterWrite(group, name)
 }
 
 /* ── 确认并删除（XACKDEL） ─────────────────────────────── */
@@ -604,7 +660,9 @@ async function onAckDeleted(outcomes: StreamDeleteOutcome[]) {
     outcomes,
     ['deleted'],
   )
+  // 删了条目时条目页移除行并转发 changedInPlace；只确认、没删时由这里发
   if (removed.length) emit('entriesDeleted', removed)
+  else wrote()
   if (!(await reloadAfterWrite(base64Of(target.group.name), textOf(target.group.name)))) return
   const note = ackDeleteNote(countOutcomes(outcomes))
   ui.notify(note.level, note.title, note.detail)
@@ -633,6 +691,7 @@ function openAutoclaim() {
 async function onAutoclaimed() {
   const target = autoclaimTarget.value
   if (!target) return
+  wrote()
   if (!(await reloadAfterWrite(base64Of(target.name), textOf(target.name)))) autoclaimTarget.value = null
 }
 
@@ -650,6 +709,7 @@ const createOpen = ref(false)
 /** 新建成功：重读组表并选中新组，让用户直接看到它的消费者（还没有）与待确认消息。 */
 async function onCreated(group: string) {
   createOpen.value = false
+  wrote()
   const state = await props.reloadGroups()
   const created = state.status === 'ok' ? groupNamed(state.groups, group) : null
   if (created) selectGroup(group)
@@ -693,7 +753,7 @@ async function freshGroup(group: string, name: string): Promise<StreamGroup | nu
 /** 组级写失败：对象不在了走失效路径，其余发通知；可能已经执行了的（超时等）重读。 */
 async function groupWriteFailed(error: unknown, title: string, group: string, name: string) {
   const fault = toFault(error)
-  if (await handleGone(fault.code)) return
+  if (await handleGone(fault.code, group, name)) return
   ui.notifyError(fault, title)
   if (!REJECTED_BEFORE_GROUP_WRITE.has(fault.code)) await reloadAfterWrite(group, name)
 }
@@ -718,6 +778,7 @@ async function onSetIdDone(position: string) {
   const target = setIdTarget.value
   setIdTarget.value = null
   if (!target) return
+  wrote()
   const name = textOf(target.name)
   if (!(await reloadAfterWrite(base64Of(target.name), name))) return
   const where = position === '$' ? '末尾' : position === '0' ? '开头' : position
@@ -729,7 +790,7 @@ async function onSetIdFailed(code: string) {
   if (!target) return
   if (code === STREAM_NO_GROUP || code === STREAM_KEY_MISSING) {
     setIdTarget.value = null
-    await handleGone(code)
+    await handleGone(code, base64Of(target.name), textOf(target.name))
     return
   }
   if (!REJECTED_BEFORE_GROUP_WRITE.has(code)) void reloadAfterWrite(base64Of(target.name), textOf(target.name))
@@ -768,6 +829,7 @@ async function destroySelected() {
       await groupWriteFailed(error, '删除消费组失败', group, name)
       return
     }
+    if (existed) wrote()
     if (selectedKey.value === group) clearSelection()
     await props.reloadGroups()
     // 组已经不在时服务端回 0 而不报错
@@ -798,7 +860,7 @@ async function deleteConsumer(row: StreamConsumer) {
       fresh = await getStreamConsumers(props.sessionId, props.keyName, group)
     } catch (error) {
       const fault = toFault(error)
-      if (!(await handleGone(fault.code))) ui.notifyError(fault, '读取消费者失败')
+      if (!(await handleGone(fault.code, group, groupName))) ui.notifyError(fault, '读取消费者失败')
       return
     }
     // 等待期间换了组或刷新过：表上已经不是点的那一行了
@@ -841,6 +903,7 @@ async function deleteConsumer(row: StreamConsumer) {
       await groupWriteFailed(error, '删除消费者失败', group, groupName)
       return
     }
+    wrote()
     if (!(await reloadAfterWrite(group, groupName))) return
     // 比确认时读到的多：这期间它又被投递了消息，用户没看到这个数
     const more = dropped > current.pending
@@ -860,9 +923,12 @@ function showHeld(row: StreamConsumer) {
   pickHolder(base64Of(row.name))
 }
 
-/** 选中时组表的高度：表头 30px + 底边 1px + 行，行高与 VirtualTable 同用 `--h-row`。 */
+/**
+ * 选中时组表的高度：表头 + 它的 1px 底边 + 行。表头高与行高都取 table.css 用的同一个变量
+ * （`--h-thead`、`--h-row`），改表头或密度时这里跟着变。
+ */
 const cappedGroupsHeight = computed(
-  () => `calc(31px + ${Math.min(groups.value.length, CAPPED_GROUP_ROWS)} * var(--h-row))`,
+  () => `calc(var(--h-thead) + 1px + ${Math.min(groups.value.length, CAPPED_GROUP_ROWS)} * var(--h-row))`,
 )
 </script>
 
@@ -969,7 +1035,7 @@ const cappedGroupsHeight = computed(
           </Btn>
           <Btn size="sm" variant="ghost" icon="x" icon-only title="收起详情" @click="clearSelection" />
         </div>
-        <div v-if="headBlockedNotes.length" class="sg-blocked-notes is-head">
+        <div v-if="headBlockedNotes.length" class="blocked-notes is-head">
           <span v-for="note in headBlockedNotes" :key="note">{{ note }}</span>
         </div>
 
@@ -1052,29 +1118,34 @@ const cappedGroupsHeight = computed(
               </select>
               <span class="caret"><Icon name="chevron-down" :size="12" /></span>
             </div>
-            <!-- 能力不可用时置灰，原因原样用后端的 reason；title 挂在外层，禁用的控件收不到悬停 -->
-            <span class="sg-idle" :title="idleBlocked ?? (idleFilter.ok ? undefined : idleFilter.reason)">
-              <span class="sg-label" :class="{ 'is-dim': !!idleBlocked }">闲置至少</span>
+            <span class="sg-idle">
+              <span class="sg-label">闲置至少</span>
               <input
                 v-model.lazy="idleText"
                 class="input w-64 num"
-                :class="{ 'is-invalid': !idleBlocked && !idleFilter.ok }"
+                :class="{ 'is-invalid': !idleFilter.ok }"
                 inputmode="numeric"
                 placeholder="不限"
                 aria-label="最小闲置时间"
-                :disabled="!!idleBlocked"
               />
               <span class="select">
-                <select v-model.number="idleUnit" class="input w-64" aria-label="闲置时间单位" :disabled="!!idleBlocked">
+                <select v-model.number="idleUnit" class="input w-64" aria-label="闲置时间单位">
                   <option v-for="unit in IDLE_UNITS" :key="unit.value" :value="unit.value">{{ unit.label }}</option>
                 </select>
                 <span class="caret"><Icon name="chevron-down" :size="12" /></span>
               </span>
             </span>
-            <span v-if="idleBlocked" class="sg-blocked">{{ idleBlocked }}</span>
+            <!-- 不合法时不重读，说清表里实际是什么筛选 -->
+            <span v-if="!idleFilter.ok" class="sg-idle-err" role="alert">
+              {{ idleFilter.reason }}，表里仍是{{ minIdleMs === null ? '未按闲置筛选' : `闲置至少 ${formatDuration(minIdleMs)}` }}的结果
+            </span>
             <span class="spacer" />
             <span class="muted num" style="font-size: var(--fs-11)">
               已加载 {{ formatCount(pendingRows.length) }}<template v-if="total !== null"> / 共 {{ formatCount(total) }}</template>
+              <!-- 按闲置筛选时一次只扫有限的行数，没读完的话说出扫到了哪里 -->
+              <template v-if="minIdleMs !== null && !pendingComplete && pendingNext !== null">
+                ，已查到 <span class="sg-data">{{ pendingNext }}</span>
+              </template>
             </span>
             <Btn
               v-if="!pendingComplete && !pendingFault"
@@ -1100,6 +1171,12 @@ const cappedGroupsHeight = computed(
           <div v-else-if="pendingLoading && !pendingRows.length" class="emptyline">
             <Icon name="loader" :size="16" />
             <span>正在读取待确认消息…</span>
+          </div>
+          <!-- 按闲置筛选、满足条件的稀疏：这一次扫到上限还没找到。没读完，不能说「没有」 -->
+          <div v-else-if="!pendingComplete && !pendingRows.length && pendingNext !== null" class="emptyline">
+            <Icon name="search" :size="16" />
+            <span>查到 <span class="sg-data">{{ pendingNext }}</span> 为止，还没有符合筛选的待确认消息</span>
+            <Btn size="sm" icon="chevron-down" @click="loadMorePending">继续查找</Btn>
           </div>
           <!-- 勾选按 key-browser「多选」：复选框独占选择，这张表没有当前行 -->
           <VirtualTable
@@ -1169,7 +1246,7 @@ const cappedGroupsHeight = computed(
             </Btn>
             <Btn size="sm" variant="ghost" @click="checked = new Set()">取消选择</Btn>
           </div>
-          <div v-if="checked.size && bulkBlockedNotes.length" class="sg-blocked-notes">
+          <div v-if="checked.size && bulkBlockedNotes.length" class="blocked-notes">
             <span v-for="note in bulkBlockedNotes" :key="note">{{ note }}</span>
           </div>
         </template>
@@ -1184,6 +1261,7 @@ const cappedGroupsHeight = computed(
       :group-name="claimTarget.group.name"
       :entries="claimTarget.entries"
       :consumers="consumers"
+      :consumers-status="consumersState.status"
       @close="claimTarget = null"
       @claimed="onClaimed"
       @failed="onClaimFailed"
@@ -1215,6 +1293,7 @@ const cappedGroupsHeight = computed(
       :key-name="keyName"
       :group-name="autoclaimTarget.name"
       :consumers="consumers"
+      :consumers-status="consumersState.status"
       @close="autoclaimTarget = null"
       @done="onAutoclaimed"
       @failed="onAutoclaimFailed"

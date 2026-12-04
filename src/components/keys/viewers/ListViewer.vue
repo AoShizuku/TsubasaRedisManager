@@ -24,7 +24,10 @@ const emit = defineEmits<{ changed: [] }>()
 const ui = useUiStore()
 const sessions = useSessionsStore()
 
-/** 按下标删除是 Lua 脚本；服务端没有脚本能力时按钮置灰并写明原因。 */
+/**
+ * 按下标删除是 Lua 脚本；服务端没有脚本能力时按钮置灰，原因写在工具条下面（`.blocked-notes`）——
+ * 删除按钮在行上、悬停才出现，禁用后连悬停提示都收不到。只读会话下不写：那时本来就因为只读置灰。
+ */
 const deleteBlocked = computed(() =>
   capabilityBlockedReason(sessions.sessions.get(props.sessionId)?.capabilities, 'scripting'),
 )
@@ -141,6 +144,9 @@ async function removeItem(row: Row) {
     @load-more="collection.loadMore()"
     @add="push(true)"
   />
+  <div v-if="deleteBlocked && !readonly" class="blocked-notes is-head">
+    <span>「删除」不可用：{{ deleteBlocked }}</span>
+  </div>
 
   <VirtualTable
     :rows="rows"

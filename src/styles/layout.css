@@ -50,7 +50,7 @@
 .tab.is-active { background: var(--bg-app); border-color: var(--bd); border-bottom-color: var(--bg-app); color: var(--fg); }
 /* 标题截断优先保住类型词：`CLI · analytics-se…` 可读，`Key 浏览…` 不可读。
    所以类型词是 flex:none，只有作用域段会被压缩。 */
-.tab .tab-name { font-family: var(--ff-mono-user); font-size: 11.5px; letter-spacing: -.1px;
+.tab .tab-name { font-family: var(--ff-mono-user); font-size: var(--fs-data); letter-spacing: -.1px;
                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab .tab-kind { flex: none; white-space: nowrap; }
 .tab .tab-scope { font-family: var(--ff-mono-user); font-size: 11px; color: var(--fg-3);
@@ -128,6 +128,12 @@ button.sb:hover { background: var(--bg-active); }
 /* ── 工具条 / Key 头部 ──────────────────────────────────── */
 .toolbar { height: var(--h-bar); flex: none; display: flex; align-items: center; gap: 8px; padding: 0 10px;
            background: var(--bg-subtle); border-bottom: 1px solid var(--bd); }
+/* 因能力不可用而置灰的入口，原因写在看得见的地方：工具条、操作条下面，一个入口一行「「入口」不可用：reason」。
+   悬停说明只是补充 —— 禁用的按钮收不到悬停，见 doc/backend/capabilities.md「功能入口守卫」。
+   同底色；接在带下边线的条（工具条、消费组详情头）下面时加 .is-head：自己留上边距、再画一条下边线。 */
+.blocked-notes { flex: none; display: flex; flex-direction: column; gap: 2px; padding: 0 12px 6px;
+                 font-size: var(--fs-11); color: var(--fg-4); background: var(--bg-subtle); overflow-wrap: anywhere; }
+.blocked-notes.is-head { padding-top: 4px; border-bottom: 1px solid var(--bd); }
 .keyhdr { flex: none; display: flex; align-items: flex-start; gap: 14px; padding: 11px 14px 10px;
           border-bottom: 1px solid var(--bd); background: var(--bg-app); }
 .keyhdr .kh-main { min-width: 0; }
@@ -149,7 +155,7 @@ button.sb:hover { background: var(--bg-active); }
 .ttl > svg { color: var(--fg-3); }
 .ttl .caret { color: var(--fg-4); }
 /* 倒计时必须用等宽 + tabular-nums，否则每秒重绘时数字宽度变化会抖 */
-.ttl .val { font-family: var(--ff-mono-user); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.ttl .val { font-family: var(--ff-mono-user); font-size: var(--fs-data); font-variant-numeric: tabular-nums; }
 .ttl.is-persist { color: var(--fg-2); }
 .ttl.is-persist .val { font-family: var(--ff-ui-user); font-size: var(--fs-12); }
 .ttl.is-soon { color: var(--warn); background: var(--warn-weak); border-color: #f0dcbc; }

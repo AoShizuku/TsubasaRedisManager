@@ -21,6 +21,7 @@ import {
   pendingTotal,
   positionArg,
   readPositionEffect,
+  RELEASED_CLAIM_IDLE_MS,
 } from './streamGroups'
 import type { StreamPendingEntry, StreamPendingSummary } from '@/types/ipc'
 
@@ -116,9 +117,17 @@ describe('minIdleOf', () => {
     expect(minIdleOf([entry(5_000), entry(1_200), entry(9_000)])).toBe(1_200)
   })
 
-  it('is 0 for nothing checked and never negative', () => {
+  it('is 0 for nothing checked', () => {
     expect(minIdleOf([])).toBe(0)
-    expect(minIdleOf([entry(-3)])).toBe(0)
+  })
+
+  it('ignores released rows (idle -1) instead of dropping the default to 0', () => {
+    expect(minIdleOf([entry(-1), entry(4_000), entry(-1), entry(2_500)])).toBe(2_500)
+  })
+
+  it('falls back to one day when every checked row is released', () => {
+    expect(minIdleOf([entry(-1), entry(-1)])).toBe(RELEASED_CLAIM_IDLE_MS)
+    expect(RELEASED_CLAIM_IDLE_MS).toBe(86_400_000)
   })
 })
 

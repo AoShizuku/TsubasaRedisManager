@@ -30,6 +30,8 @@ const props = defineProps<{
   keyName: string
   groupName: RedisText
   consumers: StreamConsumer[]
+  /** 消费者列表的读取状态，见 StreamConsumerPicker */
+  consumersStatus: 'loading' | 'ok' | 'error'
 }>()
 const emit = defineEmits<{ close: []; done: []; failed: [code: string] }>()
 
@@ -141,7 +143,7 @@ async function submit() {
 
         <div class="form-sec">
           <div class="cap">认领给</div>
-          <StreamConsumerPicker v-model="target" :consumers="consumers" />
+          <StreamConsumerPicker v-model="target" :consumers="consumers" :status="consumersStatus" />
         </div>
 
         <div class="form-sec">

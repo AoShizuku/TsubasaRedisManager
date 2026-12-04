@@ -146,7 +146,11 @@ export const useUiStore = defineStore('ui', () => {
     toasts.value = toasts.value.filter((toast) => toast.id !== id)
   }
 
-  /* 确认框。删除类操作走它，按钮用 Redis 红 —— 红色只留给品牌与危险。 */
+  /* 确认框。删除类操作走它，按钮用 Redis 红 —— 红色只留给品牌与危险。
+     只有一个槽位：前一个还没答，新的又来了（两处几乎同时要确认），前一个按「取消」了结 ——
+     不了结它，它的 Promise 永远不 resolve，调用方等在 await 上、busy 标志就此卡死。
+     不排队：排在后面的确认框弹出来时，用户已经不记得它是哪一次点击要的；取消是安全的那一边，
+     被顶掉的操作不执行，要做再点一次。 */
   const confirmState = ref<{
     open: boolean
     title: string
@@ -164,6 +168,9 @@ export const useUiStore = defineStore('ui', () => {
     confirmText?: string
     danger?: boolean
   }): Promise<boolean> {
+    const superseded = confirmResolve
+    confirmResolve = null
+    superseded?.(false)
     confirmState.value = {
       open: true,
       title: options.title,
@@ -184,7 +191,7 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   /* 值编辑框。不用 window.prompt：Tauri 的 webview 对它的支持不一致，
-     而且原生弹窗和整套视觉完全不搭。 */
+     而且原生弹窗和整套视觉完全不搭。单槽位，被新的顶掉时按「取消」（null）了结，理由同确认框。 */
   const promptState = ref<{
     open: boolean
     title: string
@@ -201,6 +208,9 @@ export const useUiStore = defineStore('ui', () => {
     confirmText?: string
     note?: string | null
   }): Promise<Record<string, string> | null> {
+    const superseded = promptResolve
+    promptResolve = null
+    superseded?.(null)
     promptState.value = {
       open: true,
       title: options.title,

@@ -181,6 +181,7 @@ Hash 查看器的批量设置只作用于勾选的已加载字段（[frontend/tt
 
 IPC 上 key 名是 `String`，`connection::parse_scan_response` 遇到非 UTF-8 的 key 直接让整页失败。
 要做的是 key 名也改成字节表示（同 `RedisText` 的思路），牵涉所有以 key 为参数的命令。
+设计见 [proposals/binary-key-names](proposals/binary-key-names.md)。
 
 ## 其他
 

@@ -4977,7 +4977,7 @@ mod tests {
             serde_json::to_value(annotated).unwrap(),
             serde_json::json!({
                 "type": "key",
-                "key": "user:1",
+                "key": { "text": "user:1", "base64": null, "totalBytes": null },
                 "keyType": "string",
                 "ttl": 120
             })
@@ -4986,7 +4986,7 @@ mod tests {
             serde_json::to_value(bare).unwrap(),
             serde_json::json!({
                 "type": "key",
-                "key": "user:2",
+                "key": { "text": "user:2", "base64": null, "totalBytes": null },
                 "keyType": null,
                 "ttl": null
             })
@@ -5501,6 +5501,22 @@ mod tests {
         assert_eq!(
             memory_result_item_for_success(b"user:1", 2048, None, 10, 10),
             None
+        );
+    }
+
+    #[test]
+    fn memory_items_carry_non_utf8_keys_as_base64() {
+        // 扫回来的是原始字节；非 UTF-8 的 key 不能被有损转换成 `\u{FFFD}` 交给前端
+        let item = memory_result_item_for_success(b"user:\xff\xfe:1", 2048, None, 0, 10)
+            .expect("no filter, under the limit");
+
+        assert_eq!(
+            serde_json::to_value(item).unwrap(),
+            serde_json::json!({
+                "type": "memory",
+                "key": { "text": null, "base64": "dXNlcjr//jox", "totalBytes": null },
+                "size": 2048
+            })
         );
     }
 

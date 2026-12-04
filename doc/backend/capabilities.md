@@ -1,6 +1,6 @@
 # 服务端能力
 
-覆盖：`src-tauri/src/services/capabilities.rs`、`src-tauri/src/services/connection.rs`（`probe_server`）、`src-tauri/src/state.rs`（`RedisSessionRuntime.capabilities`、`capability_sink`）、`src-tauri/src/error.rs`（`PermissionDenied`、`CapabilityUnsupported`、`AppError::classify`）、`src-tauri/src/services/values.rs`（`set_string_value`、`get_hash_entries`、`set_hash_field`、`set_hash_field_ttl`、`rename_hash_field`、`stream_trim`、`get_stream_pending`、`stream_autoclaim`、`stream_nack`）、`src/lib/capabilities.ts`、`src/stores/sessions.ts`（`applyCapabilityChange`）、`src/api/events.ts`（`onCapabilityChange`）、`src-tauri/tests/redis_capabilities.rs`、`src-tauri/tests/redis_hash_save.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_stream_groups.rs`
+覆盖：`src-tauri/src/services/capabilities.rs`、`src-tauri/src/services/connection.rs`（`probe_server`）、`src-tauri/src/state.rs`（`RedisSessionRuntime.capabilities`、`capability_sink`）、`src-tauri/src/error.rs`（`PermissionDenied`、`CapabilityUnsupported`、`AppError::classify`）、`src-tauri/src/services/values.rs`（`set_string_value`、`get_hash_entries`、`set_hash_field`、`set_hash_field_ttl`、`rename_hash_field`、`stream_trim`、`get_stream_pending`、`stream_autoclaim`、`stream_nack`、`stream_ack_delete`、`stream_delete_ex`）、`src/lib/capabilities.ts`、`src/stores/sessions.ts`（`applyCapabilityChange`）、`src/api/events.ts`（`onCapabilityChange`）、`src-tauri/tests/redis_capabilities.rs`、`src-tauri/tests/redis_hash_save.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_stream_groups.rs`
 
 一条规矩：**能力不足要在界面上说，不要等用户点下去才报错。** 要说得出，就得先知道服务端会什么。
 这里定的是：能力从哪里来、几种状态、未知时怎么办、权限算不算能力。
@@ -87,6 +87,10 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
   不会把阈值当成 ID 静默过滤错（并且会触发运行时降级）。
 - `xautoclaim`、`xnack` 未知时允许：命令级判据，不认这条命令的服务端对整条命令报 unknown command，
   不会认领错或释放错东西（并且会触发运行时降级）。
+- `xackdel`、`streamRefPolicy` 未知时禁用：不认的服务端同样只会大声报错，但用户选了 `acked` 是因为预期它
+  「只删大家都确认过的」，这个预期要靠能力守住，不能靠服务端碰巧拒绝；挡住的代价只是少一个入口、少一组选项。
+  `streamRefPolicy` 的判据是 `XDELEX` 这条命令，同时管 `XTRIM` 的 `KEEPREF` / `DELREF` / `ACKED`：两者同在 8.2 加入，
+  用命令级判据就不必按实现登记版本号。
 
 ## 探测
 
@@ -108,7 +112,12 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
 ## 功能入口守卫
 
 前端按 `usable` 置灰并显示 `reason`；后端在入口用 `capabilities::require` 守同一条规则——
-前端漏了一处，后端也不会把一个服务端不认的东西发出去。现有的守卫点：
+前端漏了一处，后端也不会把一个服务端不认的东西发出去。
+
+**「显示 `reason`」是写在看得见的地方**：置灰的控件旁边或下面一行原样写出它，悬停提示只是补充。禁用的控件收不到悬停
+（要包一层外壳才挂得上 `title`），而且悬停要用户先想到去试；看不出为什么灰，用户只会以为是坏了。对话框里的选项写在选项下面
+（`StreamTrimDialog` 的「删除早于」与引用策略），工具条与操作条上的按钮写在那一条下面，一个入口一行（消费组页的
+`.sg-blocked-notes`）。只读会话下不写能力原因：那时入口本来就因为只读置灰。现有的守卫点：
 
 | 能力 | 后端入口 | 界面 |
 |---|---|---|
@@ -117,8 +126,10 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
 | `setKeepTtl` | `set_string_value`，见下一节 | `StringViewer` 保存按钮（仅在它与 `scripting` 都不可用时置灰） |
 | `xtrimMinId` | `stream_trim`（仅 `MinId`） | `StreamTrimDialog`「删除早于」选项置灰，提示用 `reason` |
 | `xpendingIdle` | `get_stream_pending`（带 `minIdleMs` 时），结果包 `guard`。见 [ipc-contract](ipc-contract.md)「Stream 消费组读取」 | 消费组页 PEL 明细的「最小闲置时间」筛选 |
-| `xautoclaim` | `stream_autoclaim`，每一轮的结果包 `guard`。见 [ipc-contract](ipc-contract.md)「Stream 恢复」 | 组详情头的「认领闲置消息…」 |
-| `xnack` | `stream_nack`，分块发送的结果包 `guard`（第一块的 unknown command 原样穿过错误翻译） | 待确认勾选条的「释放…」 |
+| `xautoclaim` | `stream_autoclaim`，每一轮的结果包 `guard`。见 [ipc-contract](ipc-contract.md)「Stream 恢复」 | 组详情头的「认领闲置消息…」，原因写在详情头下面 |
+| `xnack` | `stream_nack`，分块发送的结果包 `guard`（第一块的 unknown command 原样穿过错误翻译） | 待确认勾选条的「释放…」，原因写在勾选条下面 |
+| `xackdel` | `stream_ack_delete`，同 `xnack`。见 [ipc-contract](ipc-contract.md)「Stream 引用策略」 | 待确认勾选条的「确认并删除…」，原因写在勾选条下面 |
+| `streamRefPolicy` | `stream_delete_ex`（同 `xnack`）；`stream_trim` 带 `policy` 时，结果包 `guard_argument` | 条目页「删除勾选」不可用时走 `ui.confirm` + `XDEL`；`StreamTrimDialog` 的策略一节换成 `reason` |
 | `hashFieldTtl` | `set_hash_field_ttl`；`set_hash_field` 带 `ttl` 时；`get_hash_entries` 不拦而是不取 TTL、结果包 `guard`。见 [ipc-contract](ipc-contract.md)「Hash 字段 TTL」 | `HashViewer` 的 TTL 列、单行与批量设置、新增字段的过期时间 |
 | `hashSetEx` / `hashFieldTtl`（保存与改名） | `set_hash_field`（不带 `ttl`）、`rename_hash_field`，见「Hash 保存」 | 无：不可用时换路径，只有无路可走时由后端拒绝 |
 
@@ -194,7 +205,8 @@ Redis 7.4 / Valkey 9 起 Hash 字段可以各有 TTL，覆盖字段值的 `HSET`
 下一次操作才按降级后的状态走（STRING 保存因此改走脚本；Hash 保存在 `hashSetEx` 被否定后同样改走脚本）。
 
 只认「不认识」这一类回复（`looks_unsupported`）：命令级能力只认 `unknown command`；参数级另认
-`syntax error` 与 `wrong number of arguments`。脚本里的业务错误、权限拒绝、`WRONGTYPE` 都不算——
+`syntax error` 与 `wrong number of arguments`。命令级能力还管着另一条命令的参数时（`streamRefPolicy` 管 `XTRIM` 的策略），
+那条命令被拒的样子是参数级的，用 `guard_argument` 按参数级的口径认（`looks_unsupported_as_argument`）。脚本里的业务错误、权限拒绝、`WRONGTYPE` 都不算——
 误降级会把一个可用的功能在整个会话里置灰。脚本内调用了服务端没有的命令，回的是
 `Unknown Redis command called from script`，同样不算 `scripting` 不支持。
 

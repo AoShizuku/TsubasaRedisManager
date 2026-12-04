@@ -1,6 +1,6 @@
 //! Stream 消费组与 PEL 的端到端测试：读取（XINFO GROUPS / CONSUMERS、XPENDING 汇总与明细）、
 //! 确认与认领（XACK、XCLAIM … JUSTID）、组管理（XGROUP CREATE / DESTROY / SETID / DELCONSUMER）
-//! 与恢复（XAUTOCLAIM … JUSTID、XNACK）。
+//! 恢复（XAUTOCLAIM … JUSTID、XNACK），以及带引用策略的删除（XACKDEL、XDELEX、XTRIM 的 KEEPREF / DELREF / ACKED）。
 //! 默认忽略，由 scripts/dev/e2e.ps1 运行。
 //!
 //! 纯函数部分（回复解析、命令拼装、开区间换算、分块）在 `services/values.rs` 有单元测试；
@@ -8,7 +8,7 @@
 //! 续页在不认 `(` 的 Redis 5 上照样走通、非 UTF-8 的组名与消费者名原样往返、Redis 5 不认 `IDLE`、
 //! 认领已删除条目与建出消费者的版本差异。
 //! 凡是两个版本都该成立的，Redis 7（`TEST_REDIS_PORT`）与 Redis 5（`TEST_REDIS_5_PORT`）各跑一次；
-//! Redis 5 没有的命令（XAUTOCLAIM 6.2、XNACK 8.8）在 Redis 7 / Redis 8（`TEST_REDIS_8_PORT`）上跑。
+//! Redis 5 没有的命令（XAUTOCLAIM 6.2、XNACK 8.8、XACKDEL / XDELEX 8.2）在 Redis 7 / Redis 8（`TEST_REDIS_8_PORT`）上跑。
 
 use std::time::Duration;
 
@@ -26,9 +26,10 @@ use tsubasa_redis_manager_lib::services::connection::{
 };
 use tsubasa_redis_manager_lib::services::values::{
     get_stream_consumers, get_stream_groups, get_stream_pending, get_stream_pending_summary,
-    stream_ack, stream_autoclaim, stream_claim, stream_create_group, stream_delete_consumer,
-    stream_destroy_group, stream_nack, stream_set_group_id, StreamGroup, StreamNackMode,
-    StreamPendingEntry, StreamPendingQuery,
+    stream_ack, stream_ack_delete, stream_autoclaim, stream_claim, stream_create_group,
+    stream_delete_consumer, stream_delete_ex, stream_destroy_group, stream_nack,
+    stream_set_group_id, stream_trim, StreamDeleteOutcome, StreamGroup, StreamNackMode,
+    StreamPendingEntry, StreamPendingQuery, StreamRefPolicy, StreamTrimStrategy,
 };
 use tsubasa_redis_manager_lib::state::AppState;
 
@@ -2005,6 +2006,586 @@ async fn a_readonly_session_can_neither_autoclaim_nor_nack() {
     let entries = pel(&state, conn, &key, &group).await;
     assert_eq!(owners(&entries)[0], ("1-1", "alice"));
     assert_eq!(entries[0].deliveries, 1);
+    close_connection(&state, conn).await.unwrap();
+
+    cli(&writer, &opened.connection_id, &format!("DEL {key}")).await;
+    close_connection(&writer, &opened.connection_id)
+        .await
+        .unwrap();
+}
+
+/* ── 带引用策略的删除（XACKDEL、XDELEX、XTRIM 策略，8.2） ── */
+
+use StreamDeleteOutcome::{Deleted, Missing, Referenced};
+
+/// 六条消息 1-1 … 6-1；组 `g1` 里 alice 读了前四条、组 `g2` 里 bob 读了前两条，都没确认。
+/// 所以 1-1、2-1 两个组都有引用，3-1、4-1 只在 g1 的 PEL 里、g2 还没读到，5-1、6-1 谁都没读到。
+async fn seed_two_groups(state: &AppState, conn: &str, key: &str) {
+    for ms in 1..=6 {
+        cli(state, conn, &format!("XADD {key} {ms}-1 f v{ms}")).await;
+    }
+    cli(state, conn, &format!("XGROUP CREATE {key} g1 0")).await;
+    cli(state, conn, &format!("XGROUP CREATE {key} g2 0")).await;
+    cli(
+        state,
+        conn,
+        &format!("XREADGROUP GROUP g1 alice COUNT 4 STREAMS {key} >"),
+    )
+    .await;
+    cli(
+        state,
+        conn,
+        &format!("XREADGROUP GROUP g2 bob COUNT 2 STREAMS {key} >"),
+    )
+    .await;
+}
+
+async fn pel_ids(state: &AppState, conn: &str, key: &str, group: &str) -> Vec<String> {
+    pel(state, conn, key, &b64(group.as_bytes()))
+        .await
+        .iter()
+        .map(|entry| entry.id.clone())
+        .collect()
+}
+
+async fn xlen(state: &AppState, conn: &str, key: &str) -> i64 {
+    match cli(state, conn, &format!("XLEN {key}")).await {
+        RedisValue::Integer(len) => len,
+        other => panic!("XLEN returned {other:?}"),
+    }
+}
+
+/// XACKDEL：先在这个组里确认，再按策略决定删不删条目、动不动别的组的 PEL。
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn ack_delete_policies_decide_what_happens_to_other_groups() {
+    let state = AppState::default();
+    let opened = open(&state, "TEST_REDIS_8_PORT").await;
+    let conn = &opened.connection_id;
+    assert!(opened.capabilities[&CapabilityId::Xackdel].usable);
+    let g1 = b64(b"g1");
+
+    // keepRef：删掉条目，g2 的引用留着悬空。-1 是「这个组的 PEL 里没有它」：
+    // 5-1 在流里、只是 g1 没读到，同样是 -1，既没确认也没删
+    let key = test_key("ackdel-keep");
+    seed_two_groups(&state, conn, &key).await;
+    let keep = stream_ack_delete(
+        &state,
+        conn,
+        &key,
+        &g1,
+        &id_list(&["1-1", "5-1", "9-9"]),
+        StreamRefPolicy::KeepRef,
+    )
+    .await
+    .unwrap_or_else(|err| panic!("XACKDEL failed: {err:?}"));
+    assert_eq!(keep, [Deleted, Missing, Missing]);
+    assert_eq!(xlen(&state, conn, &key).await, 5);
+    assert_eq!(
+        pel_ids(&state, conn, &key, "g1").await,
+        ["2-1", "3-1", "4-1"]
+    );
+    assert_eq!(pel_ids(&state, conn, &key, "g2").await, ["1-1", "2-1"]);
+    // 悬空引用照样能确认并「删除」：回 1，引用离开 g2 的 PEL
+    let dangling = stream_ack_delete(
+        &state,
+        conn,
+        &key,
+        &b64(b"g2"),
+        &id_list(&["1-1"]),
+        StreamRefPolicy::KeepRef,
+    )
+    .await
+    .unwrap();
+    assert_eq!(dangling, [Deleted]);
+    assert_eq!(pel_ids(&state, conn, &key, "g2").await, ["2-1"]);
+    cli(&state, conn, &format!("DEL {key}")).await;
+
+    // delRef：连 g2 的引用一起移除
+    let key = test_key("ackdel-del");
+    seed_two_groups(&state, conn, &key).await;
+    let del = stream_ack_delete(
+        &state,
+        conn,
+        &key,
+        &g1,
+        &id_list(&["1-1"]),
+        StreamRefPolicy::DelRef,
+    )
+    .await
+    .unwrap();
+    assert_eq!(del, [Deleted]);
+    assert_eq!(pel_ids(&state, conn, &key, "g2").await, ["2-1"]);
+    assert_eq!(xlen(&state, conn, &key).await, 5);
+    cli(&state, conn, &format!("DEL {key}")).await;
+
+    // acked：g2 还有引用（1-1 在它的 PEL 里）或还没读到（3-1）的回 2——g1 里已经确认掉了，条目留着
+    let key = test_key("ackdel-acked");
+    seed_two_groups(&state, conn, &key).await;
+    let acked = stream_ack_delete(
+        &state,
+        conn,
+        &key,
+        &g1,
+        &id_list(&["1-1", "3-1"]),
+        StreamRefPolicy::Acked,
+    )
+    .await
+    .unwrap();
+    assert_eq!(acked, [Referenced, Referenced]);
+    assert_eq!(pel_ids(&state, conn, &key, "g1").await, ["2-1", "4-1"]);
+    assert_eq!(pel_ids(&state, conn, &key, "g2").await, ["1-1", "2-1"]);
+    assert_eq!(xlen(&state, conn, &key).await, 6);
+    // g2 也确认过的才删
+    assert_eq!(
+        stream_ack(&state, conn, &key, &b64(b"g2"), &id_list(&["2-1"]))
+            .await
+            .unwrap(),
+        1
+    );
+    let last = stream_ack_delete(
+        &state,
+        conn,
+        &key,
+        &g1,
+        &id_list(&["2-1"]),
+        StreamRefPolicy::Acked,
+    )
+    .await
+    .unwrap();
+    assert_eq!(last, [Deleted]);
+    assert_eq!(xlen(&state, conn, &key).await, 5);
+
+    // 组不存在不报错（不同于 XNACK 的 NOGROUP），逐个回 -1、什么都没动；key 不存在同样全是 -1
+    let nope = stream_ack_delete(
+        &state,
+        conn,
+        &key,
+        &b64(b"nope"),
+        &id_list(&["4-1"]),
+        StreamRefPolicy::DelRef,
+    )
+    .await
+    .unwrap();
+    assert_eq!(nope, [Missing]);
+    assert_eq!(xlen(&state, conn, &key).await, 5);
+    cli(&state, conn, &format!("DEL {key}")).await;
+    let gone = stream_ack_delete(
+        &state,
+        conn,
+        &key,
+        &g1,
+        &id_list(&["1-1", "2-1"]),
+        StreamRefPolicy::KeepRef,
+    )
+    .await
+    .unwrap();
+    assert_eq!(gone, [Missing, Missing]);
+    assert!(
+        stream_ack_delete(&state, conn, &key, &g1, &[], StreamRefPolicy::KeepRef)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    close_connection(&state, conn).await.unwrap();
+}
+
+/// XDELEX：不经过某个组，按策略删条目；过千条分块，结局按请求的顺序拼起来。
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn delete_ex_policies_and_a_stream_without_groups() {
+    let state = AppState::default();
+    let opened = open(&state, "TEST_REDIS_8_PORT").await;
+    let conn = &opened.connection_id;
+    assert!(opened.capabilities[&CapabilityId::StreamRefPolicy].usable);
+
+    let key = test_key("delex");
+    seed_two_groups(&state, conn, &key).await;
+    // keepRef 同 XDEL：引用留在两个组的 PEL 里
+    let keep = stream_delete_ex(
+        &state,
+        conn,
+        &key,
+        &id_list(&["1-1", "9-9"]),
+        StreamRefPolicy::KeepRef,
+    )
+    .await
+    .unwrap_or_else(|err| panic!("XDELEX failed: {err:?}"));
+    assert_eq!(keep, [Deleted, Missing]);
+    assert_eq!(
+        pel_ids(&state, conn, &key, "g1").await,
+        ["1-1", "2-1", "3-1", "4-1"]
+    );
+    // delRef：两个组的引用都移除
+    let del = stream_delete_ex(
+        &state,
+        conn,
+        &key,
+        &id_list(&["2-1"]),
+        StreamRefPolicy::DelRef,
+    )
+    .await
+    .unwrap();
+    assert_eq!(del, [Deleted]);
+    assert_eq!(
+        pel_ids(&state, conn, &key, "g1").await,
+        ["1-1", "3-1", "4-1"]
+    );
+    assert_eq!(pel_ids(&state, conn, &key, "g2").await, ["1-1"]);
+    // acked：在 PEL 里的（3-1）与还没投递给某个组的（5-1）都算有引用
+    let acked = stream_delete_ex(
+        &state,
+        conn,
+        &key,
+        &id_list(&["3-1", "5-1"]),
+        StreamRefPolicy::Acked,
+    )
+    .await
+    .unwrap();
+    assert_eq!(acked, [Referenced, Referenced]);
+    assert_eq!(xlen(&state, conn, &key).await, 4);
+    cli(&state, conn, &format!("DEL {key}")).await;
+
+    // 没有消费组时 acked 照删（回 1）：文档说可能回 2，Redis 8.12 实测不是
+    let lonely = test_key("delex-lonely");
+    cli(&state, conn, &format!("XADD {lonely} 1-1 f v")).await;
+    let alone = stream_delete_ex(
+        &state,
+        conn,
+        &lonely,
+        &id_list(&["1-1"]),
+        StreamRefPolicy::Acked,
+    )
+    .await
+    .unwrap();
+    assert_eq!(alone, [Deleted]);
+    // 删到 0 条 key 仍在；key 不存在时全是 -1
+    assert_eq!(xlen(&state, conn, &lonely).await, 0);
+    cli(&state, conn, &format!("DEL {lonely}")).await;
+    let gone = stream_delete_ex(
+        &state,
+        conn,
+        &lonely,
+        &id_list(&["1-1", "2-1"]),
+        StreamRefPolicy::DelRef,
+    )
+    .await
+    .unwrap();
+    assert_eq!(gone, [Missing, Missing]);
+
+    // 过千条分块：每块的 IDS numids 按本块写，结局按请求的顺序
+    let big = test_key("delex-chunks");
+    let mut raw = direct("TEST_REDIS_8_PORT").await;
+    let mut pipe = redis::pipe();
+    for ms in 1..=1_000 {
+        pipe.cmd("XADD")
+            .arg(&big)
+            .arg(format!("{ms}-1"))
+            .arg("f")
+            .arg("v")
+            .ignore();
+    }
+    let _: () = pipe.query_async(&mut raw).await.unwrap();
+    // 第 1001 个不存在
+    let all: Vec<String> = (1..=1_001).map(|ms| format!("{ms}-1")).collect();
+    let outcomes = stream_delete_ex(&state, conn, &big, &all, StreamRefPolicy::KeepRef)
+        .await
+        .unwrap();
+    assert_eq!(outcomes.len(), 1_001);
+    assert!(outcomes[..1_000].iter().all(|outcome| *outcome == Deleted));
+    assert_eq!(outcomes[1_000], Missing);
+    cli(&state, conn, &format!("DEL {big}")).await;
+    close_connection(&state, conn).await.unwrap();
+}
+
+/// XTRIM 带策略：删除数只算真正删掉的，`acked` 在第一条还有引用的条目处停住。
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn trim_with_a_policy_counts_only_what_it_deleted() {
+    let state = AppState::default();
+    let opened = open(&state, "TEST_REDIS_8_PORT").await;
+    let conn = &opened.connection_id;
+    let trim = |key: String, strategy, threshold: &'static str, policy| {
+        let state = &state;
+        async move {
+            stream_trim(state, conn, &key, strategy, threshold, false, Some(policy))
+                .await
+                .unwrap_or_else(|err| panic!("XTRIM {threshold} {policy:?} failed: {err:?}"))
+        }
+    };
+
+    // acked：要删的四条都还有引用（在 PEL 里，或 g2 还没读到），一条都不删
+    let key = test_key("trim-acked");
+    seed_two_groups(&state, conn, &key).await;
+    assert_eq!(
+        trim(
+            key.clone(),
+            StreamTrimStrategy::MaxLen,
+            "2",
+            StreamRefPolicy::Acked
+        )
+        .await,
+        0
+    );
+    assert_eq!(xlen(&state, conn, &key).await, 6);
+    // 两个组都只确认了 2-1：MINID 4-1 跳过还有引用的 1-1、3-1，只删 2-1 —— 不在 1-1 处停住
+    for group in ["g1", "g2"] {
+        stream_ack(
+            &state,
+            conn,
+            &key,
+            &b64(group.as_bytes()),
+            &id_list(&["2-1"]),
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        trim(
+            key.clone(),
+            StreamTrimStrategy::MinId,
+            "4-1",
+            StreamRefPolicy::Acked
+        )
+        .await,
+        1
+    );
+    assert_eq!(xlen(&state, conn, &key).await, 5);
+    assert_eq!(
+        pel_ids(&state, conn, &key, "g1").await,
+        ["1-1", "3-1", "4-1"]
+    );
+    cli(&state, conn, &format!("DEL {key}")).await;
+
+    // delRef：删掉四条，两个组 PEL 里对它们的引用一并移除
+    let key = test_key("trim-delref");
+    seed_two_groups(&state, conn, &key).await;
+    assert_eq!(
+        trim(
+            key.clone(),
+            StreamTrimStrategy::MaxLen,
+            "2",
+            StreamRefPolicy::DelRef
+        )
+        .await,
+        4
+    );
+    assert!(pel_ids(&state, conn, &key, "g1").await.is_empty());
+    assert!(pel_ids(&state, conn, &key, "g2").await.is_empty());
+    cli(&state, conn, &format!("DEL {key}")).await;
+
+    // keepRef 同不带策略：引用留着悬空
+    let key = test_key("trim-keepref");
+    seed_two_groups(&state, conn, &key).await;
+    assert_eq!(
+        trim(
+            key.clone(),
+            StreamTrimStrategy::MaxLen,
+            "2",
+            StreamRefPolicy::KeepRef
+        )
+        .await,
+        4
+    );
+    assert_eq!(
+        pel_ids(&state, conn, &key, "g1").await,
+        ["1-1", "2-1", "3-1", "4-1"]
+    );
+    // 近似模式也收策略
+    assert!(stream_trim(
+        &state,
+        conn,
+        &key,
+        StreamTrimStrategy::MaxLen,
+        "0",
+        true,
+        Some(StreamRefPolicy::DelRef)
+    )
+    .await
+    .is_ok());
+    cli(&state, conn, &format!("DEL {key}")).await;
+    close_connection(&state, conn).await.unwrap();
+}
+
+/// Redis 7 没有 XACKDEL / XDELEX，XTRIM 也不认策略：入口守卫拦下，不带策略的裁剪照常；
+/// 强行判成可用时 XACKDEL / XDELEX 报 unknown command、XTRIM 报 syntax error，都按能力不足报告并降级。
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn ref_policies_are_refused_on_redis_7_and_a_wrong_guess_degrades() {
+    let state = AppState::default();
+    let opened = open(&state, "TEST_REDIS_PORT").await;
+    let conn = &opened.connection_id;
+    let ackdel = opened.capabilities[&CapabilityId::Xackdel].clone();
+    let policy = opened.capabilities[&CapabilityId::StreamRefPolicy].clone();
+    assert_eq!(ackdel.state, CapabilityState::Unsupported);
+    assert_eq!(policy.state, CapabilityState::Unsupported);
+    let key = test_key("ref-7");
+    seed_two_groups(&state, conn, &key).await;
+    let g1 = b64(b"g1");
+    let one = id_list(&["1-1"]);
+
+    let refused =
+        fault(stream_ack_delete(&state, conn, &key, &g1, &one, StreamRefPolicy::KeepRef).await);
+    assert_eq!(refused.code, "redis.capability_unsupported");
+    assert_eq!(refused.message, ackdel.reason);
+    let refused = fault(stream_delete_ex(&state, conn, &key, &one, StreamRefPolicy::KeepRef).await);
+    assert_eq!(refused.message, policy.reason);
+    let refused = fault(
+        stream_trim(
+            &state,
+            conn,
+            &key,
+            StreamTrimStrategy::MaxLen,
+            "2",
+            false,
+            Some(StreamRefPolicy::Acked),
+        )
+        .await,
+    );
+    assert_eq!(refused.code, "redis.capability_unsupported");
+    assert_eq!(refused.message, policy.reason);
+    assert_eq!(xlen(&state, conn, &key).await, 6);
+
+    force_capability(
+        &state,
+        conn,
+        CapabilityId::Xackdel,
+        CapabilityState::Unknown,
+    )
+    .await;
+    let rejected =
+        fault(stream_ack_delete(&state, conn, &key, &g1, &one, StreamRefPolicy::KeepRef).await);
+    assert_eq!(
+        rejected.code, "redis.capability_unsupported",
+        "{rejected:?}"
+    );
+    assert!(
+        !session_capability(&state, conn, CapabilityId::Xackdel)
+            .await
+            .usable
+    );
+    // 没确认：g1 的 PEL 原样
+    assert_eq!(pel_ids(&state, conn, &key, "g1").await.len(), 4);
+
+    force_capability(
+        &state,
+        conn,
+        CapabilityId::StreamRefPolicy,
+        CapabilityState::Unknown,
+    )
+    .await;
+    let rejected =
+        fault(stream_delete_ex(&state, conn, &key, &one, StreamRefPolicy::KeepRef).await);
+    assert_eq!(
+        rejected.code, "redis.capability_unsupported",
+        "{rejected:?}"
+    );
+    assert_eq!(
+        session_capability(&state, conn, CapabilityId::StreamRefPolicy)
+            .await
+            .state,
+        CapabilityState::Unsupported
+    );
+    // XTRIM 里策略是参数：服务端回 syntax error，同样认作能力判错
+    force_capability(
+        &state,
+        conn,
+        CapabilityId::StreamRefPolicy,
+        CapabilityState::Unknown,
+    )
+    .await;
+    let rejected = fault(
+        stream_trim(
+            &state,
+            conn,
+            &key,
+            StreamTrimStrategy::MaxLen,
+            "2",
+            false,
+            Some(StreamRefPolicy::KeepRef),
+        )
+        .await,
+    );
+    assert_eq!(
+        rejected.code, "redis.capability_unsupported",
+        "{rejected:?}"
+    );
+    assert!(
+        !session_capability(&state, conn, CapabilityId::StreamRefPolicy)
+            .await
+            .usable
+    );
+    assert_eq!(xlen(&state, conn, &key).await, 6);
+    // 不带策略的裁剪不受影响
+    assert_eq!(
+        stream_trim(
+            &state,
+            conn,
+            &key,
+            StreamTrimStrategy::MaxLen,
+            "5",
+            false,
+            None
+        )
+        .await
+        .unwrap(),
+        1
+    );
+
+    cli(&state, conn, &format!("DEL {key}")).await;
+    close_connection(&state, conn).await.unwrap();
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn a_readonly_session_can_neither_ack_delete_nor_delete_by_policy() {
+    let writer = AppState::default();
+    let opened = open(&writer, "TEST_REDIS_8_PORT").await;
+    let key = test_key("readonly-ref");
+    seed_two_groups(&writer, &opened.connection_id, &key).await;
+
+    let state = AppState::default();
+    let mut readonly = config("TEST_REDIS_8_PORT");
+    readonly.connection_read_only = Some(true);
+    let session = open_connection(&state, readonly).await.unwrap();
+    let conn = &session.connection_id;
+    let one = id_list(&["1-1"]);
+    assert!(matches!(
+        stream_ack_delete(
+            &state,
+            conn,
+            &key,
+            &b64(b"g1"),
+            &one,
+            StreamRefPolicy::DelRef
+        )
+        .await,
+        Err(AppError::ReadonlyWriteRejected(_))
+    ));
+    assert!(matches!(
+        stream_delete_ex(&state, conn, &key, &one, StreamRefPolicy::DelRef).await,
+        Err(AppError::ReadonlyWriteRejected(_))
+    ));
+    assert!(matches!(
+        stream_trim(
+            &state,
+            conn,
+            &key,
+            StreamTrimStrategy::MaxLen,
+            "0",
+            false,
+            Some(StreamRefPolicy::DelRef)
+        )
+        .await,
+        Err(AppError::ReadonlyWriteRejected(_))
+    ));
+    assert_eq!(xlen(&state, conn, &key).await, 6);
+    assert_eq!(pel_ids(&state, conn, &key, "g1").await.len(), 4);
     close_connection(&state, conn).await.unwrap();
 
     cli(&writer, &opened.connection_id, &format!("DEL {key}")).await;

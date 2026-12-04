@@ -761,7 +761,7 @@ pub async fn redis_stream_delete_consumer(
     .await
 }
 
-/// XTRIM。`minId` 依赖能力 `xtrimMinId`；返回删除数。
+/// XTRIM。`minId` 依赖能力 `xtrimMinId`，`policy`（不给就不写）依赖能力 `streamRefPolicy`；返回删除数。
 #[tauri::command]
 pub async fn redis_stream_trim(
     state: State<'_, AppState>,
@@ -770,6 +770,7 @@ pub async fn redis_stream_trim(
     strategy: values::StreamTrimStrategy,
     threshold: String,
     approximate: bool,
+    policy: Option<values::StreamRefPolicy>,
 ) -> AppResult<u64> {
     values::stream_trim(
         state.inner(),
@@ -778,8 +779,42 @@ pub async fn redis_stream_trim(
         strategy,
         &threshold,
         approximate,
+        policy,
     )
     .await
+}
+
+/// XACKDEL `policy` IDS …：在这个组里确认并按引用策略删除，逐 ID 回结局。依赖能力 `xackdel`。
+#[tauri::command]
+pub async fn redis_stream_ack_delete(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    group_base64: String,
+    ids: Vec<String>,
+    policy: values::StreamRefPolicy,
+) -> AppResult<Vec<values::StreamDeleteOutcome>> {
+    values::stream_ack_delete(
+        state.inner(),
+        &connection_id,
+        &key,
+        &group_base64,
+        &ids,
+        policy,
+    )
+    .await
+}
+
+/// XDELEX `policy` IDS …：按引用策略删除条目，逐 ID 回结局。依赖能力 `streamRefPolicy`。
+#[tauri::command]
+pub async fn redis_stream_delete_ex(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    ids: Vec<String>,
+    policy: values::StreamRefPolicy,
+) -> AppResult<Vec<values::StreamDeleteOutcome>> {
+    values::stream_delete_ex(state.inner(), &connection_id, &key, &ids, policy).await
 }
 
 /// SETBIT，返回这一位的原值。offset 超过 2³² − 1 报 `InvalidCommand`。

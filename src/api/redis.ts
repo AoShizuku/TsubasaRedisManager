@@ -27,6 +27,7 @@ import type {
   ServerMemory,
   StreamAutoclaimResult,
   StreamConsumer,
+  StreamDeleteOutcome,
   StreamFieldInput,
   StreamGroup,
   StreamNackMode,
@@ -34,6 +35,7 @@ import type {
   StreamPendingEntry,
   StreamPendingQuery,
   StreamPendingSummary,
+  StreamRefPolicy,
   StreamTrimStrategy,
   StringRange,
   SubscriptionTaskOptions,
@@ -562,6 +564,34 @@ export function nackStreamPending(
 }
 
 /**
+ * XACKDEL：在这个组里确认这些消息，并按 `policy` 删除条目。逐 ID 回结局，顺序同 `ids`。
+ * 组或 key 不存在时不报错、全是 `missing`，调用方确认后重读组表才认得出来。依赖能力 xackdel。
+ * ID 上限与分块同 `ackStreamPending`；中途失败报 `redis.stream_ack_delete_partial`。
+ */
+export function ackDeleteStreamPending(
+  connectionId: string,
+  key: string,
+  groupBase64: string,
+  ids: string[],
+  policy: StreamRefPolicy,
+): Promise<StreamDeleteOutcome[]> {
+  return call('redis_stream_ack_delete', { connectionId, key, groupBase64, ids, policy })
+}
+
+/**
+ * XDELEX：按 `policy` 删除条目。逐 ID 回结局，顺序同 `ids`。依赖能力 streamRefPolicy。
+ * ID 上限与分块同 `deleteStreamEntries`；中途失败报 `redis.stream_delete_ex_partial`。
+ */
+export function deleteStreamEntriesByPolicy(
+  connectionId: string,
+  key: string,
+  ids: string[],
+  policy: StreamRefPolicy,
+): Promise<StreamDeleteOutcome[]> {
+  return call('redis_stream_delete_ex', { connectionId, key, ids, policy })
+}
+
+/**
  * XGROUP CREATE（不带 MKSTREAM）。`startId`：`$` 只收以后的新消息，`0` 把现有的全部消息投递给这个组，
  * 完整 ID 从它之后开始。组名不能为空（`redis.stream_invalid_group`）；重名报 `redis.stream_group_exists`，
  * key 不存在报 `redis.stream_key_missing`。
@@ -600,7 +630,8 @@ export function deleteStreamConsumer(
 
 /**
  * XTRIM。`threshold`：`maxLen` 是非负整数的十进制串，`minId` 是 Stream ID。
- * `minId` 依赖能力 `xtrimMinId`。返回删除数。
+ * `minId` 依赖能力 `xtrimMinId`；`policy` 为 null 时不写（同 `keepRef`），给了就依赖能力 `streamRefPolicy`。
+ * 返回删除数（`acked` 下只算真正删掉的）。
  */
 export function trimStream(
   connectionId: string,
@@ -608,8 +639,9 @@ export function trimStream(
   strategy: StreamTrimStrategy,
   threshold: string,
   approximate: boolean,
+  policy: StreamRefPolicy | null = null,
 ): Promise<number> {
-  return call('redis_stream_trim', { connectionId, key, strategy, threshold, approximate })
+  return call('redis_stream_trim', { connectionId, key, strategy, threshold, approximate, policy })
 }
 
 /** 三种模式对应 PERSIST / EXPIRE / EXPIREAT，见 doc/frontend/ttl.md「三个模式直接对应三条命令」。 */

@@ -52,10 +52,16 @@ fn state_of(opened: &ConnectionOpened, id: CapabilityId) -> CapabilityState {
     opened.capabilities[&id].state
 }
 
-/// redis:7-alpine 是 7.4：除了 Redis 8 才有的 HSETEX 与 XNACK（8.8），其余全部支持。
+/// redis:7-alpine 是 7.4：除了 Redis 8 才有的 HSETEX、XNACK（8.8）与 XACKDEL / XDELEX（8.2），其余全部支持。
 fn assert_redis_7_4_baseline(opened: &ConnectionOpened) {
     for (id, capability) in &opened.capabilities {
-        let expected = if matches!(id, CapabilityId::HashSetEx | CapabilityId::Xnack) {
+        let expected = if matches!(
+            id,
+            CapabilityId::HashSetEx
+                | CapabilityId::Xnack
+                | CapabilityId::Xackdel
+                | CapabilityId::StreamRefPolicy
+        ) {
             CapabilityState::Unsupported
         } else {
             CapabilityState::Supported
@@ -71,19 +77,37 @@ fn assert_redis_7_4_baseline(opened: &ConnectionOpened) {
     );
     let nack = &opened.capabilities[&CapabilityId::Xnack];
     assert!(nack.reason.starts_with("`XNACK` 不存在"), "{}", nack.reason);
+    let policy = &opened.capabilities[&CapabilityId::StreamRefPolicy];
+    assert!(
+        policy.reason.starts_with("`XDELEX` 不存在"),
+        "{}",
+        policy.reason
+    );
 }
 
-/// 命令级的两项：XAUTOCLAIM（6.2 起）在除 Redis 5 以外的整个矩阵上都有，XNACK 只有 Redis 8.8+ 有。
-fn assert_autoclaim_without_nack(opened: &ConnectionOpened) {
+/// Stream 的命令级能力：XAUTOCLAIM（6.2 起）在除 Redis 5 以外的整个矩阵上都有；XNACK（8.8）、
+/// XACKDEL 与 XDELEX（8.2）只有 Redis 8 有 —— Valkey 9、KeyDB、Dragonfly 都没有。
+fn assert_autoclaim_without_redis_8_stream_commands(opened: &ConnectionOpened) {
     assert_eq!(
         state_of(opened, CapabilityId::Xautoclaim),
         CapabilityState::Supported,
         "{}",
         opened.capabilities[&CapabilityId::Xautoclaim].reason
     );
-    let nack = &opened.capabilities[&CapabilityId::Xnack];
-    assert_eq!(nack.state, CapabilityState::Unsupported, "{}", nack.reason);
-    assert!(!nack.usable);
+    for id in [
+        CapabilityId::Xnack,
+        CapabilityId::Xackdel,
+        CapabilityId::StreamRefPolicy,
+    ] {
+        let capability = &opened.capabilities[&id];
+        assert_eq!(
+            capability.state,
+            CapabilityState::Unsupported,
+            "{id:?}: {}",
+            capability.reason
+        );
+        assert!(!capability.usable, "{id:?}");
+    }
 }
 
 async fn open(state: &AppState, port_var: &str) -> ConnectionOpened {
@@ -240,7 +264,7 @@ async fn valkey_is_judged_by_its_own_version() {
         };
         assert_eq!(state_of(&opened, CapabilityId::HashFieldTtl), hash);
         assert_eq!(state_of(&opened, CapabilityId::HashSetEx), hash);
-        assert_autoclaim_without_nack(&opened);
+        assert_autoclaim_without_redis_8_stream_commands(&opened);
         assert_save_keeps_ttl(&state, &opened.connection_id).await;
         close_connection(&state, &opened.connection_id)
             .await
@@ -279,7 +303,7 @@ async fn keydb_is_recognised_and_unregistered_arguments_stay_unknown() {
         CapabilityState::Unsupported
     );
     // 命令级判据只看 COMMAND INFO：KeyDB 6.3 有 XAUTOCLAIM
-    assert_autoclaim_without_nack(&opened);
+    assert_autoclaim_without_redis_8_stream_commands(&opened);
     // 未知时按 supported 发 KEEPTTL —— KeyDB 6.3 实际支持它
     assert_save_keeps_ttl(&state, &opened.connection_id).await;
     close_connection(&state, &opened.connection_id)
@@ -328,7 +352,7 @@ async fn dragonfly_is_recognised_by_its_own_version_field() {
     let set_ex = &opened.capabilities[&CapabilityId::HashSetEx];
     assert_eq!(set_ex.state, CapabilityState::Unknown, "{}", set_ex.reason);
     assert!(set_ex.usable);
-    assert_autoclaim_without_nack(&opened);
+    assert_autoclaim_without_redis_8_stream_commands(&opened);
     assert_save_keeps_ttl(&state, &opened.connection_id).await;
     close_connection(&state, &opened.connection_id)
         .await
@@ -364,8 +388,13 @@ async fn redis_5_saves_through_the_script_and_keeps_the_ttl() {
     let idle = &opened.capabilities[&CapabilityId::XpendingIdle];
     assert_eq!(idle.state, CapabilityState::Unsupported);
     assert!(!idle.usable);
-    // XAUTOCLAIM 是 6.2 加的命令，XNACK 是 8.8
-    for id in [CapabilityId::Xautoclaim, CapabilityId::Xnack] {
+    // XAUTOCLAIM 是 6.2 加的命令，XNACK 是 8.8，XACKDEL / XDELEX 是 8.2
+    for id in [
+        CapabilityId::Xautoclaim,
+        CapabilityId::Xnack,
+        CapabilityId::Xackdel,
+        CapabilityId::StreamRefPolicy,
+    ] {
         let capability = &opened.capabilities[&id];
         assert_eq!(capability.state, CapabilityState::Unsupported, "{id:?}");
         assert!(!capability.usable, "{id:?}");
@@ -511,7 +540,7 @@ async fn redis_6_has_keepttl_but_no_expire_conditions() {
         state_of(&opened, CapabilityId::HashSetEx),
         CapabilityState::Unsupported
     );
-    assert_autoclaim_without_nack(&opened);
+    assert_autoclaim_without_redis_8_stream_commands(&opened);
     assert_save_keeps_ttl(&state, id).await;
 
     // 判据写错时（这里强行判成可用）：整批同样失败，按任务失败报告并降级，
@@ -581,6 +610,12 @@ async fn a_user_denied_command_still_connects_with_command_capabilities_unknown(
     assert_eq!(scripting.state, CapabilityState::Unknown);
     assert!(scripting.usable);
     assert!(scripting.reason.contains("ACL"), "{}", scripting.reason);
+    // 同为命令级判据，未知时禁用的两项就不能用：挡住的代价只是少一组选项
+    for id in [CapabilityId::Xackdel, CapabilityId::StreamRefPolicy] {
+        let capability = &opened.capabilities[&id];
+        assert_eq!(capability.state, CapabilityState::Unknown, "{id:?}");
+        assert!(!capability.usable, "{id:?}");
+    }
     // 参数级能力的判据是版本号，不受 COMMAND 被拒影响
     assert_eq!(
         state_of(&opened, CapabilityId::ExpireConditions),

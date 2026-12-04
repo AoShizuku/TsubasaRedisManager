@@ -84,6 +84,16 @@ const opened = {
       usable: false,
       reason: '`XNACK` 不存在或已被改名，释放待确认消息（XNACK）不可用',
     },
+    xackdel: {
+      state: 'unsupported',
+      usable: false,
+      reason: '`XACKDEL` 不存在或已被改名，确认并删除（XACKDEL）不可用',
+    },
+    streamRefPolicy: {
+      state: 'unsupported',
+      usable: false,
+      reason: '`XDELEX` 不存在或已被改名，按引用策略删除与裁剪（KEEPREF / DELREF / ACKED）不可用',
+    },
   },
 } satisfies ConnectionOpened
 

@@ -214,13 +214,16 @@ HASH 字段 TTL 段，e2e 是 `tests/redis_hash_field_ttl.rs`。
 - **`XDEL` 在一个命令内部分块**（`STREAM_ID_CHUNK`），每一块都是完整的 `XDEL key id…`，同一个 key 的块全部落在
   同一个节点。一次调用的 ID 数有上限（`MAX_STREAM_BATCH_IDS`）：勾选只来自已加载的行，到这个量级已经是误操作，
   所以它是命令而不是任务。返回实际删除数，不存在的 ID 不计。ID 校验与分块（`stream_id_chunks`）、逐块发送与
-  中途失败（`send_stream_chunks`）与「Stream 确认与认领」的两个命令、「Stream 恢复」的 `XNACK` 共用。
+  中途失败（`send_stream_chunks`）与「Stream 确认与认领」的两个命令、「Stream 恢复」的 `XNACK`、「Stream 引用策略」的
+  `XACKDEL` / `XDELEX` 共用。
 - **`XADD` 不带 `NOMKSTREAM`**：key 刚被别处删掉时会重新建出来，与 List 追加（`push_list_item`）一致。
   字段允许重名，行数与总字节上限与新建 key 共用 `key_write.rs` 的 `MAX_ROWS` / `MAX_INITIAL_BYTES`——
   追加一条消息和新建时写第一条是同一件事。
 - **`XTRIM` 精确模式不带运算符**，只有近似模式发 `~`。`MAXLEN = N` 的 `=` 与 `MINID` 同在 6.2 加入，
   Redis 5 / 6.0 上是语法错误；不带运算符在所有版本上本来就是精确裁剪。`MINID` 由能力 `xtrimMinId`
   守入口并包 `guard`，见 [capabilities](capabilities.md)「功能入口守卫」。
+- **`XTRIM` 的可选 `policy`**（`keepRef` / `delRef` / `acked`）写在阈值之后，不给就不写（同 `keepRef`），
+  见「Stream 引用策略」。
 
 ### 错误
 
@@ -234,7 +237,7 @@ HASH 字段 TTL 段，e2e 是 `tests/redis_hash_field_ttl.rs`。
 - **`delete_partial`**：已经有块删成功之后才失败。只报「已确认」的条数——失败那一块可能已经在服务端执行（超时、断线）；
   `XDEL` 重复执行无害。**第一块就失败时原样返回原错误**：那时什么都没删，权限、类型错误各自的 code 不能被它吞掉。
   回复形状不对同样按中途失败报：命令已经执行了，只是说不清结果。`ack_partial` / `claim_partial` / `nack_partial` /
-  `autoclaim_partial` 同理（后者按轮而不是按块，见「Stream 恢复」）。
+  `ack_delete_partial` / `delete_ex_partial` / `autoclaim_partial` 同理（后者按轮而不是按块，见「Stream 恢复」）。
 - **`entry_missing` / `field_mismatch`** 是字段重取的两种对不上，见「完整值重取」。
 - 格式类（`invalid_id`、`invalid_fields`、`invalid_threshold`、`too_large`、`too_many_ids`）在拼命令时就拒绝，
   什么都不发。前端有同样的格式校验（`lib/streamWrite.ts`），后端这一道不能省。
@@ -383,6 +386,56 @@ e2e：`tests/redis_stream_groups.rs`，在 Redis 7 与 Redis 5 上各跑一次�
 e2e：`tests/redis_stream_groups.rs`。`XAUTOCLAIM` 在 Redis 7 与 Redis 8 上各跑一次（`limit` 截断与 `next` 续查、
 跨轮、清理悬空引用、`JUSTID` 不加投递次数），Redis 5 上被入口守卫拒绝、判错时降级；`XNACK` 在 Redis 8 上跑三种模式，
 Redis 7 上被拒绝、判错时降级；只读会话两者都拒绝。
+
+## Stream 引用策略
+
+`XDEL` 与不带策略的 `XTRIM` 只删条目，消费组 PEL 里对它们的引用留着悬空。8.2 起删除可以带一个引用策略，
+实现在 `values.rs` 的「STREAM：带引用策略的删除」段与 `stream_trim`，走 `writable_runtime`，只读会话拒绝。
+界面一侧见 [frontend/stream-viewer](../frontend/stream-viewer.md)「引用策略」。
+
+| 命令 | 形状 |
+|---|---|
+| `redis_stream_ack_delete` | `(connectionId, key, groupBase64, ids, policy) → StreamDeleteOutcome[]`：`XACKDEL key group POLICY IDS n id…` |
+| `redis_stream_delete_ex` | `(connectionId, key, ids, policy) → StreamDeleteOutcome[]`：`XDELEX key POLICY IDS n id…` |
+| `redis_stream_trim` | 多一个可选 `policy`，写在阈值之后：`XTRIM key MAXLEN [~] n POLICY` |
+
+`policy`（`StreamRefPolicy`）：
+
+| 值 | 含义 |
+|---|---|
+| `keepRef` | 删除条目，保留所有组 PEL 里的引用——与 `XDEL` / 不带策略的 `XTRIM` 相同 |
+| `delRef` | 删除条目，并从所有组的 PEL 里移除对它们的引用 |
+| `acked` | 只删除已被所有组读取并确认的条目；还有组没读到或没确认的跳过 |
+
+- **能力**：`XACKDEL` 由 `xackdel`、`XDELEX` 与 `XTRIM` 的策略由 `streamRefPolicy` 守入口并包 `guard`，都是未知时禁用，
+  见 [capabilities](capabilities.md)「三态与 `usable`」。`XTRIM` 里策略是参数，不认的服务端回 `syntax error`，
+  那里用 `guard_argument`；同时带 `MINID` 时先认策略（它新得多）。
+- **`StreamDeleteOutcome` 按回复码的值直译**，顺序同 `ids`：1 → `deleted`、-1 → `missing`、2 → `referenced`。
+  两个命令的文档里回复码列出的顺序不同，按位置猜会译反。认不出的码、格数与这一块的 ID 数不符都整块报错
+  （`absorb_outcomes`）：少一格，后面每个 ID 的结局都会错位。
+- **策略总是写出来**，`keepRef` 也写：命令形状与界面上摆出的一致。不发也行，服务端默认就是 `KEEPREF`。
+- **ID 校验、上限、分块与中途失败同 `XDEL`**，每一块自带 `IDS n`。中途失败报 `redis.stream_ack_delete_partial` /
+  `redis.stream_delete_ex_partial`，只说已确认处理的条数与其中删掉的条数。两者重复执行都无害：删掉的、确认掉的第二次回 -1。
+
+实测（Redis 8.12），文档没写清或写法不同的以这张表为准：
+
+| 情形 | 结果 |
+|---|---|
+| `XACKDEL` 的 -1 | 这个组的 PEL 里没有它：既没确认也没删。条目在流里、只是这个组没读到，同样是 -1 |
+| `XACKDEL` 对不存在的组或 key | 不报错（不同于 `XNACK` 的 `NOGROUP`），逐个回 -1，什么都没动 |
+| `XACKDEL` 对条目早已被删的悬空引用 | 回 1，引用离开这个组的 PEL |
+| `XACKDEL … ACKED`，别的组还有引用 | 回 2：已在这个组确认掉，条目留着 |
+| 「还有引用」的判据 | 在某个组的 PEL 里，**或者**还没投递给某个组（ID 大于它的 last-delivered-id）。建在末尾（`$`）的组不算引用 |
+| `XDELEX … ACKED`，Stream 没有消费组 | 回 1，照删（文档说可能回 2，实测不是） |
+| `XDELEX` / `XACKDEL` 对不存在的 key | 每个 ID 都是 -1 |
+| `XTRIM … ACKED` | 跳过还有引用的条目、删掉其余的，不在第一条还有引用的条目处停住；所以裁剪后长度可能仍大于保留条数 |
+| `XTRIM … DELREF` | 删除数同 `KEEPREF`，PEL 里对被删条目的引用一并移除 |
+| 策略写在阈值之前 | 服务端把它当成阈值，报 `value is not an integer` |
+| Redis 7 / Valkey 9 | 没有 `XACKDEL` / `XDELEX`（unknown command），`XTRIM` 带策略报 `syntax error` |
+
+e2e：`tests/redis_stream_groups.rs`。三种策略对两个组 PEL 的实际效果（`XPENDING` 观察）、`acked` 下仍有引用的回 2、
+没有消费组时的 `XDELEX`、key 与组不存在、`XTRIM` 带策略的删除数、过千条分块，都在 Redis 8 上跑；Redis 7 上被入口守卫拒绝、
+判错时降级（含 `XTRIM` 的 `syntax error`）；只读会话三者都拒绝。
 
 ## 位图
 

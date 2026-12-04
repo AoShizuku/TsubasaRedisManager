@@ -314,6 +314,7 @@ async fn exact_maxlen_deletes_exactly_what_the_estimate_says() {
                 StreamTrimStrategy::MaxLen,
                 &keep.to_string(),
                 false,
+                None,
             )
             .await
             .unwrap_or_else(|err| panic!("{server}: MAXLEN {keep} failed: {err:?}"));
@@ -322,13 +323,31 @@ async fn exact_maxlen_deletes_exactly_what_the_estimate_says() {
         }
 
         // 近似模式只保证「最多这么多」
-        let approximate = stream_trim(&state, conn, &key, StreamTrimStrategy::MaxLen, "0", true)
-            .await
-            .unwrap_or_else(|err| panic!("{server}: MAXLEN ~ 0 failed: {err:?}"));
+        let approximate = stream_trim(
+            &state,
+            conn,
+            &key,
+            StreamTrimStrategy::MaxLen,
+            "0",
+            true,
+            None,
+        )
+        .await
+        .unwrap_or_else(|err| panic!("{server}: MAXLEN ~ 0 failed: {err:?}"));
         assert!(approximate <= 4, "{server}: {approximate}");
 
-        let bad =
-            fault(stream_trim(&state, conn, &key, StreamTrimStrategy::MaxLen, "-1", false).await);
+        let bad = fault(
+            stream_trim(
+                &state,
+                conn,
+                &key,
+                StreamTrimStrategy::MaxLen,
+                "-1",
+                false,
+                None,
+            )
+            .await,
+        );
         assert_eq!(bad.code, "redis.stream_invalid_threshold");
 
         cli(&state, conn, &format!("DEL {key}")).await;
@@ -358,8 +377,18 @@ async fn minid_is_unsupported_on_redis_5_and_trims_by_time_on_redis_7() {
         stream_add(&state, conn, &key, id, &one).await.unwrap();
     }
     // 入口守卫在发命令之前拦下：数据不动
-    let refused =
-        fault(stream_trim(&state, conn, &key, StreamTrimStrategy::MinId, "2", false).await);
+    let refused = fault(
+        stream_trim(
+            &state,
+            conn,
+            &key,
+            StreamTrimStrategy::MinId,
+            "2",
+            false,
+            None,
+        )
+        .await,
+    );
     assert_eq!(refused.code, "redis.capability_unsupported");
     assert_eq!(refused.message, capability.reason);
     assert_eq!(xlen(&state, conn, &key).await, 2);
@@ -377,8 +406,18 @@ async fn minid_is_unsupported_on_redis_5_and_trims_by_time_on_redis_7() {
             },
         );
     }
-    let rejected =
-        fault(stream_trim(&state, conn, &key, StreamTrimStrategy::MinId, "2", false).await);
+    let rejected = fault(
+        stream_trim(
+            &state,
+            conn,
+            &key,
+            StreamTrimStrategy::MinId,
+            "2",
+            false,
+            None,
+        )
+        .await,
+    );
     assert_eq!(rejected.code, "redis.capability_unsupported");
     assert_eq!(xlen(&state, conn, &key).await, 2);
     let degraded = {
@@ -406,13 +445,29 @@ async fn minid_is_unsupported_on_redis_5_and_trims_by_time_on_redis_7() {
         stream_add(&state, conn, &key, id, &one).await.unwrap();
     }
     // 只写毫秒按 <ms>-0：早于 3-0 的是 1-1、2-1
-    let deleted = stream_trim(&state, conn, &key, StreamTrimStrategy::MinId, "3", false)
-        .await
-        .unwrap();
+    let deleted = stream_trim(
+        &state,
+        conn,
+        &key,
+        StreamTrimStrategy::MinId,
+        "3",
+        false,
+        None,
+    )
+    .await
+    .unwrap();
     assert_eq!(deleted, 2);
-    let deleted = stream_trim(&state, conn, &key, StreamTrimStrategy::MinId, "4-1", false)
-        .await
-        .unwrap();
+    let deleted = stream_trim(
+        &state,
+        conn,
+        &key,
+        StreamTrimStrategy::MinId,
+        "4-1",
+        false,
+        None,
+    )
+    .await
+    .unwrap();
     assert_eq!(deleted, 1);
     assert_eq!(xlen(&state, conn, &key).await, 2);
     cli(&state, conn, &format!("DEL {key}")).await;
@@ -454,7 +509,8 @@ async fn emptying_a_stream_keeps_the_key_as_a_stream() {
                 &by_xtrim,
                 StreamTrimStrategy::MaxLen,
                 "0",
-                false
+                false,
+                None
             )
             .await
             .unwrap(),

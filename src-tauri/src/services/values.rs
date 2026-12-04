@@ -2332,6 +2332,7 @@ fn build_xtrim(
     strategy: StreamTrimStrategy,
     threshold: &str,
     approximate: bool,
+    policy: Option<StreamRefPolicy>,
 ) -> AppResult<redis::Cmd> {
     let mut command = redis::cmd("XTRIM");
     command.arg(key);
@@ -2362,10 +2363,18 @@ fn build_xtrim(
         command.arg("~");
     }
     command.arg(threshold);
+    // 策略写在阈值（与 LIMIT）之后，见 COMMAND DOCS；写在阈值前面服务端把它当成阈值，报「不是整数」
+    if let Some(policy) = policy {
+        command.arg(policy.token());
+    }
     Ok(command)
 }
 
 /// XTRIM，返回删除数。删到 0 条 key 仍然在（Stream 不随清空消失）。
+///
+/// `policy` 是 8.2 的引用策略（能力 `streamRefPolicy`）；不给时不写，行为同 `keepRef`。
+/// `acked` 下删除数只算真正删掉的：还有组没读到或没确认的条目跳过（不删，也不挡住后面的），
+/// 所以裁剪之后长度可能仍大于保留条数（e2e 实测）。
 pub async fn stream_trim(
     state: &AppState,
     connection_id: &str,
@@ -2373,26 +2382,40 @@ pub async fn stream_trim(
     strategy: StreamTrimStrategy,
     threshold: &str,
     approximate: bool,
+    policy: Option<StreamRefPolicy>,
 ) -> AppResult<u64> {
-    let command = build_xtrim(key, strategy, threshold, approximate)?;
+    let command = build_xtrim(key, strategy, threshold, approximate, policy)?;
     let runtime = writable_runtime(state, connection_id, "XTRIM").await?;
     let by_id = strategy == StreamTrimStrategy::MinId;
     if by_id {
         capabilities::require(&runtime, CapabilityId::XtrimMinId)?;
     }
+    if policy.is_some() {
+        capabilities::require(&runtime, CapabilityId::StreamRefPolicy)?;
+    }
     let mut executor = runtime.executor.lock().await;
-    let result = executor.query_raw(command).await;
-    let value = if by_id {
-        capabilities::guard(
+    let mut result = executor.query_raw(command).await;
+    // 策略先认：两者都带时服务端只回一句 syntax error，而策略（8.2）比 MINID（6.2）新得多，
+    // 能力判错时多半是它。策略的判据是 XDELEX 这条命令，在 XTRIM 里它却是参数，按参数的口径认
+    if policy.is_some() {
+        result = capabilities::guard_argument(
+            state,
+            connection_id,
+            &runtime,
+            CapabilityId::StreamRefPolicy,
+            result,
+        );
+    }
+    if by_id {
+        result = capabilities::guard(
             state,
             connection_id,
             &runtime,
             CapabilityId::XtrimMinId,
             result,
-        )?
-    } else {
-        result?
-    };
+        );
+    }
+    let value = result?;
     Ok(crate::services::redis_values::optional_value::<u64>(Some(&value)).unwrap_or(0))
 }
 
@@ -2951,6 +2974,229 @@ pub async fn stream_nack(
     };
     // 第一块的「不认识这条命令」原样穿过 translate_group_error，在这里降级；之后的块失败已经是 nack_partial
     capabilities::guard(state, connection_id, &runtime, CapabilityId::Xnack, result)
+}
+
+/* ── STREAM：带引用策略的删除（XACKDEL、XDELEX，8.2） ── */
+
+/// 删除条目时怎么处理各消费组 PEL 里对它的引用（`XACKDEL` / `XDELEX` / `XTRIM`，Redis 8.2 起）。
+/// `XDEL` 与不带策略的 `XTRIM` 都是 `keepRef`：删了条目、PEL 里的引用悬空，消费者之后认领到的是空条目。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StreamRefPolicy {
+    /// 删除条目，保留所有组 PEL 里的引用。
+    KeepRef,
+    /// 删除条目，并从所有组的 PEL 里移除对它的引用。
+    DelRef,
+    /// 只删除已被所有组读取并确认的条目；还有组没读到或没确认的留着。
+    Acked,
+}
+
+impl StreamRefPolicy {
+    fn token(self) -> &'static str {
+        match self {
+            StreamRefPolicy::KeepRef => "KEEPREF",
+            StreamRefPolicy::DelRef => "DELREF",
+            StreamRefPolicy::Acked => "ACKED",
+        }
+    }
+}
+
+/// 逐 ID 的结局，按回复码的**值**直译。两个命令的文档里回复码列出的顺序不同，按位置猜会译反。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StreamDeleteOutcome {
+    /// 1：删掉了（`XACKDEL` 是确认并删掉了）。
+    Deleted,
+    /// -1：`XDELEX` 是流里没有这个 ID；`XACKDEL` 是这个组的 PEL 里没有它（流里有也一样）——
+    /// 既没确认也没删。组不存在时 `XACKDEL` 也是逐个回 -1，不报 `NOGROUP`（e2e 实测）。
+    Missing,
+    /// 2：`acked` 下还有组没读到或没确认，条目留着（`XACKDEL` 已经从这个组的 PEL 里确认掉了）。
+    Referenced,
+}
+
+fn malformed_outcomes(command: &str, what: &str) -> AppError {
+    AppError::RedisCommandFailed(format!("{command} reply is malformed: {what}"))
+}
+
+/// 一块的逐 ID 回复并进累计。这一块的 ID 数是 `min(STREAM_ID_CHUNK, 余量)`：块按
+/// `stream_id_chunks` 的顺序发，前面每一块都恰好并进了自己的格数。格数不符、认不出的码整块报错
+/// （中途失败）——少一格、多一格，后面每一个 ID 的结局都会错位。
+fn absorb_outcomes(
+    outcomes: &mut Vec<StreamDeleteOutcome>,
+    value: redis::Value,
+    total: usize,
+    command: &str,
+) -> AppResult<()> {
+    let expected = STREAM_ID_CHUNK.min(total - outcomes.len());
+    let redis::Value::Array(items) = value else {
+        return Err(malformed_outcomes(command, "not an array"));
+    };
+    if items.len() != expected {
+        return Err(malformed_outcomes(
+            command,
+            &format!("{} replies for {expected} IDs", items.len()),
+        ));
+    }
+    let chunk = items
+        .iter()
+        .map(|item| match item {
+            redis::Value::Int(1) => Ok(StreamDeleteOutcome::Deleted),
+            redis::Value::Int(-1) => Ok(StreamDeleteOutcome::Missing),
+            redis::Value::Int(2) => Ok(StreamDeleteOutcome::Referenced),
+            other => Err(malformed_outcomes(
+                command,
+                &format!("unexpected code {other:?}"),
+            )),
+        })
+        .collect::<AppResult<Vec<_>>>()?;
+    outcomes.extend(chunk);
+    Ok(())
+}
+
+/// 校验并分块拼 `XACKDEL key group POLICY IDS n id…`。策略总是写出来（`keepRef` 也写），
+/// 与界面上摆出的命令形状一致。
+fn build_xackdel_chunks(
+    key: &str,
+    group: &[u8],
+    policy: StreamRefPolicy,
+    ids: &[String],
+) -> AppResult<Vec<redis::Cmd>> {
+    Ok(stream_id_chunks(ids, "确认并删除")?
+        .map(|chunk| {
+            let mut command = redis::cmd("XACKDEL");
+            command
+                .arg(key)
+                .arg(group)
+                .arg(policy.token())
+                .arg("IDS")
+                .arg(chunk.len())
+                .arg(chunk);
+            command
+        })
+        .collect())
+}
+
+/// 校验并分块拼 `XDELEX key POLICY IDS n id…`。
+fn build_xdelex_chunks(
+    key: &str,
+    policy: StreamRefPolicy,
+    ids: &[String],
+) -> AppResult<Vec<redis::Cmd>> {
+    Ok(stream_id_chunks(ids, "删除")?
+        .map(|chunk| {
+            let mut command = redis::cmd("XDELEX");
+            command
+                .arg(key)
+                .arg(policy.token())
+                .arg("IDS")
+                .arg(chunk.len())
+                .arg(chunk);
+            command
+        })
+        .collect())
+}
+
+/// 中途失败只报已确认的部分。两条命令重复执行都无害：已经删掉（或已经确认掉）的第二次回 -1。
+fn partial_outcomes_fault(
+    code: &str,
+    verb: &str,
+    outcomes: &[StreamDeleteOutcome],
+    error: AppError,
+) -> AppError {
+    let deleted = outcomes
+        .iter()
+        .filter(|outcome| **outcome == StreamDeleteOutcome::Deleted)
+        .count();
+    partial_stream_fault(
+        code,
+        format!(
+            "{verb}中途失败：已确认处理 {} 条（其中删除 {deleted} 条），其余请重新加载后再{verb}（重复执行是安全的）",
+            outcomes.len()
+        ),
+        error,
+    )
+}
+
+/// XACKDEL：在这个组里确认这些消息，并按 `policy` 删除条目。逐 ID 回结局，顺序同 `ids`。
+///
+/// 组或 key 不存在时不报错，逐个回 `missing`（同 `XACK` 回 0）；前端成功后重读组表才认得出来。
+/// 一次至多 `MAX_STREAM_BATCH_IDS` 个，分块与中途失败同 `XACK`。依赖能力 `xackdel`。
+pub async fn stream_ack_delete(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    group_base64: &str,
+    ids: &[String],
+    policy: StreamRefPolicy,
+) -> AppResult<Vec<StreamDeleteOutcome>> {
+    let group = decode_arg(group_base64)?;
+    let commands = build_xackdel_chunks(key, &group, policy, ids)?;
+    if commands.is_empty() {
+        return Ok(Vec::new());
+    }
+    let runtime = writable_runtime(state, connection_id, "XACKDEL").await?;
+    capabilities::require(&runtime, CapabilityId::Xackdel)?;
+    let total = ids.len();
+    let result = {
+        let mut executor = runtime.executor.lock().await;
+        send_stream_chunks(
+            &mut executor,
+            commands,
+            Vec::with_capacity(total),
+            |outcomes, value| absorb_outcomes(outcomes, value, total, "XACKDEL"),
+            translate_group_error,
+            |outcomes, error| {
+                partial_outcomes_fault("ack_delete_partial", "确认并删除", outcomes, error)
+            },
+        )
+        .await
+    };
+    // 第一块的「不认识这条命令」原样穿过 translate_group_error，在这里降级
+    capabilities::guard(
+        state,
+        connection_id,
+        &runtime,
+        CapabilityId::Xackdel,
+        result,
+    )
+}
+
+/// XDELEX：按 `policy` 删除条目。逐 ID 回结局，顺序同 `ids`。key 不存在时逐个回 `missing`。
+///
+/// 一次至多 `MAX_STREAM_BATCH_IDS` 个，分块与中途失败同 `XDEL`。依赖能力 `streamRefPolicy`。
+pub async fn stream_delete_ex(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    ids: &[String],
+    policy: StreamRefPolicy,
+) -> AppResult<Vec<StreamDeleteOutcome>> {
+    let commands = build_xdelex_chunks(key, policy, ids)?;
+    if commands.is_empty() {
+        return Ok(Vec::new());
+    }
+    let runtime = writable_runtime(state, connection_id, "XDELEX").await?;
+    capabilities::require(&runtime, CapabilityId::StreamRefPolicy)?;
+    let total = ids.len();
+    let result = {
+        let mut executor = runtime.executor.lock().await;
+        send_stream_chunks(
+            &mut executor,
+            commands,
+            Vec::with_capacity(total),
+            |outcomes, value| absorb_outcomes(outcomes, value, total, "XDELEX"),
+            std::convert::identity,
+            |outcomes, error| partial_outcomes_fault("delete_ex_partial", "删除", outcomes, error),
+        )
+        .await
+    };
+    capabilities::guard(
+        state,
+        connection_id,
+        &runtime,
+        CapabilityId::StreamRefPolicy,
+        result,
+    )
 }
 
 /* ── 按定位符重取完整值 ───────────────────────────────── */
@@ -4594,8 +4840,17 @@ mod tests {
     }
 
     fn trim_args(strategy: StreamTrimStrategy, threshold: &str, approximate: bool) -> Vec<String> {
-        let command =
-            build_xtrim("events", strategy, threshold, approximate).expect("command should build");
+        trim_args_with(strategy, threshold, approximate, None)
+    }
+
+    fn trim_args_with(
+        strategy: StreamTrimStrategy,
+        threshold: &str,
+        approximate: bool,
+        policy: Option<StreamRefPolicy>,
+    ) -> Vec<String> {
+        let command = build_xtrim("events", strategy, threshold, approximate, policy)
+            .expect("command should build");
         arg_bytes(&command)
             .into_iter()
             .map(|bytes| String::from_utf8(bytes).unwrap())
@@ -4623,6 +4878,195 @@ mod tests {
         );
     }
 
+    /// 策略写在阈值之后（实测写在前面服务端把它当成阈值）；不给就不写，老服务端照常能裁。
+    #[test]
+    fn xtrim_writes_the_ref_policy_after_the_threshold() {
+        assert_eq!(
+            trim_args_with(
+                StreamTrimStrategy::MaxLen,
+                "100",
+                false,
+                Some(StreamRefPolicy::Acked)
+            ),
+            ["XTRIM", "events", "MAXLEN", "100", "ACKED"]
+        );
+        assert_eq!(
+            trim_args_with(
+                StreamTrimStrategy::MinId,
+                "5-1",
+                true,
+                Some(StreamRefPolicy::DelRef)
+            ),
+            ["XTRIM", "events", "MINID", "~", "5-1", "DELREF"]
+        );
+        assert_eq!(
+            trim_args_with(
+                StreamTrimStrategy::MaxLen,
+                "0",
+                false,
+                Some(StreamRefPolicy::KeepRef)
+            ),
+            ["XTRIM", "events", "MAXLEN", "0", "KEEPREF"]
+        );
+    }
+
+    #[test]
+    fn ref_policy_deserializes_the_camel_case_wire_shape() {
+        for (wire, policy) in [
+            (r#""keepRef""#, StreamRefPolicy::KeepRef),
+            (r#""delRef""#, StreamRefPolicy::DelRef),
+            (r#""acked""#, StreamRefPolicy::Acked),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<StreamRefPolicy>(wire).unwrap(),
+                policy
+            );
+        }
+        assert!(serde_json::from_str::<StreamRefPolicy>(r#""KEEPREF""#).is_err());
+        assert_eq!(
+            serde_json::to_string(&[
+                StreamDeleteOutcome::Deleted,
+                StreamDeleteOutcome::Missing,
+                StreamDeleteOutcome::Referenced
+            ])
+            .unwrap(),
+            r#"["deleted","missing","referenced"]"#
+        );
+    }
+
+    #[test]
+    fn xackdel_and_xdelex_write_policy_then_ids_numids_in_every_chunk() {
+        assert!(
+            build_xackdel_chunks("events", b"g", StreamRefPolicy::KeepRef, &[])
+                .unwrap()
+                .is_empty()
+        );
+        let chunks =
+            build_xackdel_chunks("events", &[0xff, b'g'], StreamRefPolicy::Acked, &ids(1_001))
+                .unwrap();
+        assert_eq!(chunks.len(), 2);
+        for (command, count) in chunks.iter().zip([1_000usize, 1]) {
+            let args = arg_bytes(command);
+            assert_eq!(
+                args[..6],
+                [
+                    b"XACKDEL".to_vec(),
+                    b"events".to_vec(),
+                    vec![0xff, b'g'],
+                    b"ACKED".to_vec(),
+                    b"IDS".to_vec(),
+                    count.to_string().into_bytes()
+                ]
+            );
+            assert_eq!(args.len(), 6 + count);
+        }
+        assert_eq!(arg_bytes(&chunks[1])[6], b"1000-0");
+
+        let chunks = build_xdelex_chunks("events", StreamRefPolicy::DelRef, &ids(1_001)).unwrap();
+        assert_eq!(chunks.len(), 2);
+        for (command, count) in chunks.iter().zip([1_000usize, 1]) {
+            let args = arg_bytes(command);
+            assert_eq!(
+                args[..5],
+                [
+                    b"XDELEX".to_vec(),
+                    b"events".to_vec(),
+                    b"DELREF".to_vec(),
+                    b"IDS".to_vec(),
+                    count.to_string().into_bytes()
+                ]
+            );
+            assert_eq!(args.len(), 5 + count);
+        }
+        let keep = &build_xdelex_chunks("events", StreamRefPolicy::KeepRef, &ids(1)).unwrap()[0];
+        assert_eq!(arg_bytes(keep)[2], b"KEEPREF");
+
+        for result in [
+            build_xackdel_chunks("events", b"g", StreamRefPolicy::KeepRef, &ids(10_001)),
+            build_xdelex_chunks("events", StreamRefPolicy::KeepRef, &ids(10_001)),
+        ] {
+            assert_eq!(
+                write_fault(result.map(|_| redis::cmd("PING"))),
+                "redis.stream_too_many_ids"
+            );
+        }
+        assert_eq!(
+            write_fault(
+                build_xdelex_chunks("events", StreamRefPolicy::KeepRef, &["5".to_string()])
+                    .map(|_| redis::cmd("PING"))
+            ),
+            "redis.stream_invalid_id"
+        );
+    }
+
+    /// 按码值译，不按位置；格数不符、认不出的码整块报错，已并进的不动。
+    #[test]
+    fn delete_outcomes_are_translated_by_code_value() {
+        let codes = |values: &[i64]| {
+            redis::Value::Array(values.iter().map(|code| redis::Value::Int(*code)).collect())
+        };
+        let mut outcomes = Vec::new();
+        absorb_outcomes(&mut outcomes, codes(&[2, -1, 1]), 3, "XDELEX").unwrap();
+        assert_eq!(
+            outcomes,
+            [
+                StreamDeleteOutcome::Referenced,
+                StreamDeleteOutcome::Missing,
+                StreamDeleteOutcome::Deleted
+            ]
+        );
+
+        let mut outcomes = Vec::new();
+        for bad in [
+            codes(&[1, 0]),
+            codes(&[1, 3]),
+            codes(&[1]),
+            codes(&[1, 1, 1]),
+        ] {
+            let error = absorb_outcomes(&mut outcomes, bad, 2, "XACKDEL").unwrap_err();
+            assert!(
+                matches!(error, AppError::RedisCommandFailed(_)),
+                "{error:?}"
+            );
+            assert!(outcomes.is_empty());
+        }
+        assert!(absorb_outcomes(&mut outcomes, redis::Value::Int(1), 1, "XDELEX").is_err());
+
+        // 第二块的格数是余量：1001 个 ID 的第二块只有 1 格
+        let mut outcomes = vec![StreamDeleteOutcome::Deleted; STREAM_ID_CHUNK];
+        absorb_outcomes(&mut outcomes, codes(&[-1]), STREAM_ID_CHUNK + 1, "XDELEX").unwrap();
+        assert_eq!(outcomes.last(), Some(&StreamDeleteOutcome::Missing));
+        assert!(
+            absorb_outcomes(&mut outcomes, codes(&[1]), STREAM_ID_CHUNK + 1, "XDELEX").is_err()
+        );
+    }
+
+    #[test]
+    fn a_ref_delete_failure_after_some_chunks_reports_what_was_done() {
+        let done = [
+            StreamDeleteOutcome::Deleted,
+            StreamDeleteOutcome::Referenced,
+            StreamDeleteOutcome::Deleted,
+        ];
+        let payload = partial_outcomes_fault(
+            "ack_delete_partial",
+            "确认并删除",
+            &done,
+            command_failed("timed out"),
+        )
+        .payload();
+        assert_eq!(payload.code, "redis.stream_ack_delete_partial");
+        assert!(
+            payload.message.contains("已确认处理 3 条（其中删除 2 条）"),
+            "{}",
+            payload.message
+        );
+        assert_eq!(
+            payload.detail.as_deref(),
+            Some("Redis command failed：timed out")
+        );
+    }
+
     #[test]
     fn xtrim_refuses_thresholds_of_the_wrong_shape() {
         for (strategy, threshold) in [
@@ -4637,7 +5081,7 @@ mod tests {
             (StreamTrimStrategy::MinId, "abc"),
         ] {
             assert_eq!(
-                write_fault(build_xtrim("events", strategy, threshold, false)),
+                write_fault(build_xtrim("events", strategy, threshold, false, None)),
                 "redis.stream_invalid_threshold",
                 "{strategy:?} {threshold:?}"
             );

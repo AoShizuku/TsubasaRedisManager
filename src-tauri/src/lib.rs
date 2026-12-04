@@ -92,6 +92,8 @@ pub fn run() {
             commands::redis::redis_stream_claim,
             commands::redis::redis_stream_autoclaim,
             commands::redis::redis_stream_nack,
+            commands::redis::redis_stream_ack_delete,
+            commands::redis::redis_stream_delete_ex,
             commands::redis::redis_stream_create_group,
             commands::redis::redis_stream_destroy_group,
             commands::redis::redis_stream_set_group_id,

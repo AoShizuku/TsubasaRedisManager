@@ -134,6 +134,8 @@ pub enum CapabilityId {
     XpendingIdle,
     Xautoclaim,
     Xnack,
+    Xackdel,
+    StreamRefPolicy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -306,6 +308,25 @@ const REGISTRY: &[Entry] = &[
         criterion: Criterion::Command("XNACK"),
         when_unknown: WhenUnknown::Allow,
     },
+    // 用户：Stream 待确认消息的「确认并删除…」（values.rs 的 `stream_ack_delete`）。命令是 Redis 8.2 加的。
+    // 未知时禁用：不认的服务端只会报 unknown command，但选了 ACKED 以为「只删大家都确认过的」是安全的，
+    // 这个预期要靠能力守住；挡住的代价只是少一个入口。
+    Entry {
+        id: CapabilityId::Xackdel,
+        label: "确认并删除（XACKDEL）",
+        criterion: Criterion::Command("XACKDEL"),
+        when_unknown: WhenUnknown::Disable,
+    },
+    // 用户：条目页「删除勾选」的引用策略（values.rs 的 `stream_delete_ex`）与「裁剪…」的策略参数
+    // （`stream_trim` 带 policy）。判据是 XDELEX：XTRIM 的 KEEPREF / DELREF / ACKED 与它同在 8.2 加入，
+    // 而参数级判据要登记各实现的版本，命令级不用。未知时禁用，理由同 xackdel。
+    // XTRIM 里策略是参数，被拒的样子是 syntax error，那里用 `guard_argument`。
+    Entry {
+        id: CapabilityId::StreamRefPolicy,
+        label: "按引用策略删除与裁剪（KEEPREF / DELREF / ACKED）",
+        criterion: Criterion::Command("XDELEX"),
+        when_unknown: WhenUnknown::Disable,
+    },
 ];
 
 fn entry(id: CapabilityId) -> &'static Entry {
@@ -476,16 +497,18 @@ pub struct CapabilityChangeEvent {
 /// 只认「命令或参数不被认识」这一类。脚本里的业务错误、`NOPERM`、`WRONGTYPE` 都不算 ——
 /// 它们与能力无关，降级会把一个可用的功能在整个会话里置灰。
 pub fn looks_unsupported(id: CapabilityId, detail: &str) -> bool {
-    let detail = detail.to_ascii_lowercase();
-    if detail.contains("unknown command") {
-        return true;
-    }
     match entry(id).criterion {
-        Criterion::Command(_) => false,
-        Criterion::Argument { .. } => {
-            detail.contains("syntax error") || detail.contains("wrong number of arguments")
-        }
+        Criterion::Command(_) => detail.to_ascii_lowercase().contains("unknown command"),
+        Criterion::Argument { .. } => looks_unsupported_as_argument(detail),
     }
+}
+
+/// 参数级的口径：命令不认识，或者参数不认识（`syntax error` / `wrong number of arguments`）。
+pub fn looks_unsupported_as_argument(detail: &str) -> bool {
+    let detail = detail.to_ascii_lowercase();
+    detail.contains("unknown command")
+        || detail.contains("syntax error")
+        || detail.contains("wrong number of arguments")
 }
 
 /// 会话内把这一项降为 unsupported，推给前端，并给出本次操作的错误。
@@ -541,6 +564,24 @@ pub fn guard<T>(
 ) -> AppResult<T> {
     match result {
         Err(AppError::RedisCommandFailed(detail)) if looks_unsupported(id, &detail) => {
+            Err(degrade(state, connection_id, runtime, id, detail))
+        }
+        other => other,
+    }
+}
+
+/// 同 `guard`，用在受保护的东西在这条命令里是**参数**的地方：命令级能力还管着另一条命令的参数时
+/// （`streamRefPolicy` 的判据是 `XDELEX`，也管 `XTRIM` 的 `KEEPREF` / `DELREF` / `ACKED`），
+/// 不认识参数的服务端回的是 `syntax error` 而不是 `unknown command`，按参数级的口径认。
+pub fn guard_argument<T>(
+    state: &AppState,
+    connection_id: &str,
+    runtime: &RedisSessionRuntime,
+    id: CapabilityId,
+    result: AppResult<T>,
+) -> AppResult<T> {
+    match result {
+        Err(AppError::RedisCommandFailed(detail)) if looks_unsupported_as_argument(&detail) => {
             Err(degrade(state, connection_id, runtime, id, detail))
         }
         other => other,
@@ -772,6 +813,58 @@ mod tests {
         ));
     }
 
+    /// 8.2 的两项都是命令级判据，未知时禁用：「选了 ACKED 以为安全」的预期要靠能力守住。
+    #[test]
+    fn xackdel_and_ref_policy_follow_command_info_and_are_disabled_when_unknown() {
+        use CapabilityState::{Supported, Unknown, Unsupported};
+        let without = |missing: &[&str]| {
+            CommandProbe::Listed(
+                probed_commands()
+                    .into_iter()
+                    .filter(|name| !missing.contains(name))
+                    .collect(),
+            )
+        };
+        let redis7 = ServerIdentity::parse(REDIS_7);
+        for (probe, expected) in [
+            (without(&["XACKDEL", "XDELEX"]), Unsupported),
+            (all_listed(), Supported),
+            (CommandProbe::Denied, Unknown),
+            (CommandProbe::Unavailable, Unknown),
+        ] {
+            for id in [CapabilityId::Xackdel, CapabilityId::StreamRefPolicy] {
+                let cap = capability(&redis7, &probe, id);
+                assert_eq!(cap.state, expected, "{id:?} {probe:?}: {}", cap.reason);
+                assert_eq!(cap.usable, expected == Supported, "{id:?} {probe:?}");
+            }
+        }
+        assert_eq!(
+            capability(&redis7, &CommandProbe::Denied, CapabilityId::Xackdel).reason,
+            "`COMMAND` 被 ACL 拒绝，确认并删除（XACKDEL）是否可用无法确认，按不支持处理"
+        );
+        assert_eq!(
+            capability(
+                &redis7,
+                &without(&["XDELEX"]),
+                CapabilityId::StreamRefPolicy
+            )
+            .reason,
+            "`XDELEX` 不存在或已被改名，按引用策略删除与裁剪（KEEPREF / DELREF / ACKED）不可用"
+        );
+        // XDELEX 本身被拒只认 unknown command；XTRIM 里的策略参数被拒是 syntax error，走参数级的口径
+        assert!(!looks_unsupported(
+            CapabilityId::StreamRefPolicy,
+            "ERR syntax error"
+        ));
+        assert!(looks_unsupported_as_argument("ERR syntax error"));
+        assert!(looks_unsupported_as_argument(
+            "ERR unknown command 'XDELEX', with args beginning with: "
+        ));
+        assert!(!looks_unsupported_as_argument(
+            "WRONGTYPE Operation against a key holding the wrong kind of value"
+        ));
+    }
+
     /// 字段 TTL 是 Redis 7.4 / Valkey 9 加的，HSETEX 晚一步（Redis 8 / Valkey 9）：
     /// 7.4 上两项分开，正是保存要走脚本的那个区间。
     #[test]
@@ -865,7 +958,9 @@ mod tests {
                 "HSETEX",
                 "XPENDING",
                 "XAUTOCLAIM",
-                "XNACK"
+                "XNACK",
+                "XACKDEL",
+                "XDELEX"
             ]
         );
 
@@ -879,6 +974,8 @@ mod tests {
             info.clone(),
             info.clone(),
             info,
+            redis::Value::Nil,
+            redis::Value::Nil,
             redis::Value::Nil,
         ]);
         let probe = CommandProbe::parse(&names, Some(&reply));
@@ -910,6 +1007,8 @@ mod tests {
             info.clone(),
             info.clone(),
             redis::Value::Nil,
+            info.clone(),
+            info.clone(),
             info.clone(),
             info.clone(),
             info.clone(),

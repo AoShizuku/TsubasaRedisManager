@@ -201,6 +201,8 @@ export const CAPABILITY_IDS = {
   xpendingIdle: 'xpendingIdle',
   xautoclaim: 'xautoclaim',
   xnack: 'xnack',
+  xackdel: 'xackdel',
+  streamRefPolicy: 'streamRefPolicy',
 } as const
 export type CapabilityId = (typeof CAPABILITY_IDS)[keyof typeof CAPABILITY_IDS]
 
@@ -532,6 +534,20 @@ export interface StreamAutoclaimResult {
  * `fatal` 置为 `LLONG_MAX`（永久失败的标记）。
  */
 export type StreamNackMode = 'silent' | 'fail' | 'fatal'
+
+/**
+ * 删除条目时怎么处理各消费组 PEL 里对它的引用（`XACKDEL` / `XDELEX` / `XTRIM` 的策略，8.2 起）：
+ * `keepRef` 删条目、引用留着悬空（同 `XDEL`）；`delRef` 连所有组的引用一起移除；
+ * `acked` 只删已被所有组读取并确认的。
+ */
+export type StreamRefPolicy = 'keepRef' | 'delRef' | 'acked'
+
+/**
+ * `XACKDEL` / `XDELEX` 逐 ID 的结局（回复码按值直译）：
+ * `deleted`（1）删掉了；`missing`（-1）`XDELEX` 是流里没有，`XACKDEL` 是这个组的 PEL 里没有（既没确认也没删）；
+ * `referenced`（2）`acked` 下还有组没读到或没确认，条目留着。
+ */
+export type StreamDeleteOutcome = 'deleted' | 'missing' | 'referenced'
 
 /** `redis_get_stream_pending` 的查询：ID 区间 + 筛选，改筛选即重读。 */
 export interface StreamPendingQuery {

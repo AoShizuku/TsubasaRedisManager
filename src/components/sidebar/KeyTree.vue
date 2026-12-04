@@ -7,7 +7,7 @@ import CtxMenu from '@/components/ui/CtxMenu.vue'
 import MenuItem from '@/components/ui/MenuItem.vue'
 import Tip from '@/components/ui/Tip.vue'
 import { collapseRow, expandRow, matchPatternFor } from '@/lib/keyTree'
-import { isBinaryKey, keyIdBase64, keyIdText, keyLabel, type KeyId } from '@/lib/redisKey'
+import { isBinaryKey, keyIdBase64, keyIdText, keyLabel, keyLabelEscaped, type KeyId } from '@/lib/redisKey'
 import { formatApproxPercent, formatCount, formatPartialCount, formatTtl } from '@/lib/format'
 import { useConnectionsStore } from '@/stores/connections'
 import { useSessionsStore } from '@/stores/sessions'
@@ -114,17 +114,18 @@ function rowStyle(item: { start: number; size: number }, indent: number) {
   }
 }
 
-/** 右键落在哪一段上。整行只挂一个菜单，段落信息在捕获阶段先记下来。 */
-const ctxSegment = ref<{ path: KeyId; text: string } | null>(null)
+/**
+ * 右键落在哪一段上。整行只挂一个菜单，段落信息在捕获阶段先记下来。
+ * 只记 path：段上显示的是转义过的显示文本（`textLabel`），不能拿去当前缀。
+ */
+const ctxSegment = ref<{ path: KeyId } | null>(null)
 
 function captureSegment(event: MouseEvent, row: Extract<SidebarRow, { kind: 'node' }>) {
   const target = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-seg-path]')
   const segments = row.row.segments
-  const last = segments[segments.length - 1]
   ctxSegment.value = {
     // data-seg-path 写进去的就是段的 path
-    path: (target?.dataset.segPath as KeyId | undefined) ?? last.path,
-    text: target?.dataset.segText ?? last.text,
+    path: (target?.dataset.segPath as KeyId | undefined) ?? segments[segments.length - 1].path,
   }
 }
 
@@ -646,7 +647,7 @@ watch(
               <span class="tname">
                 <template v-for="(segment, index) in row.row.segments" :key="segment.path">
                   <span v-if="index > 0" class="tsep">{{ separatorOf(row.sessionId) }}</span>
-                  <span class="tseg" :data-seg-path="segment.path" :data-seg-text="segment.text">{{
+                  <span class="tseg" :data-seg-path="segment.path">{{
                     segment.text
                   }}</span>
                 </template>
@@ -690,9 +691,9 @@ watch(
             <MenuItem icon="key" @select="openKey(row.sessionId, row.row.path, typeFor(row), false)">
               打开
             </MenuItem>
-            <!-- 复制的是显示文本；转义写法贴到别处不能还原字节，二进制 key 另给 base64 -->
+            <!-- 复制的是显示文本；显示文本不是原文时（二进制，或走了转义）贴到别处不能还原字节，另给 base64 -->
             <MenuItem icon="copy" @select="copyText(keyLabel(row.row.path))">复制 Key 名</MenuItem>
-            <MenuItem v-if="row.row.binary" icon="copy" @select="copyText(keyIdBase64(row.row.path))">
+            <MenuItem v-if="keyLabelEscaped(row.row.path)" icon="copy" @select="copyText(keyIdBase64(row.row.path))">
               复制为 base64
             </MenuItem>
             <MenuItem icon="copy" @select="ui.openCloneKey(row.sessionId, row.row.path)">克隆 Key…</MenuItem>
@@ -810,6 +811,9 @@ watch(
           </template>
           <MenuItem icon="key" @select="openKey(row.sessionId, row.key, row.keyType, false)">打开</MenuItem>
           <MenuItem icon="copy" @select="copyText(keyLabel(row.key))">复制 Key 名</MenuItem>
+          <MenuItem v-if="keyLabelEscaped(row.key)" icon="copy" @select="copyText(keyIdBase64(row.key))">
+            复制为 base64
+          </MenuItem>
           <MenuItem icon="copy" @select="ui.openCloneKey(row.sessionId, row.key)">克隆 Key…</MenuItem>
         </CtxMenu>
 

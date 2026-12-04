@@ -23,6 +23,7 @@ import {
   keyIdBase64,
   keyIdText,
   keyLabel,
+  keyLabelEscaped,
   textKeyId,
   type KeyId,
 } from '@/lib/redisKey'
@@ -43,6 +44,8 @@ const keyName = computed(() => props.tab.key ?? ('' as KeyId))
 /** 显示用（doc/frontend/key-tree.md「二进制 key」）：身份不是显示文本 */
 const label = computed(() => keyLabel(keyName.value))
 const binary = computed(() => isBinaryKey(keyName.value))
+/** 显示文本不是原文（二进制，或走了转义）：菜单另给「复制为 base64」 */
+const escaped = computed(() => keyLabelEscaped(keyName.value))
 const session = computed(() => sessions.sessions.get(props.tab.sessionId))
 const readonly = computed(() => !!session.value?.readonly)
 
@@ -167,8 +170,8 @@ const scope = computed(() => tabs.scopeLabel(props.tab.sessionId))
 const unit = computed(() => keyTypeMeta(meta.type.value).unit)
 
 /**
- * 复制的是显示文本（`keyLabel`）。二进制 key 另有「复制为 base64」：
- * 转义写法贴到别处不能还原字节。
+ * 复制的是显示文本（`keyLabel`）。显示文本不是原文时（二进制 key，或走了转义的文本 key）
+ * 另有「复制为 base64」：转义写法贴到别处不能还原字节。
  */
 async function copyKey(as: 'label' | 'base64' = 'label') {
   try {
@@ -309,7 +312,7 @@ async function remove() {
         <Menu align="end">
           <template #trigger><Btn variant="ghost" icon="more" icon-only title="更多操作" /></template>
           <MenuItem icon="copy" @select="ui.openCloneKey(tab.sessionId, keyName)">克隆 Key…</MenuItem>
-          <MenuItem v-if="binary" icon="copy" @select="copyKey('base64')">复制为 base64</MenuItem>
+          <MenuItem v-if="escaped" icon="copy" @select="copyKey('base64')">复制为 base64</MenuItem>
         </Menu>
         <span class="vsep" />
         <Tip :text="readonly ? '该连接为只读模式' : '删除'">

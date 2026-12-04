@@ -1,4 +1,4 @@
-import { splitKey, textKeyId, type KeyId } from './redisKey'
+import { splitKey, textKeyId, textLabel, type KeyId } from './redisKey'
 
 /**
  * Key 树的数据层。
@@ -22,7 +22,10 @@ export interface KeyNode {
    * 所以既是 key 又是前缀的节点只有一个；要拿前缀文本去拼模式时用 `keyIdText(path)`。
    */
   path: KeyId
-  /** 本层的段名。二进制 key 的叶子是 `splitKey` 给的显示文本。 */
+  /**
+   * 本层段名的**显示文本**：文本段过 `textLabel`，二进制 key 的叶子是 `splitKey` 给的显示文本。
+   * 只用于显示与排序；拼前缀、拼模式一律用 `path`。
+   */
   name: string
   isKey: boolean
   /** 二进制 key 的叶子：名字后面带「二进制」小标 */
@@ -49,10 +52,11 @@ function makeNode(path: KeyId, name: string): KeyNode {
   }
 }
 
-function childOf(node: KeyNode, path: KeyId, name: string): KeyNode {
+/** `segment` 是原始段文本时 `label` 为 true，名字在建节点时才过 `textLabel` —— 每个文件夹只算一次。 */
+function childOf(node: KeyNode, path: KeyId, segment: string, label: boolean): KeyNode {
   let child = node.children.get(path)
   if (!child) {
-    child = makeNode(path, name)
+    child = makeNode(path, label ? textLabel(segment) : segment)
     node.children.set(path, child)
   }
   return child
@@ -78,11 +82,15 @@ export function buildKeyTree(entries: readonly LoadedKey[], separator: string): 
       prefix = i === 0 ? segments[i] : `${prefix}${separator}${segments[i]}`
       // 计数落在祖先上，节点自己不统计自己
       node.keyCount += 1
-      node = childOf(node, textKeyId(prefix), segments[i])
+      // 前缀与 path 用原始段文本，显示名才转义
+      node = childOf(node, textKeyId(prefix), segments[i], true)
     }
 
     node.keyCount += 1
-    const leaf = childOf(node, entry.key, binaryTail ?? segments[segments.length - 1])
+    const leaf =
+      binaryTail === null
+        ? childOf(node, entry.key, segments[segments.length - 1], true)
+        : childOf(node, entry.key, binaryTail, false)
     leaf.isKey = true
     leaf.binary = binaryTail !== null
     leaf.keyType = entry.keyType
@@ -93,6 +101,7 @@ export function buildKeyTree(entries: readonly LoadedKey[], separator: string): 
 }
 
 export interface TreeSegment {
+  /** 这一段的显示文本（`KeyNode.name`）。不是前缀，前缀从 `path` 解。 */
   text: string
   /** 该段对应的完整前缀（或叶子的 key 身份）。右键这一段时由它拼 MATCH：`cache:page:*` */
   path: KeyId

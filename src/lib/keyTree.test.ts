@@ -244,4 +244,81 @@ describe('二进制 key 的切段', () => {
     expect(ancestorPaths(binaryEntry(...ascii('a:b:'), 0xff).key, ':')).toEqual(['a', 'a:b'])
     expect(ancestorPaths(textKeyId('a:b:c'), ':')).toEqual(['a', 'a:b'] as KeyId[])
   })
+
+  it('空分隔符下不切段，二进制 key 整体是根上的叶子', () => {
+    const leaf = binaryEntry(...ascii('a:'), 0xff)
+    const rows = flattenTree(buildKeyTree([leaf, entry('a:1')], ''), {
+      expanded: new Set(),
+      compact: true,
+      separator: '',
+    })
+    expect(rows.map((row) => [row.depth, row.segments.map((segment) => segment.text), row.binary])).toEqual([
+      [0, ['a:\\xff'], true],
+      [0, ['a:1'], false],
+    ])
+    expect(ancestorPaths(leaf.key, '')).toEqual([])
+  })
+
+  it('以分隔符开头的二进制 key 落进空名文件夹，与同样以分隔符开头的文本 key 同处', () => {
+    const leaf = binaryEntry(...ascii(':'), 0xff)
+    const rows = rowsOf([leaf, entry(':a')], [textKeyId('')])
+    expect(rows.map((row) => [row.depth, row.segments[0].text, row.kind, row.binary])).toEqual([
+      [0, '', 'ns', false],
+      [1, '\\xff', 'key', true],
+      [1, 'a', 'key', false],
+    ])
+    expect(rows[0].path).toBe(textKeyId(''))
+    expect(ancestorPaths(leaf.key, ':')).toEqual([textKeyId('')])
+  })
+})
+
+/*
+ * 树的段名与 keyLabel 同一条显示规则（doc/frontend/key-tree.md「显示：keyLabel」）：
+ * 含控制字符或长得像转义的文本段显示转义写法，path 与前缀仍是原始段文本。
+ */
+describe('文本段的显示名', () => {
+  it('文件夹名转义，path、前缀与模式仍用原文', () => {
+    const rows = rowsOf([entry('a\x01:k'), entry('a\x01:j')], [textKeyId('a\x01')])
+    expect(rows.map((row) => [row.depth, row.segments[0].text])).toEqual([
+      [0, 'a\\x01'],
+      [1, 'j'],
+      [1, 'k'],
+    ])
+    expect(rows[0].path).toBe(textKeyId('a\x01'))
+    const prefix = keyIdText(rows[0].path)!
+    expect(prefix).toBe('a\x01')
+    expect(matchPatternFor(prefix, ':')).toBe('a\x01:*')
+    expect(ancestorPaths(textKeyId('a\x01:k'), ':')).toEqual([textKeyId('a\x01')])
+  })
+
+  it('文本叶子名转义，path 是 key 的身份', () => {
+    const rows = rowsOf([entry('user:\x7f'), entry('user:\\x41'), entry('user:C\\temp')], ['user'])
+    const names = new Map(rows.slice(1).map((row) => [row.path as string, row.segments[0].text]))
+    expect(names).toEqual(
+      new Map([
+        ['user:\x7f', '\\x7f'],
+        ['user:\\x41', '\\\\x41'],
+        ['user:C\\temp', 'C\\temp'],
+      ]),
+    )
+  })
+
+  it('长得像转义的文件夹与真正含控制字符的文件夹显示不同', () => {
+    const rows = rowsOf([entry('a\x01:1'), entry('a\\x01:1')])
+    const names = rows.map((row) => row.segments[0].text)
+    expect(new Set(names).size).toBe(2)
+    expect(names).toContain('a\\x01')
+    expect(names).toContain('a\\\\x01')
+  })
+
+  it('紧凑合并行里每一段各自显示转义名，path 不变', () => {
+    const tree = buildKeyTree([entry('\0x:b\x02:1')], ':')
+    const [row] = flattenTree(tree, { expanded: new Set(), compact: true, separator: ':' })
+    expect(row.segments.map((segment) => segment.text)).toEqual(['\\x00x', 'b\\x02', '1'])
+    expect(row.segments.map((segment) => segment.path)).toEqual([
+      textKeyId('\0x'),
+      textKeyId('\0x:b\x02'),
+      textKeyId('\0x:b\x02:1'),
+    ])
+  })
 })

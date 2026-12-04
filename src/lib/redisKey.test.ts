@@ -9,8 +9,10 @@ import {
   keyIdBytes,
   keyIdText,
   keyLabel,
+  keyLabelEscaped,
   splitKey,
   textKeyId,
+  textLabel,
 } from './redisKey'
 import { base64FromBytes, textValue } from './redisText'
 
@@ -70,9 +72,71 @@ describe('keyLabel', () => {
     expect(keyLabel(binary(...ascii('a\\'), 0xff))).toBe('a\\\\\\xff')
   })
 
-  it('普通文本 key 原样显示，反斜杠不加倍', () => {
+  it('普通文本 key 原样显示，单个反斜杠不加倍', () => {
     expect(keyLabel(textKeyId('C:\\temp'))).toBe('C:\\temp')
-    expect(keyLabel(textKeyId('a\\x41'))).toBe('a\\x41')
+    expect(keyLabel(textKeyId('a\\x4'))).toBe('a\\x4')
+    expect(keyLabel(textKeyId('a\\xzz'))).toBe('a\\xzz')
+    expect(keyLabel(textKeyId('\\'))).toBe('\\')
+  })
+
+  it('文本里长得像转义的片段（\\\\、\\xNN）整体转义', () => {
+    expect(keyLabel(textKeyId('a\\x41'))).toBe('a\\\\x41')
+    expect(keyLabel(textKeyId('a\\xFF'))).toBe('a\\\\xFF')
+    expect(keyLabel(textKeyId('C:\\\\temp'))).toBe('C:\\\\\\\\temp')
+    // 整体转义：同一个 key 里别处的单个反斜杠也加倍，否则读不回去
+    expect(keyLabel(textKeyId('C:\\temp\\x41'))).toBe('C:\\\\temp\\\\x41')
+  })
+
+  it('不同的 key 显示文本两两不同，不靠「二进制」小标区分', () => {
+    const groups = [
+      [textKeyId('a\x01'), textKeyId('a\\x01')],
+      [textKeyId('\0lead'), textKeyId('\\x00lead')],
+      [textKeyId('\\xff'), textKeyId('\\xFF'), binary(0xff)],
+      [textKeyId('\\'), textKeyId('\\\\'), binary(0x5c, 0xff), binary(0x5c, 0x5c, 0xff)],
+    ]
+    for (const ids of groups) {
+      const labels = ids.map(keyLabel)
+      expect(new Set(labels).size, labels.join(' | ')).toBe(ids.length)
+    }
+  })
+
+  it('穷举小字母表上的全部字节串：显示文本是单射，且原文与转义判定一致', () => {
+    // 能拼出 NUL、反斜杠、`\x00`、`\xff`、`\\` 与非法字节 0xff 的最小字母表；长度到 5 才拼得出 `\\x00`
+    const alphabet = [0x00, 0x5c, 0x78, 0x30, 0x66, 0xff]
+    const seen = new Map<string, string>()
+    let strings: number[][] = [[]]
+    for (let length = 0; length <= 5; length += 1) {
+      for (const bytes of strings) {
+        const id = bytes.includes(0xff) ? binary(...bytes) : textKeyId(String.fromCharCode(...bytes))
+        const label = keyLabel(id)
+        const previous = seen.get(label)
+        expect(previous, `${bytes} 与 ${previous} 都显示成 ${label}`).toBeUndefined()
+        seen.set(label, bytes.join(','))
+        // 判定「显示文本不是原文」与实际是否转义一致
+        expect(keyLabelEscaped(id)).toBe(label !== keyIdText(id))
+        // 文本走 textLabel 与按字节走 bytesLabel 是同一种写法
+        if (keyLabelEscaped(id)) expect(label).toBe(bytesLabel(keyIdBytes(id)))
+      }
+      if (length < 5) strings = strings.flatMap((bytes) => alphabet.map((byte) => [...bytes, byte]))
+    }
+    expect(seen.size).toBe((6 ** 6 - 1) / 5)
+  })
+
+  it('textLabel 是文本片段上的同一条规则，树的段名用它', () => {
+    expect(textLabel('user')).toBe('user')
+    expect(textLabel('C:\\temp')).toBe('C:\\temp')
+    expect(textLabel('a\x01')).toBe('a\\x01')
+    expect(textLabel('a\\x01')).toBe('a\\\\x01')
+    expect(textLabel('')).toBe('')
+  })
+
+  it('keyLabelEscaped：二进制与走了转义的文本 key 才给「复制为 base64」', () => {
+    expect(keyLabelEscaped(binary(0xff))).toBe(true)
+    expect(keyLabelEscaped(textKeyId('\0lead'))).toBe(true)
+    expect(keyLabelEscaped(textKeyId('a\\x41'))).toBe(true)
+    expect(keyLabelEscaped(textKeyId('C:\\temp'))).toBe(false)
+    expect(keyLabelEscaped(textKeyId('user:1'))).toBe(false)
+    expect(keyLabelEscaped(textKeyId(''))).toBe(false)
   })
 
   it('拒绝过长编码与代理区，逐字节转义', () => {

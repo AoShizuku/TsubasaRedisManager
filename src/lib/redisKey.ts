@@ -141,19 +141,46 @@ export function bytesLabel(bytes: Uint8Array): string {
   return out
 }
 
-const NEEDS_ESCAPE = /[\x00-\x1f\x7f]/
+/**
+ * 文本原样显示就会与转义写法混淆的地方：控制字符（C0 与 DEL），以及本身就长得像转义的片段
+ * `\\` 与 `\xNN`（十六进制大小写都算）。
+ */
+const NEEDS_ESCAPE = /[\x00-\x1f\x7f]|\\(?:\\|x[0-9a-fA-F]{2})/
 
 /**
- * key 名的显示文本。标签页标题、元信息头、确认框、树的叶子名一律用它。
+ * 文本的显示文本：不含 `NEEDS_ESCAPE` 就原样显示，否则整体按 `bytesLabel` 的写法转义。
+ * `C:\temp` 原样显示，不会凭空变成 `C:\\temp`。
  *
- * 只有需要转义的 key（二进制，或含控制字符）才走 `bytesLabel`；普通文本 key 原样显示 ——
- * 它里面没有 `\xNN` 可混淆，把 `C:\temp` 写成 `C:\\temp` 只是凭空变了样。
- * 二进制 key 在界面上另带「二进制」小标，与恰好长成 `\xff` 的文本 key 分得开。
+ * 原样与转义两条规则并存而不撞车，靠的是这个「当且仅当」：转义写法里一定有 `\xNN`
+ * （来自控制字符或非法字节）或 `\\`（来自反斜杠），原样显示的文本两者都没有，所以两边不会相等；
+ * 转义写法本身对字节是单射。于是全部 key 的显示文本互不相同，「二进制」小标是补充而不是唯一的区分。
+ *
+ * Key 树对每个文本段调用一次（十万级），所以直接逐字符转义，不过 `TextEncoder`；
+ * 对合法文本，结果与 `bytesLabel(它的 UTF-8 字节)` 相同。
+ */
+export function textLabel(text: string): string {
+  if (!NEEDS_ESCAPE.test(text)) return text
+  let out = ''
+  for (const char of text) out += escapeChar(char)
+  return out
+}
+
+/**
+ * key 名的显示文本。标签页标题、元信息头、确认框、Key 浏览器与内存分析的行一律用它；
+ * 树里按段显示，文本段用 `textLabel`，与它同一条规则。
  */
 export function keyLabel(id: KeyId): string {
   const text = keyIdText(id)
-  if (text !== null && !NEEDS_ESCAPE.test(text)) return text
-  return bytesLabel(keyIdBytes(id))
+  return text === null ? bytesLabel(keyIdBytes(id)) : textLabel(text)
+}
+
+/**
+ * 显示文本不是原文：二进制 key，或走了转义的文本 key。这时复制显示文本贴到别处还原不出字节，
+ * 菜单另给「复制为 base64」。
+ */
+export function keyLabelEscaped(id: KeyId): boolean {
+  const text = keyIdText(id)
+  return text === null || NEEDS_ESCAPE.test(text)
 }
 
 /* ── 前缀与切段 ──────────────────────────────────────── */

@@ -119,27 +119,27 @@ describe('splitKey', () => {
   it('U+FEFF 是普通字符：开头或中间都不被吞掉，切段不落错文件夹', () => {
     const bom = [0xef, 0xbb, 0xbf]
     // 单独一个 BOM 解成空串的话，这里会是 `\x00`（不存在的 NUL）或干脆少一个字符
-    expect(bytesLabel(new Uint8Array(bom))).toBe('﻿')
+    expect(bytesLabel(new Uint8Array(bom))).toBe('\ufeff')
     const leading = binary(...bom, ...ascii('a:'), 0xff)
-    expect(keyLabel(leading)).toBe('﻿a:\\xff')
+    expect(keyLabel(leading)).toBe('\ufeffa:\\xff')
     // 段被剥掉 BOM 的话会落进文件夹 `a`，而 `a` 的 MATCH 与批量操作覆盖不到它
-    expect(splitKey(leading, ':')).toEqual({ segments: ['﻿a'], binaryTail: '\\xff' })
-    expect(keyHasPrefix(leading, '﻿a:')).toBe(true)
+    expect(splitKey(leading, ':')).toEqual({ segments: ['\ufeffa'], binaryTail: '\\xff' })
+    expect(keyHasPrefix(leading, '\ufeffa:')).toBe(true)
     expect(keyHasPrefix(leading, 'a:')).toBe(false)
 
     const middle = binary(...ascii('a'), ...bom, ...ascii('b:'), ...bom, 0xff)
-    expect(keyLabel(middle)).toBe('a﻿b:﻿\\xff')
-    expect(splitKey(middle, ':')).toEqual({ segments: ['a﻿b'], binaryTail: '﻿\\xff' })
+    expect(keyLabel(middle)).toBe('a\ufeffb:\ufeff\\xff')
+    expect(splitKey(middle, ':')).toEqual({ segments: ['a\ufeffb'], binaryTail: '\ufeff\\xff' })
     expect(splitKey(binary(...ascii('x:'), ...bom, ...ascii(':'), 0xff), ':')).toEqual({
-      segments: ['x', '﻿'],
+      segments: ['x', '\ufeff'],
       binaryTail: '\\xff',
     })
   })
 
   it('文本 key 里的 U+FEFF 原样保留', () => {
-    const id = textKeyId('﻿a:b')
-    expect(keyLabel(id)).toBe('﻿a:b')
-    expect(splitKey(id, ':')).toEqual({ segments: ['﻿a', 'b'], binaryTail: null })
+    const id = textKeyId('\ufeffa:b')
+    expect(keyLabel(id)).toBe('\ufeffa:b')
+    expect(splitKey(id, ':')).toEqual({ segments: ['\ufeffa', 'b'], binaryTail: null })
     expect(Array.from(keyIdBytes(id)).slice(0, 3)).toEqual([0xef, 0xbb, 0xbf])
   })
 

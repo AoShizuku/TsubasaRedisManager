@@ -56,6 +56,11 @@ const FULL_VALUE_LIMIT: usize = 8 * 1024 * 1024;
 pub struct HashEntry {
     pub field: RedisText,
     pub value: RedisText,
+    /// 字段剩余秒数（`HTTL`）：-1 不过期，-2 是 `HSCAN` 与 `HTTL` 之间字段已经消失。
+    /// 只有 Hash 分页在 `hashFieldTtl` 可用时才取；`None` = 没取（不支持，或这一页取失败）。
+    /// Stream 条目的字段对复用这个形状，永远是 `None`，不序列化。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<i64>,
 }
 
 /// 游标分页的一页。`completed` 是游标回到 0，不是"取够了"。
@@ -229,6 +234,7 @@ fn pairs_to_entries(items: Vec<redis::Value>) -> Vec<HashEntry> {
         entries.push(HashEntry {
             field: short_text(items.get(index)),
             value: member_text(items.get(index + 1)),
+            ttl: None,
         });
         index += 2;
     }
@@ -443,11 +449,285 @@ pub async fn get_hash_entries(
     command.arg("COUNT").arg(count.unwrap_or(200));
 
     let (next_cursor, items) = parse_scan_reply(executor.query_raw(command).await?)?;
+    let items = flatten_pairs(items);
+    // 字段名的原始字节，不是展示用的 RedisText：非 UTF-8 的字段名按十六进制发出去就是另一个字段
+    let fields: Option<Vec<Vec<u8>>> = items
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[field, _]| optional_bytes(Some(field)))
+        .collect();
+    let mut entries = pairs_to_entries(items);
+
+    if runtime.capability(CapabilityId::HashFieldTtl).usable {
+        if let Some(fields) = fields.filter(|fields| !fields.is_empty()) {
+            let result = executor.query_raw(build_httl(key, &fields)).await;
+            // 取不到 TTL 不让整页失败：服务端不认（降级推送照常发生）、ACL 禁了 HTTL、回复形状不对，
+            // 这一页都只是没有 TTL 列的值，而不是打不开的 key
+            let ttls = capabilities::guard(
+                state,
+                connection_id,
+                &runtime,
+                CapabilityId::HashFieldTtl,
+                result,
+            )
+            .ok()
+            .and_then(|reply| parse_field_ttls(reply, fields.len()));
+            if let Some(ttls) = ttls {
+                for (entry, ttl) in entries.iter_mut().zip(ttls) {
+                    entry.ttl = Some(ttl);
+                }
+            }
+        }
+    }
+
     Ok(HashPage {
-        entries: pairs_to_entries(flatten_pairs(items)),
+        entries,
         completed: next_cursor == "0",
         cursor: next_cursor,
     })
+}
+
+/// 一页字段的 `HTTL`。每页一条，不是每字段一条，见 doc/backend/ipc-contract.md「Hash 字段 TTL」。
+fn build_httl(key: &str, fields: &[Vec<u8>]) -> redis::Cmd {
+    let mut command = redis::cmd("HTTL");
+    command.arg(key).arg("FIELDS").arg(fields.len()).arg(fields);
+    command
+}
+
+/// `HTTL` 的回复：每个字段一格整数（-2 不存在、-1 无 TTL、否则秒数）。
+/// 长度对不上、有一格不是整数，整页都按「没取到」处理 —— 对不上号的 TTL 比没有 TTL 更糟。
+fn parse_field_ttls(reply: redis::Value, expected: usize) -> Option<Vec<i64>> {
+    let redis::Value::Array(items) = reply else {
+        return None;
+    };
+    if items.len() != expected {
+        return None;
+    }
+    items
+        .into_iter()
+        .map(|item| match item {
+            redis::Value::Int(seconds) => Some(seconds),
+            _ => None,
+        })
+        .collect()
+}
+
+/* ── HASH 字段 TTL ────────────────────────────────────── */
+
+/// 新增字段时随值一起写下的过期时间的两种表达。没有 persist：「不过期」就是不传 `ttl`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HashFieldTtlMode {
+    /// 秒数
+    Relative,
+    /// unix 秒
+    Absolute,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HashFieldInitialTtl {
+    pub mode: HashFieldTtlMode,
+    pub value: i64,
+}
+
+/// 设置字段 TTL 的逐字段结局，由服务端的逐格回复码直译，顺序与请求的字段一致。
+///
+/// `HEXPIRE` / `HEXPIREAT`：-2 missing、0 conditionNotMet、1 applied、2 deleted（到期时刻为 0 或已过去，字段被删）；
+/// `HPERSIST`：-2 missing、-1 noTtl（本来就不过期）、1 applied。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HashFieldTtlOutcome {
+    Applied,
+    Deleted,
+    Missing,
+    ConditionNotMet,
+    NoTtl,
+}
+
+/// 字段 TTL 命令按这个数分块，每块一条完整的命令。单 key，集群下每一块都落在同一个节点。
+const HASH_TTL_CHUNK: usize = 1_000;
+
+/// 字段到期时刻的上限：9999 年底（unix 秒）。
+///
+/// Redis 字段 TTL 的上限是 2^48-1 毫秒（约公元 10889 年），超出时 `HEXPIRE` 报错。脚本路径
+/// （`SET_HASH_FIELD_WITH_TTL_SCRIPT`）上那一步在 `HSET` 之后，脚本没有回滚，报错就留下一个永久字段；
+/// 所以在发出去之前拦下，并给客户端与服务端的时钟差留足余量。
+const MAX_FIELD_EXPIRY_UNIX: i64 = 253_402_300_799;
+
+/// 两种模式下等于「立刻删除」的值一律拒绝，理由同 `task::validate_ttl_spec`：
+/// `HEXPIRE … 0` 与过去的 `HEXPIREAT` 会把字段直接删掉（回复码 2），而用户要的是设过期时间。
+fn check_field_expiry(mode: TtlMode, value: i64, now_unix: i64) -> AppResult<()> {
+    let at = match mode {
+        TtlMode::Persist => return Ok(()),
+        TtlMode::Relative => {
+            if value <= 0 {
+                return Err(AppError::InvalidCommand(
+                    "A relative TTL must be at least one second".into(),
+                ));
+            }
+            now_unix.saturating_add(value)
+        }
+        TtlMode::Absolute => {
+            if value <= now_unix {
+                return Err(AppError::InvalidCommand(
+                    "An absolute TTL must be in the future".into(),
+                ));
+            }
+            value
+        }
+    };
+    if at > MAX_FIELD_EXPIRY_UNIX {
+        return Err(AppError::InvalidCommand(
+            "A field may not expire later than the year 9999".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn hash_ttl_command_name(mode: TtlMode) -> &'static str {
+    match mode {
+        TtlMode::Persist => "HPERSIST",
+        TtlMode::Relative => "HEXPIRE",
+        TtlMode::Absolute => "HEXPIREAT",
+    }
+}
+
+/// 校验并按 `HASH_TTL_CHUNK` 分块拼字段 TTL 命令。
+///
+/// 形状是 `HEXPIRE key seconds [NX|XX|GT|LT] FIELDS n f…`：条件 flag 在 `FIELDS` **之前**，
+/// 和 key 级 `EXPIRE key seconds NX` 放在末尾不同 —— 放到字段后面会被当成又一个字段名。
+/// `HPERSIST key FIELDS n f…` 没有值也没有条件。
+fn build_hash_ttl_commands(
+    mode: TtlMode,
+    key: &str,
+    value: Option<i64>,
+    condition: Option<TtlCondition>,
+    fields: &[Vec<u8>],
+    now_unix: i64,
+) -> AppResult<Vec<redis::Cmd>> {
+    let value = match mode {
+        TtlMode::Persist => {
+            // 同 key 级 PERSIST：「不过期」时条件区整块禁用，这里是后端一侧的同一条规则
+            if condition.is_some() {
+                return Err(AppError::InvalidCommand(
+                    "HPERSIST does not take a condition".into(),
+                ));
+            }
+            None
+        }
+        TtlMode::Relative | TtlMode::Absolute => {
+            let value = value.ok_or_else(|| {
+                AppError::InvalidCommand("A TTL value is required for this mode".into())
+            })?;
+            check_field_expiry(mode, value, now_unix)?;
+            Some(value)
+        }
+    };
+    Ok(fields
+        .chunks(HASH_TTL_CHUNK)
+        .map(|chunk| {
+            let mut command = redis::cmd(hash_ttl_command_name(mode));
+            command.arg(key);
+            if let Some(value) = value {
+                command.arg(value);
+            }
+            if let Some(condition) = condition {
+                command.arg(match condition {
+                    TtlCondition::Nx => "NX",
+                    TtlCondition::Xx => "XX",
+                    TtlCondition::Gt => "GT",
+                    TtlCondition::Lt => "LT",
+                });
+            }
+            command.arg("FIELDS").arg(chunk.len()).arg(chunk);
+            command
+        })
+        .collect())
+}
+
+/// 一块的回复 → 逐字段结局。认不出的回复码报错，不编造结局：把一个不认识的码说成 applied，
+/// 界面就会告诉用户一个没发生的事实。
+fn parse_hash_ttl_outcomes(
+    mode: TtlMode,
+    reply: redis::Value,
+    expected: usize,
+) -> AppResult<Vec<HashFieldTtlOutcome>> {
+    let command = hash_ttl_command_name(mode);
+    let unexpected =
+        |what: String| AppError::RedisCommandFailed(format!("Unexpected {command} reply: {what}"));
+    let items = match reply {
+        redis::Value::Array(items) => items,
+        other => return Err(unexpected(format!("{other:?}"))),
+    };
+    if items.len() != expected {
+        return Err(unexpected(format!(
+            "{} results for {expected} fields",
+            items.len()
+        )));
+    }
+    items
+        .into_iter()
+        .map(|item| {
+            let code = match item {
+                redis::Value::Int(code) => code,
+                other => return Err(unexpected(format!("{other:?}"))),
+            };
+            let outcome = match (mode, code) {
+                (_, -2) => HashFieldTtlOutcome::Missing,
+                (_, 1) => HashFieldTtlOutcome::Applied,
+                (TtlMode::Persist, -1) => HashFieldTtlOutcome::NoTtl,
+                (TtlMode::Relative | TtlMode::Absolute, 0) => HashFieldTtlOutcome::ConditionNotMet,
+                (TtlMode::Relative | TtlMode::Absolute, 2) => HashFieldTtlOutcome::Deleted,
+                _ => return Err(unexpected(format!("code {code}"))),
+            };
+            Ok(outcome)
+        })
+        .collect()
+}
+
+/// 给若干字段设置或移除过期时间，返回逐字段结局（顺序与 `fields_base64` 一致）。
+///
+/// 中途某一块失败时直接报错，之前的块已经生效 —— 前端失败后整页重读。重复设置是安全的
+/// （带 `NX` 的重试会把已设的报成 conditionNotMet，不会改坏）。
+pub async fn set_hash_field_ttl(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    fields_base64: &[String],
+    mode: TtlMode,
+    value: Option<i64>,
+    condition: Option<TtlCondition>,
+) -> AppResult<Vec<HashFieldTtlOutcome>> {
+    let fields = decode_args(fields_base64)?;
+    let commands = build_hash_ttl_commands(
+        mode,
+        key,
+        value,
+        condition,
+        &fields,
+        super::task::current_unix_seconds(),
+    )?;
+    if commands.is_empty() {
+        return Ok(Vec::new());
+    }
+    let runtime = writable_runtime(state, connection_id, hash_ttl_command_name(mode)).await?;
+    capabilities::require(&runtime, CapabilityId::HashFieldTtl)?;
+    let mut executor = runtime.executor.lock().await;
+    let mut outcomes = Vec::with_capacity(fields.len());
+    for (command, chunk) in commands.into_iter().zip(fields.chunks(HASH_TTL_CHUNK)) {
+        let result = executor.query_raw(command).await;
+        let reply = capabilities::guard(
+            state,
+            connection_id,
+            &runtime,
+            CapabilityId::HashFieldTtl,
+            result,
+        )?;
+        outcomes.extend(parse_hash_ttl_outcomes(mode, reply, chunk.len())?);
+    }
+    Ok(outcomes)
 }
 
 /// Hash 字段的写法。保存与改名各自按能力选一条，见 doc/backend/capabilities.md「Hash 保存」。
@@ -563,15 +843,128 @@ return 1
 "#
 );
 
+/// 写值并带上给定的过期时间：`HSETEX` 可用就一条命令，否则脚本，都不行就拒绝。
+/// 调用方已经 `require` 过 `hashFieldTtl`，服务端一定有字段 TTL，所以没有裸 `HSET` 这条路。
+fn hash_set_with_ttl_path(set_ex: &Capability, scripting: &Capability) -> HashWritePath {
+    if set_ex.usable {
+        HashWritePath::SetEx
+    } else if scripting.usable {
+        HashWritePath::Script
+    } else {
+        HashWritePath::Refuse
+    }
+}
+
+/// `HSETEX` 不可用时写值并设过期时间：`HSET` → `HEXPIRE` / `HEXPIREAT`，原子执行。
+/// `KEYS[1]` key，`ARGV[1]` 字段，`ARGV[2]` 值，`ARGV[3]` `EX` / `EXAT`，`ARGV[4]` 秒数 / unix 秒。
+///
+/// 不能拆成两条发：中间会留下一个永久字段。脚本没有回滚，所以 `HSET` 之后那一步不能失败：
+/// 权限先用 `redis.acl_check_cmd` 查（Redis 7.0 起有，字段 TTL 7.4 才有，走到这里的服务端一定有它），
+/// 被拒时回一条与服务端同形的 `NOPERM`，`AppError::classify` 照常点名 `HEXPIRE`；
+/// 时间上限在 Rust 侧拦（`MAX_FIELD_EXPIRY_UNIX`）。
+const SET_HASH_FIELD_WITH_TTL_SCRIPT: &str = r#"
+local command = 'HEXPIRE'
+if ARGV[3] == 'EXAT' then command = 'HEXPIREAT' end
+if not redis.acl_check_cmd(command, KEYS[1], ARGV[4], 'FIELDS', '1', ARGV[1]) then
+  return redis.error_reply("NOPERM this user has no permissions to run the '" .. string.lower(command) .. "' command")
+end
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+redis.call(command, KEYS[1], ARGV[4], 'FIELDS', 1, ARGV[1])
+return 1
+"#;
+
+/// 带过期时间写值的那一条命令。`path` 只会是 `SetEx` 或 `Script`。
+fn build_set_hash_field_with_ttl(
+    path: HashWritePath,
+    key: &str,
+    field: &[u8],
+    value: &[u8],
+    ttl: HashFieldInitialTtl,
+) -> redis::Cmd {
+    let unit = match ttl.mode {
+        HashFieldTtlMode::Relative => "EX",
+        HashFieldTtlMode::Absolute => "EXAT",
+    };
+    if path == HashWritePath::SetEx {
+        let mut command = redis::cmd("HSETEX");
+        command
+            .arg(key)
+            .arg(unit)
+            .arg(ttl.value)
+            .arg("FIELDS")
+            .arg(1)
+            .arg(field)
+            .arg(value);
+        command
+    } else {
+        let mut command = redis::cmd("EVAL");
+        command
+            .arg(SET_HASH_FIELD_WITH_TTL_SCRIPT)
+            .arg(1)
+            .arg(key)
+            .arg(field)
+            .arg(value)
+            .arg(unit)
+            .arg(ttl.value);
+        command
+    }
+}
+
+/// 新增字段时值与过期时间一起原子写下，以给定的过期时间覆盖字段原有的。
+async fn set_hash_field_with_ttl(
+    state: &AppState,
+    connection_id: &str,
+    key: &str,
+    field: Vec<u8>,
+    value: Vec<u8>,
+    ttl: HashFieldInitialTtl,
+) -> AppResult<()> {
+    let mode = match ttl.mode {
+        HashFieldTtlMode::Relative => TtlMode::Relative,
+        HashFieldTtlMode::Absolute => TtlMode::Absolute,
+    };
+    check_field_expiry(mode, ttl.value, super::task::current_unix_seconds())?;
+    let runtime = writable_runtime(state, connection_id, "HSET").await?;
+    capabilities::require(&runtime, CapabilityId::HashFieldTtl)?;
+    let scripting = runtime.capability(CapabilityId::Scripting);
+    let path = hash_set_with_ttl_path(&runtime.capability(CapabilityId::HashSetEx), &scripting);
+    let guarded_by = match path {
+        HashWritePath::SetEx => CapabilityId::HashSetEx,
+        HashWritePath::Script => CapabilityId::Scripting,
+        HashWritePath::Plain | HashWritePath::Refuse => {
+            return Err(AppError::CapabilityUnsupported {
+                message:
+                    "服务端不支持 HSETEX，Lua 脚本也不可用，无法把字段值与过期时间一起原子写入"
+                        .into(),
+                detail: Some(scripting.reason),
+            });
+        }
+    };
+    let command = build_set_hash_field_with_ttl(path, key, &field, &value, ttl);
+    let mut executor = runtime.executor.lock().await;
+    let result = executor.query_raw(command).await;
+    capabilities::guard(state, connection_id, &runtime, guarded_by, result)?;
+    Ok(())
+}
+
 /// 保存（也用于新增）只更新值，原样保留该字段原有的过期时间 —— 覆盖字段值的 `HSET` 会清掉
 /// 字段 TTL（Redis 7.4+ / Valkey 9 / Dragonfly）。路径见 `hash_save_path`。
+///
+/// 带 `ttl` 时（新增字段时设过期时间）改为写值并以给定的过期时间覆盖原有的，见 `set_hash_field_with_ttl`；
+/// 它要求 `hashFieldTtl` 可用。
 pub async fn set_hash_field(
     state: &AppState,
     connection_id: &str,
     key: &str,
     field_base64: &str,
     value_base64: &str,
+    ttl: Option<HashFieldInitialTtl>,
 ) -> AppResult<()> {
+    if let Some(ttl) = ttl {
+        let field = decode_arg(field_base64)?;
+        let value = decode_arg(value_base64)?;
+        return set_hash_field_with_ttl(state, connection_id, key, field, value, ttl).await;
+    }
     let field = decode_arg(field_base64)?;
     let value = decode_arg(value_base64)?;
     let runtime = writable_runtime(state, connection_id, "HSET").await?;
@@ -651,7 +1044,15 @@ pub async fn rename_hash_field(
     let new_field = decode_arg(new_field_base64)?;
     if old_field == new_field {
         // 脚本先写新的再删旧的，同名时会把刚写的删掉；同名就是保存
-        return set_hash_field(state, connection_id, key, new_field_base64, value_base64).await;
+        return set_hash_field(
+            state,
+            connection_id,
+            key,
+            new_field_base64,
+            value_base64,
+            None,
+        )
+        .await;
     }
     let value = decode_arg(value_base64)?;
     let runtime = writable_runtime(state, connection_id, "HSET").await?;
@@ -1830,6 +2231,296 @@ mod tests {
         for (field_ttl, scripting, expected) in cases {
             assert_eq!(hash_rename_path(&field_ttl, &scripting), expected);
         }
+    }
+
+    /* ── Hash 字段 TTL ── */
+
+    const NOW: i64 = 1_700_000_000;
+
+    fn args_text(command: &redis::Cmd) -> Vec<String> {
+        arg_bytes(command)
+            .iter()
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .collect()
+    }
+
+    fn fields(names: &[&str]) -> Vec<Vec<u8>> {
+        names.iter().map(|name| name.as_bytes().to_vec()).collect()
+    }
+
+    #[test]
+    fn hash_ttl_commands_put_the_condition_before_fields() {
+        let both = fields(&["a", "b"]);
+        let relative =
+            build_hash_ttl_commands(TtlMode::Relative, "h", Some(60), None, &both, NOW).unwrap();
+        assert_eq!(relative.len(), 1);
+        assert_eq!(
+            args_text(&relative[0]),
+            ["HEXPIRE", "h", "60", "FIELDS", "2", "a", "b"]
+        );
+
+        for (condition, flag) in [
+            (TtlCondition::Nx, "NX"),
+            (TtlCondition::Xx, "XX"),
+            (TtlCondition::Gt, "GT"),
+            (TtlCondition::Lt, "LT"),
+        ] {
+            let at = NOW + 3600;
+            let commands = build_hash_ttl_commands(
+                TtlMode::Absolute,
+                "h",
+                Some(at),
+                Some(condition),
+                &both,
+                NOW,
+            )
+            .unwrap();
+            assert_eq!(
+                args_text(&commands[0]),
+                [
+                    "HEXPIREAT",
+                    "h",
+                    &at.to_string(),
+                    flag,
+                    "FIELDS",
+                    "2",
+                    "a",
+                    "b"
+                ]
+            );
+        }
+
+        // HPERSIST 不带值：传了也不发
+        let persist =
+            build_hash_ttl_commands(TtlMode::Persist, "h", Some(60), None, &both, NOW).unwrap();
+        assert_eq!(
+            args_text(&persist[0]),
+            ["HPERSIST", "h", "FIELDS", "2", "a", "b"]
+        );
+    }
+
+    #[test]
+    fn hash_ttl_fields_are_raw_bytes_and_split_into_chunks_of_a_thousand() {
+        let binary = vec![vec![0x1f, 0x8b, 0x08]];
+        let command =
+            build_hash_ttl_commands(TtlMode::Persist, "h", None, None, &binary, NOW).unwrap();
+        assert_eq!(
+            arg_bytes(&command[0]).last().unwrap(),
+            &vec![0x1f, 0x8b, 0x08]
+        );
+
+        let many: Vec<Vec<u8>> = (0..2_500).map(|i| i.to_string().into_bytes()).collect();
+        let commands =
+            build_hash_ttl_commands(TtlMode::Relative, "h", Some(60), None, &many, NOW).unwrap();
+        assert_eq!(commands.len(), 3);
+        let counts: Vec<String> = commands.iter().map(|c| args_text(c)[4].clone()).collect();
+        assert_eq!(counts, ["1000", "1000", "500"]);
+        let last = args_text(&commands[2]);
+        assert_eq!(last[5], "2000");
+        assert_eq!(last.last().unwrap(), "2499");
+
+        assert!(
+            build_hash_ttl_commands(TtlMode::Relative, "h", Some(60), None, &[], NOW)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn hash_ttl_refuses_shapes_that_would_delete_or_cannot_be_sent() {
+        let one = fields(&["a"]);
+        let refused = [
+            // HPERSIST 没有条件
+            (TtlMode::Persist, None, Some(TtlCondition::Nx)),
+            // 缺值
+            (TtlMode::Relative, None, None),
+            (TtlMode::Absolute, None, None),
+            // 等于立刻删除
+            (TtlMode::Relative, Some(0), None),
+            (TtlMode::Relative, Some(-5), None),
+            (TtlMode::Absolute, Some(NOW), None),
+            (TtlMode::Absolute, Some(NOW - 1), None),
+            // 超出服务端的上限：脚本路径上会在 HSET 之后才报错
+            (TtlMode::Absolute, Some(MAX_FIELD_EXPIRY_UNIX + 1), None),
+            (
+                TtlMode::Relative,
+                Some(MAX_FIELD_EXPIRY_UNIX - NOW + 1),
+                None,
+            ),
+            (TtlMode::Relative, Some(i64::MAX), None),
+        ];
+        for (mode, value, condition) in refused {
+            let result = build_hash_ttl_commands(mode, "h", value, condition, &one, NOW);
+            assert!(
+                matches!(result, Err(AppError::InvalidCommand(_))),
+                "{mode:?} {value:?} {condition:?} should be refused"
+            );
+        }
+        // 边界本身是合法的
+        for (mode, value) in [
+            (TtlMode::Relative, 1),
+            (TtlMode::Absolute, NOW + 1),
+            (TtlMode::Absolute, MAX_FIELD_EXPIRY_UNIX),
+        ] {
+            assert!(build_hash_ttl_commands(mode, "h", Some(value), None, &one, NOW).is_ok());
+        }
+    }
+
+    fn ints(codes: &[i64]) -> redis::Value {
+        redis::Value::Array(codes.iter().map(|code| redis::Value::Int(*code)).collect())
+    }
+
+    #[test]
+    fn hash_ttl_reply_codes_map_per_command_family() {
+        use HashFieldTtlOutcome::{Applied, ConditionNotMet, Deleted, Missing, NoTtl};
+        for mode in [TtlMode::Relative, TtlMode::Absolute] {
+            assert_eq!(
+                parse_hash_ttl_outcomes(mode, ints(&[-2, 0, 1, 2]), 4).unwrap(),
+                [Missing, ConditionNotMet, Applied, Deleted]
+            );
+            // -1 不是 HEXPIRE 的回复码
+            assert!(parse_hash_ttl_outcomes(mode, ints(&[-1]), 1).is_err());
+        }
+        assert_eq!(
+            parse_hash_ttl_outcomes(TtlMode::Persist, ints(&[-2, -1, 1]), 3).unwrap(),
+            [Missing, NoTtl, Applied]
+        );
+        // 0 / 2 不是 HPERSIST 的回复码
+        assert!(parse_hash_ttl_outcomes(TtlMode::Persist, ints(&[0]), 1).is_err());
+        assert!(parse_hash_ttl_outcomes(TtlMode::Persist, ints(&[2]), 1).is_err());
+    }
+
+    #[test]
+    fn a_malformed_hash_ttl_reply_is_an_error_not_a_made_up_outcome() {
+        // 长度对不上
+        assert!(parse_hash_ttl_outcomes(TtlMode::Relative, ints(&[1]), 2).is_err());
+        // 不是数组、有一格不是整数
+        assert!(parse_hash_ttl_outcomes(TtlMode::Relative, redis::Value::Int(1), 1).is_err());
+        let mixed = redis::Value::Array(vec![redis::Value::Int(1), redis::Value::Nil]);
+        assert!(parse_hash_ttl_outcomes(TtlMode::Relative, mixed, 2).is_err());
+    }
+
+    #[test]
+    fn hash_ttl_outcomes_serialize_as_the_camel_case_wire_values() {
+        let wire = serde_json::to_value([
+            HashFieldTtlOutcome::Applied,
+            HashFieldTtlOutcome::Deleted,
+            HashFieldTtlOutcome::Missing,
+            HashFieldTtlOutcome::ConditionNotMet,
+            HashFieldTtlOutcome::NoTtl,
+        ])
+        .unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!(["applied", "deleted", "missing", "conditionNotMet", "noTtl"])
+        );
+    }
+
+    #[test]
+    fn httl_sends_one_command_for_the_page_with_raw_field_bytes() {
+        let page = vec![b"a".to_vec(), vec![0xff, 0x00]];
+        let command = build_httl("h", &page);
+        assert_eq!(
+            arg_bytes(&command),
+            [
+                b"HTTL".to_vec(),
+                b"h".to_vec(),
+                b"FIELDS".to_vec(),
+                b"2".to_vec(),
+                b"a".to_vec(),
+                vec![0xff, 0x00]
+            ]
+        );
+    }
+
+    #[test]
+    fn page_ttls_are_all_or_nothing() {
+        assert_eq!(
+            parse_field_ttls(ints(&[-1, 30, -2]), 3),
+            Some(vec![-1, 30, -2])
+        );
+        assert_eq!(parse_field_ttls(ints(&[-1, 30]), 3), None);
+        assert_eq!(parse_field_ttls(redis::Value::Nil, 1), None);
+        let mixed = redis::Value::Array(vec![redis::Value::Int(5), redis::Value::Nil]);
+        assert_eq!(parse_field_ttls(mixed, 2), None);
+    }
+
+    #[test]
+    fn a_hash_entry_without_ttl_omits_the_field_on_the_wire() {
+        let entry = HashEntry {
+            field: text_from_bytes(b"f"),
+            value: text_from_bytes(b"v"),
+            ttl: None,
+        };
+        let wire = serde_json::to_value(&entry).unwrap();
+        assert!(wire.get("ttl").is_none(), "{wire}");
+        let with = HashEntry {
+            ttl: Some(-1),
+            ..entry
+        };
+        assert_eq!(serde_json::to_value(&with).unwrap()["ttl"], -1);
+    }
+
+    #[test]
+    fn initial_ttl_deserializes_the_camel_case_wire_shape() {
+        let ttl: HashFieldInitialTtl = serde_json::from_value(
+            serde_json::json!({ "mode": "absolute", "value": 1_800_000_000 }),
+        )
+        .unwrap();
+        assert_eq!(
+            ttl,
+            HashFieldInitialTtl {
+                mode: HashFieldTtlMode::Absolute,
+                value: 1_800_000_000
+            }
+        );
+        // 初始过期时间没有 persist：「不过期」就是不传
+        assert!(serde_json::from_value::<HashFieldInitialTtl>(
+            serde_json::json!({ "mode": "persist", "value": 0 })
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_field_with_ttl_is_written_by_hsetex_or_the_script_never_a_plain_hset() {
+        use CapabilityState::{Supported, Unknown, Unsupported};
+        use HashWritePath::{Refuse, Script, SetEx};
+        let cases = [
+            // Redis 8 / Valkey 9
+            (cap(Supported, true), cap(Supported, true), SetEx),
+            // Redis 7.4
+            (cap(Unsupported, false), cap(Supported, true), Script),
+            (cap(Unknown, true), cap(Unsupported, false), SetEx),
+            (cap(Unsupported, false), cap(Unsupported, false), Refuse),
+        ];
+        for (set_ex, scripting, expected) in cases {
+            assert_eq!(hash_set_with_ttl_path(&set_ex, &scripting), expected);
+        }
+
+        let relative = HashFieldInitialTtl {
+            mode: HashFieldTtlMode::Relative,
+            value: 60,
+        };
+        let hsetex = build_set_hash_field_with_ttl(SetEx, "h", b"f", b"v", relative);
+        assert_eq!(
+            args_text(&hsetex),
+            ["HSETEX", "h", "EX", "60", "FIELDS", "1", "f", "v"]
+        );
+        let absolute = HashFieldInitialTtl {
+            mode: HashFieldTtlMode::Absolute,
+            value: NOW + 60,
+        };
+        let hsetex = build_set_hash_field_with_ttl(SetEx, "h", b"f", b"v", absolute);
+        assert_eq!(args_text(&hsetex)[2..4], ["EXAT", &(NOW + 60).to_string()]);
+
+        let script = build_set_hash_field_with_ttl(Script, "h", b"f", b"v", absolute);
+        let args = args_text(&script);
+        assert_eq!(args[0], "EVAL");
+        assert_eq!(args[1], SET_HASH_FIELD_WITH_TTL_SCRIPT);
+        assert_eq!(
+            args[2..],
+            ["1", "h", "f", "v", "EXAT", &(NOW + 60).to_string()]
+        );
     }
 
     #[test]

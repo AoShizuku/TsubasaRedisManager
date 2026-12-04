@@ -238,7 +238,8 @@ const REGISTRY: &[Entry] = &[
         },
         when_unknown: WhenUnknown::Allow,
     },
-    // 用户：Hash 字段的保存与改名，用来判断字段上可不可能有 TTL（values.rs 的 `hash_save_path`、
+    // 用户：Hash 字段 TTL 的读写（values.rs 的 `get_hash_entries` 取 HTTL、`set_hash_field_ttl`、
+    // 带 ttl 的 `set_hash_field`），以及保存与改名判断字段上可不可能有 TTL（`hash_save_path`、
     // `hash_rename_path`）。判据是 HPERSIST 而不是 HEXPIRE：Dragonfly 有 HEXPIRE、HTTL，却没有
     // HPERSIST / HPEXPIRE / HPTTL / HPEXPIREAT，按 HEXPIRE 判会把整套字段 TTL 操作误判为可用。
     // 用 Argument 而不是 Command：COMMAND 被 ACL 拒绝时还能按版本号得出结论。

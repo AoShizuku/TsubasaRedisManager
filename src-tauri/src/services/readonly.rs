@@ -25,13 +25,18 @@ const READ_COMMANDS: &[&str] = &[
     "GEOPOS",
     "GEODIST",
     "HEXISTS",
+    // Hash 字段 TTL 的读命令（Redis 7.4 / Valkey 9）。HEXPIRE / HPERSIST 是写，不进这张表
+    "HEXPIRETIME",
     "HGET",
     "HGETALL",
     "HKEYS",
     "HLEN",
     "HMGET",
+    "HPEXPIRETIME",
+    "HPTTL",
     "HSCAN",
     "HSTRLEN",
+    "HTTL",
     "HVALS",
     "INFO",
     "KEYS",
@@ -149,6 +154,25 @@ mod tests {
             "PUBLISH",
             "ZRANGESTORE",
             "XREADGROUP",
+        ] {
+            assert!(is_write_command(command), "{command} should be blocked");
+        }
+    }
+
+    #[test]
+    fn hash_field_ttl_reads_pass_and_writes_are_blocked() {
+        for command in ["HTTL", "hpttl", "HEXPIRETIME", "HPEXPIRETIME"] {
+            assert!(!is_write_command(command), "{command} only reads");
+        }
+        for command in [
+            "HEXPIRE",
+            "HPEXPIRE",
+            "HEXPIREAT",
+            "HPEXPIREAT",
+            "HPERSIST",
+            "HSETEX",
+            "HGETEX",
+            "HGETDEL",
         ] {
             assert!(is_write_command(command), "{command} should be blocked");
         }

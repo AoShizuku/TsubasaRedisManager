@@ -69,6 +69,7 @@ pub fn run() {
             commands::redis::redis_get_clone_task,
             commands::redis::redis_set_hash_field,
             commands::redis::redis_rename_hash_field,
+            commands::redis::redis_set_hash_field_ttl,
             commands::redis::redis_delete_hash_fields,
             commands::redis::redis_add_set_members,
             commands::redis::redis_delete_set_members,

@@ -371,6 +371,26 @@ export interface HllInspect {
 export interface HashEntry {
   field: RedisText
   value: RedisText
+  /**
+   * 字段剩余秒数（`HTTL`）。只有 Hash 分页在能力 hashFieldTtl 可用时才随页取回；
+   * Stream 条目的字段对复用这个形状，永远没有它。
+   * 缺省 / null = 没取（服务端没有字段 TTL，或这一页取 TTL 失败）；-1 不过期；
+   * -2 = HSCAN 与 HTTL 之间字段已经消失（过期或被删）。
+   */
+  ttl?: number | null
+}
+
+/**
+ * 设置字段 TTL 的逐字段结局，顺序与请求的 fieldsBase64 一致。
+ * HEXPIRE / HEXPIREAT：-2 missing、0 conditionNotMet、1 applied、2 deleted（到期时刻已过，字段被删）；
+ * HPERSIST：-2 missing、-1 noTtl（本来就不过期）、1 applied。
+ */
+export type HashFieldTtlOutcome = 'applied' | 'deleted' | 'missing' | 'conditionNotMet' | 'noTtl'
+
+/** 新增字段时随值一起写下的过期时间：relative 是秒数，absolute 是 unix 秒。 */
+export interface HashFieldInitialTtl {
+  mode: 'relative' | 'absolute'
+  value: number
 }
 
 /** completed 是游标回到 0，不是"取够了"。 */

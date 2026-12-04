@@ -1,6 +1,6 @@
 # IPC 契约
 
-覆盖：`src-tauri/src/commands/`、`src-tauri/src/services/values.rs`、`src-tauri/src/services/redis_values.rs`、`src-tauri/src/models.rs`、`src-tauri/src/error.rs`（`StreamFailed`）、`src-tauri/tests/redis_stream_write.rs`、`src/api/`、`src/types/ipc.ts`、`src/lib/redisText.ts`
+覆盖：`src-tauri/src/commands/`、`src-tauri/src/services/values.rs`、`src-tauri/src/services/redis_values.rs`、`src-tauri/src/models.rs`、`src-tauri/src/error.rs`（`StreamFailed`）、`src-tauri/tests/redis_stream_write.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src/api/`、`src/types/ipc.ts`、`src/lib/redisText.ts`
 
 前端与 Rust 之间的边界是一组**按类型划分的语义化命令**：前端说「取这个 hash 的下一页」，
 不说「发一条 `HSCAN`」。边界画在这里，是因为反过来的形状——前端拼命令、后端透传——
@@ -20,7 +20,8 @@
 写侧最容易滑向 ORM，这条线就是防这个的。
 
 - `redis_set_key_ttl` 用一个 `mode`（`TtlMode`）收敛 `PERSIST` / `EXPIRE` / `EXPIREAT`
-  是可以的：它们是同一个用户动作（编辑 TTL）的三种表达。
+  是可以的：它们是同一个用户动作（编辑 TTL）的三种表达。Hash 字段的 `redis_set_hash_field_ttl`
+  同理收敛 `HPERSIST` / `HEXPIRE` / `HEXPIREAT`，见「Hash 字段 TTL」。
 - 「帮你算出该 `HSET` 哪些、该 `HDEL` 哪些」的 `save_hash(entries)` 不做：那是业务逻辑，属于前端。
 - Hash 字段改名是一个用户动作，所以是一个命令 `redis_rename_hash_field`，不是前端先 `HDEL` 再 `HSET`：
   分两条发会丢掉字段 TTL，第二条失败还会丢字段。它与 `redis_set_hash_field` 都按能力选写法、保留字段的过期时间，
@@ -147,6 +148,60 @@ ID 只收完整的 `<ms>-<seq>`：`-` / `+` 这类区间端点会取到别的条
 `streamField`（字段级选中见 [frontend/stream-viewer](../frontend/stream-viewer.md)「字段级选中」）。`string` 变体后端
 可用，但目前没有前端调用方（`StringViewer` 的截断横幅不提供重取），见 [backlog](../backlog.md)
 「截断的 STRING 解不了码」。
+
+## Hash 字段 TTL
+
+Redis 7.4 / Valkey 9 起 Hash 字段可以各有过期时间。下面三件事都只在能力 `hashFieldTtl` 可用时开放
+（判据与 Dragonfly 为什么不算，见 [capabilities](capabilities.md)「Hash 保存」）；实现在 `values.rs` 的
+HASH 字段 TTL 段，e2e 是 `tests/redis_hash_field_ttl.rs`。
+
+### 分页带 TTL
+
+`redis_get_hash_entries` 在 `hashFieldTtl.usable` 且这一页非空时，`HSCAN` 之后紧接着发一条
+`HTTL key FIELDS n f…`，逐字段填 `HashEntry.ttl`：剩余秒数，-1 不过期，-2 是两条命令之间字段已经消失
+（过期或被删）。字段按 `HSCAN` 拿到的原始字节发，不是展示用的 `RedisText`。
+
+- **成本口径：每页多一条命令、一次往返，与页大小无关**（`HTTL` 一条带整页的字段）。key 树的 `withTtl`
+  是每个 key 一条 `TTL`，一页几百条，所以做成默认关闭的开关（[frontend/key-tree](../frontend/key-tree.md)）；
+  这里一页只多一条，又是 TTL 列唯一的来源，不设开关。
+- **取不到不让整页失败。** 服务端不认（`guard` 照常降级并推送）、ACL 禁了 `HTTL`、回复长度或形状对不上，
+  这一页的 `ttl` 全部为空——全有或全无，对不上号的 TTL 比没有 TTL 更糟。权限被拒不降级：权限不是能力。
+- `ttl` 为空不序列化（`skip_serializing_if`），前端读到的是缺省。Stream 条目的字段对复用 `HashEntry`，永远没有它。
+
+### 设置与移除
+
+`redis_set_hash_field_ttl(fieldsBase64, mode, value, condition)` 返回 `HashFieldTtlOutcome[]`，顺序与
+`fieldsBase64` 一致。单行与批量（勾选的行）共用它；`mode` / `condition` 复用 key 级的 `TtlMode` / `TtlCondition`。
+
+- **校验同 key 级**（`task::validate_ttl_spec`）：`persist` 不带条件；非 `persist` 必须有 `value`；`relative`
+  至少 1 秒，`absolute` 必须在未来——这些形状在服务端等于立刻删掉字段（回复码 2）。另限到期时刻不晚于
+  9999 年（`MAX_FIELD_EXPIRY_UNIX`），理由见下面「新增字段带过期时间」。字段为空时什么都不发，回空数组。
+- **条件 flag 在 `FIELDS` 之前**：`HEXPIRE key s NX FIELDS n f…`。key 级的 `EXPIRE key s NX` 放在末尾，
+  照搬过来会被当成又一个字段名。条件不另登记能力：`HEXPIRE` 从有字段 TTL 起就带条件。
+- **每 1000 个字段一条命令**（`HASH_TTL_CHUNK`），每块都是完整的命令。单 key，集群下所有块落在同一个节点。
+  中途失败直接报错，前面的块已经生效；前端失败后整页重读。
+- **逐格回复码直译成结局**：`HEXPIRE` / `HEXPIREAT` 的 -2 `missing`、0 `conditionNotMet`、1 `applied`、
+  2 `deleted`；`HPERSIST` 的 -2 `missing`、-1 `noTtl`、1 `applied`。认不出的码、格数不符都报错，不编造结局。
+- 结果包 `guard(hashFieldTtl)`，入口 `require(hashFieldTtl)`。
+
+### 新增字段带过期时间
+
+`redis_set_hash_field` 的 `ttl`（`HashFieldInitialTtl`：`relative` 秒数 / `absolute` unix 秒，没有 persist——
+「不过期」就是不传）。不传是保存语义：值变、原有的过期时间不变（[capabilities](capabilities.md)「Hash 保存」）。
+传了就写值并**以给定的过期时间覆盖原有的**，要求 `hashFieldTtl` 可用，校验同上：
+
+| 条件 | 做法 |
+|---|---|
+| `hashSetEx.usable` | `HSETEX key EX seconds FIELDS 1 field value`（绝对时刻是 `EXAT unix-seconds`），结果包 `guard(hashSetEx)` |
+| 否则 `scripting.usable` | `SET_HASH_FIELD_WITH_TTL_SCRIPT`：`HSET` → `HEXPIRE` / `HEXPIREAT`，结果包 `guard(scripting)` |
+| 都不满足 | 拒绝（`CapabilityUnsupported`），**绝不退回裸 `HSET`** |
+
+不能拆成两条发：中间会留下一个永久字段。脚本没有回滚，`HSET` 之后那一步报错同样会留下永久字段，所以：
+
+- **权限在脚本开头查**（`redis.acl_check_cmd`，Redis 7.0 起有，走到这里的服务端一定有它）。被拒时回一条与服务端
+  同形的 `NOPERM … run the 'hexpire' command`，照常映射成点名 `HEXPIRE` 的 `PermissionDenied`，什么都不写。
+- **时间上限在 Rust 侧拦**：Redis 字段 TTL 的上限是 2^48-1 毫秒（约公元 10889 年），超出时 `HEXPIRE` 报错。
+  9999 年给客户端与服务端的时钟差留足余量。
 
 ## Stream 写命令
 

@@ -123,7 +123,7 @@ async fn assert_field_ttl_survives_edit_and_rename(state: &AppState, id: &str, s
     cli(state, id, &format!("HEXPIRE {key} 600 FIELDS 1 a")).await;
     let before = expire_time(state, id, &key, "a").await;
 
-    let saved = set_hash_field(state, id, &key, &b64("a"), &b64("edited")).await;
+    let saved = set_hash_field(state, id, &key, &b64("a"), &b64("edited"), None).await;
     let after_save = expire_time(state, id, &key, "a").await;
     let saved_value = hget(state, id, &key, "a").await;
 
@@ -132,7 +132,7 @@ async fn assert_field_ttl_survives_edit_and_rename(state: &AppState, id: &str, s
     let after_rename = expire_time(state, id, &key, "moved").await;
     let moved_value = hget(state, id, &key, "moved").await;
 
-    let plain_saved = set_hash_field(state, id, &key, &b64("plain"), &b64("x")).await;
+    let plain_saved = set_hash_field(state, id, &key, &b64("plain"), &b64("x"), None).await;
     let plain_after_save = expire_time(state, id, &key, "plain").await;
     let plain_renamed =
         rename_hash_field(state, id, &key, &b64("plain"), &b64("plain2"), &b64("y")).await;
@@ -168,7 +168,7 @@ async fn assert_rename_replaces_the_field_and_keeps_the_key_ttl(state: &AppState
     cli(state, id, &format!("HSET {key} only 1")).await;
     cli(state, id, &format!("EXPIRE {key} 600")).await;
 
-    let saved = set_hash_field(state, id, &key, &b64("only"), &b64("2")).await;
+    let saved = set_hash_field(state, id, &key, &b64("only"), &b64("2"), None).await;
     let renamed = rename_hash_field(state, id, &key, &b64("only"), &b64("other"), &b64("3")).await;
     let old = hget(state, id, &key, "only").await;
     let new = hget(state, id, &key, "other").await;
@@ -325,7 +325,7 @@ async fn redis_7_4_refuses_when_scripting_is_unusable() {
     cli(&state, id, &format!("HSET {key} a 1")).await;
     cli(&state, id, &format!("HEXPIRE {key} 600 FIELDS 1 a")).await;
     let before = expire_time(&state, id, &key, "a").await;
-    let saved = set_hash_field(&state, id, &key, &b64("a"), &b64("2")).await;
+    let saved = set_hash_field(&state, id, &key, &b64("a"), &b64("2"), None).await;
     let renamed = rename_hash_field(&state, id, &key, &b64("a"), &b64("b"), &b64("3")).await;
     let value = hget(&state, id, &key, "a").await;
     let after = expire_time(&state, id, &key, "a").await;
@@ -364,9 +364,9 @@ async fn an_hsetex_rejected_by_the_server_degrades_without_retrying() {
     cli(&state, id, &format!("HSET {key} a 1")).await;
     cli(&state, id, &format!("HEXPIRE {key} 600 FIELDS 1 a")).await;
     let before = expire_time(&state, id, &key, "a").await;
-    let first = set_hash_field(&state, id, &key, &b64("a"), &b64("2")).await;
+    let first = set_hash_field(&state, id, &key, &b64("a"), &b64("2"), None).await;
     let untouched = hget(&state, id, &key, "a").await;
-    let second = set_hash_field(&state, id, &key, &b64("a"), &b64("2")).await;
+    let second = set_hash_field(&state, id, &key, &b64("a"), &b64("2"), None).await;
     let value = hget(&state, id, &key, "a").await;
     let after = expire_time(&state, id, &key, "a").await;
     cli(&state, id, &format!("DEL {key}")).await;
@@ -418,7 +418,15 @@ async fn a_denied_hpexpiretime_is_a_permission_error_not_a_silent_hset() {
     config.auth = Some("pw".into());
     let outcome = async {
         let opened = open_connection(&state, config).await?;
-        let saved = set_hash_field(&state, &opened.connection_id, &key, &b64("a"), &b64("2")).await;
+        let saved = set_hash_field(
+            &state,
+            &opened.connection_id,
+            &key,
+            &b64("a"),
+            &b64("2"),
+            None,
+        )
+        .await;
         let renamed = rename_hash_field(
             &state,
             &opened.connection_id,

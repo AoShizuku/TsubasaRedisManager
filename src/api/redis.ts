@@ -11,6 +11,8 @@ import type {
   ConnectionOpened,
   DatabaseInfo,
   ExportKeysTaskOptions,
+  HashFieldInitialTtl,
+  HashFieldTtlOutcome,
   HashPage,
   HllInspect,
   ImportKeysTaskOptions,
@@ -29,6 +31,7 @@ import type {
   SubscriptionTaskOptions,
   TaskStarted,
   TaskStatusSnapshot,
+  TtlCondition,
   TtlMode,
   ValueRef,
   ZSetPage,
@@ -244,13 +247,47 @@ export function setStringValue(
   return call('redis_set_string_value', { connectionId, key, valueBase64 })
 }
 
+/**
+ * 写字段值。不传 `ttl`：保留该字段原有的过期时间（后端按能力走 HSETEX KEEPTTL / 脚本）。
+ * 传 `ttl`：值与过期时间一起原子写下，覆盖原有的过期时间 —— 新增字段时用。
+ */
 export function setHashField(
   connectionId: string,
   key: string,
   fieldBase64: string,
   valueBase64: string,
+  ttl?: HashFieldInitialTtl | null,
 ): Promise<void> {
-  return call('redis_set_hash_field', { connectionId, key, fieldBase64, valueBase64 })
+  return call('redis_set_hash_field', {
+    connectionId,
+    key,
+    fieldBase64,
+    valueBase64,
+    ttl: ttl ?? null,
+  })
+}
+
+/**
+ * 给若干字段设置或移除过期时间（HEXPIRE / HEXPIREAT / HPERSIST）。
+ * `value`：relative 是秒数、absolute 是 unix 秒、persist 时为 null；`condition` 不能与 persist 同用。
+ * 返回逐字段结局，顺序与 `fieldsBase64` 一致。
+ */
+export function setHashFieldTtl(
+  connectionId: string,
+  key: string,
+  fieldsBase64: string[],
+  mode: TtlMode,
+  value?: number | null,
+  condition?: TtlCondition | null,
+): Promise<HashFieldTtlOutcome[]> {
+  return call('redis_set_hash_field_ttl', {
+    connectionId,
+    key,
+    fieldsBase64,
+    mode,
+    value: value ?? null,
+    condition: condition ?? null,
+  })
 }
 
 /**

@@ -1,6 +1,6 @@
 # 服务端能力
 
-覆盖：`src-tauri/src/services/capabilities.rs`、`src-tauri/src/services/connection.rs`（`probe_server`）、`src-tauri/src/state.rs`（`RedisSessionRuntime.capabilities`、`capability_sink`）、`src-tauri/src/error.rs`（`PermissionDenied`、`CapabilityUnsupported`、`AppError::classify`）、`src-tauri/src/services/values.rs`（`set_string_value`、`set_hash_field`、`rename_hash_field`、`stream_trim`）、`src/lib/capabilities.ts`、`src/stores/sessions.ts`（`applyCapabilityChange`）、`src/api/events.ts`（`onCapabilityChange`）、`src-tauri/tests/redis_capabilities.rs`、`src-tauri/tests/redis_hash_save.rs`
+覆盖：`src-tauri/src/services/capabilities.rs`、`src-tauri/src/services/connection.rs`（`probe_server`）、`src-tauri/src/state.rs`（`RedisSessionRuntime.capabilities`、`capability_sink`）、`src-tauri/src/error.rs`（`PermissionDenied`、`CapabilityUnsupported`、`AppError::classify`）、`src-tauri/src/services/values.rs`（`set_string_value`、`get_hash_entries`、`set_hash_field`、`set_hash_field_ttl`、`rename_hash_field`、`stream_trim`）、`src/lib/capabilities.ts`、`src/stores/sessions.ts`（`applyCapabilityChange`）、`src/api/events.ts`（`onCapabilityChange`）、`src-tauri/tests/redis_capabilities.rs`、`src-tauri/tests/redis_hash_save.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`
 
 一条规矩：**能力不足要在界面上说，不要等用户点下去才报错。** 要说得出，就得先知道服务端会什么。
 这里定的是：能力从哪里来、几种状态、未知时怎么办、权限算不算能力。
@@ -79,8 +79,8 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
 - `scripting` 未知时允许：新建、克隆、List 按下标删除都靠脚本，被拒时 `EVAL` 会大声报错。
 - `xtrimMinId` 未知时允许：不认 `MINID` 的服务端对整条 `XTRIM` 报语法错误，不会把阈值当成别的东西静默删错
   （并且会触发运行时降级）。
-- `hashFieldTtl` 未知时禁用：`usable` 只决定字段 TTL 的操作给不给用，挡住的代价只是少一组操作。
-  Hash 保存不看它的 `usable` 而看 `state`，见「Hash 保存」。
+- `hashFieldTtl` 未知时禁用：`usable` 只决定字段 TTL 的操作给不给用（TTL 列、设置与移除、新增字段带过期时间），
+  挡住的代价只是少一组操作。Hash 保存不看它的 `usable` 而看 `state`，见「Hash 保存」。
 - `hashSetEx` 未知时允许：不认 `HSETEX` 的服务端报 unknown command 或语法错误，不会静默清掉字段 TTL
   （并且会触发运行时降级）。
 
@@ -112,7 +112,8 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
 | `scripting` | `create_key`、`delete_list_item`、克隆的 `prepare`（源与目标） | `KeyWriteDialog` 横幅与提交按钮；`ListViewer` 删除按钮 |
 | `setKeepTtl` | `set_string_value`，见下一节 | `StringViewer` 保存按钮（仅在它与 `scripting` 都不可用时置灰） |
 | `xtrimMinId` | `stream_trim`（仅 `MinId`） | `StreamTrimDialog`「删除早于」选项置灰，提示用 `reason` |
-| `hashSetEx` / `hashFieldTtl` | `set_hash_field`、`rename_hash_field`，见「Hash 保存」 | 无：不可用时换路径，只有无路可走时由后端拒绝 |
+| `hashFieldTtl` | `set_hash_field_ttl`；`set_hash_field` 带 `ttl` 时；`get_hash_entries` 不拦而是不取 TTL、结果包 `guard`。见 [ipc-contract](ipc-contract.md)「Hash 字段 TTL」 | `HashViewer` 的 TTL 列、单行与批量设置、新增字段的过期时间 |
+| `hashSetEx` / `hashFieldTtl`（保存与改名） | `set_hash_field`（不带 `ttl`）、`rename_hash_field`，见「Hash 保存」 | 无：不可用时换路径，只有无路可走时由后端拒绝 |
 
 前端的判断走 `lib/capabilities.ts` 的 `capabilityBlockedReason`。
 
@@ -141,6 +142,9 @@ Redis 7.4 / Valkey 9 起 Hash 字段可以各有 TTL，覆盖字段值的 `HSET`
 | 否则 `hashFieldTtl.state` 为 `unsupported` | 裸 `HSET`：服务端不可能有字段 TTL |
 | 否则 `scripting.usable` | `SET_HASH_FIELD_KEEP_TTL_SCRIPT`：读到期时刻 → `HSET` → 写回，原子执行 |
 | 都不满足 | 拒绝保存并说明原因，**绝不退回裸 `HSET`** |
+
+新增字段时带了过期时间（`ttl`）是另一回事：写值并以给定的过期时间覆盖原有的，入口 `require(hashFieldTtl)`，
+走 `HSETEX … EX` 或 `SET_HASH_FIELD_WITH_TTL_SCRIPT`，见 [ipc-contract](ipc-contract.md)「新增字段带过期时间」。
 
 判 `hashFieldTtl` 的 **`state` 而不是 `usable`**：它未知时禁用，可未知的服务端上字段可能真有 TTL，
 只有确定不支持时裸 `HSET` 才不会清掉什么。路径的选择是纯函数（`hash_save_path`、`hash_rename_path`），有单元测试。

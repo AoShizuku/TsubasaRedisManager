@@ -3,7 +3,7 @@ use crate::models::{
     BatchDeleteTaskOptions, BatchTtlTaskOptions, CommandLogEvent, CommandResult, ConnectionConfig,
     ConnectionOpened, ConnectionStatusEvent, ExportKeysTaskOptions, ImportKeysTaskOptions,
     KeyListResult, KeyMeta, KeyScanTaskOptions, MemoryAnalysisTaskOptions, RedisCommandArg,
-    RedisText, SubscriptionTaskOptions, TaskStarted, TaskStatusSnapshot, TtlMode,
+    RedisText, SubscriptionTaskOptions, TaskStarted, TaskStatusSnapshot, TtlCondition, TtlMode,
 };
 use crate::services::credential_store::{connection_store_error, KeyringCredentialStore};
 use crate::services::values;
@@ -380,6 +380,7 @@ pub async fn redis_set_hash_field(
     key: String,
     field_base64: String,
     value_base64: String,
+    ttl: Option<values::HashFieldInitialTtl>,
 ) -> AppResult<()> {
     values::set_hash_field(
         state.inner(),
@@ -387,6 +388,29 @@ pub async fn redis_set_hash_field(
         &key,
         &field_base64,
         &value_base64,
+        ttl,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn redis_set_hash_field_ttl(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    fields_base64: Vec<String>,
+    mode: TtlMode,
+    value: Option<i64>,
+    condition: Option<TtlCondition>,
+) -> AppResult<Vec<values::HashFieldTtlOutcome>> {
+    values::set_hash_field_ttl(
+        state.inner(),
+        &connection_id,
+        &key,
+        &fields_base64,
+        mode,
+        value,
+        condition,
     )
     .await
 }

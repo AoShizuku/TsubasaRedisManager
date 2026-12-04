@@ -575,6 +575,7 @@ async fn full_value_refetches_past_the_page_limit_and_locates_by_raw_bytes() {
             &key,
             &base64_encode(FIELD),
             &base64_encode(big.as_bytes()),
+            None,
         )
         .await
         .map_err(|err| format!("seeding the hash field should succeed: {err:?}"))?;

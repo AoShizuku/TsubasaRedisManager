@@ -3365,7 +3365,7 @@ fn require_ttl_value(spec: &TtlSpec) -> AppResult<i64> {
         .ok_or_else(|| AppError::TaskInvalidRequest("A TTL value is required for this mode".into()))
 }
 
-fn current_unix_seconds() -> i64 {
+pub(crate) fn current_unix_seconds() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)

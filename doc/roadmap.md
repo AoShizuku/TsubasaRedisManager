@@ -8,5 +8,5 @@
 
 ## 再下一版
 
-- **Bitmap 模式**——STRING 的显式查看模式，不是第七种类型。见 backlog「Bitmap」。
+- **Bitmap 模式**——STRING 的显式查看模式，不是第七种类型。见 [proposals/bitmap-mode](proposals/bitmap-mode.md)。
 - **Redis 8 新类型从 JSON 开始**。见 backlog「Redis 8 新类型与能力」。

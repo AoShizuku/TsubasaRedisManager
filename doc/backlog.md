@@ -100,7 +100,7 @@ Redis 官方明确 Bitmap 不是独立类型，而是对 String 的位操作解�
 - 网格只画值里存在的位，误点不会扩展值。跳转框输入值之外的 offset 时，写明会补零扩展到多大，
   确认后才 `SETBIT`；补零超过 1 MiB 走危险确认（一次分配、阻塞服务端）。扩展不能撤销缩回。
 
-原型见 [fe_ref/08-bitmap.html](fe_ref/08-bitmap.html)。
+提案见 [proposals/bitmap-mode](proposals/bitmap-mode.md)，原型见 [fe_ref/08-bitmap.html](fe_ref/08-bitmap.html)。
 
 不做：
 

@@ -372,7 +372,7 @@ async function extend() {
       title: t.bitmap.extendTitle(formatBytes(extension.newLength)),
       body: t.bitmap.extendBody(extension.offset, formatBytes(strlen.value), formatBytes(extension.newLength)),
       // 与删除确认同一个写法：二进制 key 的转义写法后面注明「二进制」
-      detail: isBinaryKey(props.keyName) ? t.viewer.binaryKeyDetail(keyText.value) : keyText.value,
+      detail: isBinaryKey(props.keyName) ? t.common.binaryKeyDetail(keyText.value) : keyText.value,
       confirmText: t.bitmap.extendConfirm,
       danger: true,
     })
@@ -772,7 +772,7 @@ onBeforeUnmount(() => {
           :disabled="busy"
           @click="scanFrom(note.resume.bit, note.resume.fromByte)"
         >
-          {{ t.bitmap.resumeFind }}
+          {{ t.common.keepSearching }}
         </button>
       </span>
       <span class="spacer" />

@@ -6,7 +6,6 @@ const keyWrite: Messages['keyWrite'] = {
   titleClone: 'Clone key',
   section: {
     source: 'Source',
-    target: 'Target',
     content: 'Initial content',
     after: 'When done',
     task: 'Clone task',
@@ -18,7 +17,6 @@ const keyWrite: Messages['keyWrite'] = {
     'The target verifies the serialization format once it has all the data. Stops if the key exists or the format is incompatible.',
   db: 'Database',
   targetDb: 'Target database',
-  clusterDbOnly: 'Cluster mode only has db0',
   keyName: 'Key name',
   binaryNamePlaceholder: 'New key name (text)',
   binaryNameHint: "The source key is binary, so its name can't be reused. Enter a text key name.",

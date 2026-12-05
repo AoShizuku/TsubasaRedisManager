@@ -157,7 +157,7 @@ async function removeMember(row: Row) {
   if (settings.state.confirmDelete) {
     const ok = await ui.confirm({
       title: t.viewer.deleteMember,
-      body: t.viewer.deleteIrreversible,
+      body: t.common.deleteIrreversible,
       detail: row.member,
       confirmText: t.common.delete,
       danger: true,

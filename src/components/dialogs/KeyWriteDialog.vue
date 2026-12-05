@@ -289,7 +289,7 @@ async function submit() {
         </div>
 
         <div class="form-sec">
-          <div class="cap">{{ t.keyWrite.section.target }}</div>
+          <div class="cap">{{ t.common.target }}</div>
           <div v-if="cloning" class="field">
             <label for="keywrite-connection">{{ t.keyWrite.connection }}</label>
             <div class="field-ctl">
@@ -317,7 +317,7 @@ async function submit() {
                   :disabled="targetCluster"
                   :aria-label="t.keyWrite.targetDb"
                 />
-                <span v-if="targetCluster" class="muted" style="font-size: var(--fs-11)">{{ t.keyWrite.clusterDbOnly }}</span>
+                <span v-if="targetCluster" class="muted" style="font-size: var(--fs-11)">{{ t.common.clusterDbOnly }}</span>
               </template>
               <span v-else class="mono">db{{ db }}</span>
               <span v-if="destination?.readonly" class="tag tag-danger">{{ t.common.readonly }}</span>

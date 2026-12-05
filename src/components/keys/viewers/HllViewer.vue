@@ -99,7 +99,7 @@ async function ensureRaw() {
   try {
     raw.value = await getStringValue(props.sessionId, props.keyName)
   } catch (error) {
-    ui.notifyError(error, t.viewer.loadFailed)
+    ui.notifyError(error, t.common.loadFailed)
   } finally {
     rawLoading.value = false
   }
@@ -341,7 +341,7 @@ async function add() {
 }
 
 const addTitle = computed(() => {
-  if (props.readonly) return t.viewer.readonlyConnection
+  if (props.readonly) return t.common.readonlyConnection
   if (corrupted.value) return t.hll.addBlockedCorrupted
   return undefined
 })

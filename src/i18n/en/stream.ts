@@ -16,7 +16,6 @@ const stream: Messages['stream'] = {
     trim: 'Trim…',
     add: 'Add entry',
   },
-  readonlyHint: 'This connection is read-only',
   emptyStream: 'Empty stream (the key still exists)',
   loadFailed: 'Failed to load entries',
   columns: {
@@ -35,7 +34,6 @@ const stream: Messages['stream'] = {
     selected: (n) => `{b}${count(n)}{/b} selected`,
     scope: (loaded) => `Limited to the ${count(loaded)} loaded ${plural(loaded, 'entry', 'entries')}`,
   },
-  target: 'Target',
   refsSection: 'Consumer group references',
   entryCount: (n) => entries(n),
   pendingWarning: {
@@ -52,7 +50,6 @@ const stream: Messages['stream'] = {
     submitUpTo: (n) => `Delete up to ${entries(n)}`,
     tooMany: (max) => `You can delete at most ${entries(max)} at a time`,
     tooManyHint: 'Select fewer, or use "Trim…" to delete by range.',
-    irreversible: "This can't be undone.",
     irreversibleWithWarning: (warning) => `This can't be undone. ${warning}.`,
     othersGone: (n) =>
       n === 1
@@ -92,7 +89,6 @@ const stream: Messages['stream'] = {
     title: 'Trim stream',
     warning: (warning, option) => `${warning}. To remove the references too, choose "${option}"`,
     length: 'Current length',
-    lengthFailed: 'Read failed',
     lengthLoading: 'Loading…',
     strategy: 'Strategy',
     maxLen: {

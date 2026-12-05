@@ -35,7 +35,6 @@ const bitmap: Messages['bitmap'] = {
   outsideValue: (size, maxOffset, offset, extended) =>
     `Currently ${size} (max offset ${maxOffset}). Offset ${count(offset)} is outside the value; writing it zero-pads the value to {b}${extended}{/b}`,
   extendAndSet: 'Extend and set to 1',
-  resumeFind: 'Keep searching',
   readonlyTag: "Read-only session: can view, can't write",
   readonlyTitle: "Read-only session: can view and search, can't write",
   hints: 'Click to select · arrow keys to move · Space to flip',

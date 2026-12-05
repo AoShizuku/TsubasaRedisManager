@@ -115,7 +115,7 @@ async function push(tail: boolean) {
 async function removeItem(row: Row) {
   const ok = await ui.confirm({
     title: t.viewer.list.deleteTitle,
-    body: t.viewer.deleteIrreversible,
+    body: t.common.deleteIrreversible,
     detail: textOf(row.raw),
     confirmText: t.common.delete,
     danger: true,

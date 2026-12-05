@@ -951,7 +951,7 @@ const cappedGroupsHeight = computed(
         size="sm"
         icon="plus"
         :disabled="readonly"
-        :title="readonly ? t.streamGroups.readonlyHint : undefined"
+        :title="readonly ? t.common.readonlyConnection : undefined"
         @click="createOpen = true"
       >
         {{ t.streamGroups.panel.create }}
@@ -1029,7 +1029,7 @@ const cappedGroupsHeight = computed(
                能力不可用时置灰，原因原样用后端的 reason；title 挂在外层，禁用的按钮收不到悬停 -->
           <span
             class="sg-gate"
-            :title="readonly ? t.streamGroups.readonlyHint : (autoclaimBlocked ?? t.streamGroups.panel.autoclaimTitle)"
+            :title="readonly ? t.common.readonlyConnection : (autoclaimBlocked ?? t.streamGroups.panel.autoclaimTitle)"
           >
             <Btn size="sm" :disabled="readonly || !!autoclaimBlocked" @click="openAutoclaim">
               {{ t.streamGroups.panel.autoclaim }}
@@ -1038,7 +1038,7 @@ const cappedGroupsHeight = computed(
           <Btn
             size="sm"
             :disabled="readonly || groupBusy"
-            :title="readonly ? t.streamGroups.readonlyHint : t.streamGroups.panel.setIdTitle"
+            :title="readonly ? t.common.readonlyConnection : t.streamGroups.panel.setIdTitle"
             @click="openSetId"
           >
             {{ t.streamGroups.panel.setId }}
@@ -1047,7 +1047,7 @@ const cappedGroupsHeight = computed(
             size="sm"
             icon="trash"
             :disabled="readonly || groupBusy"
-            :title="readonly ? t.streamGroups.readonlyHint : undefined"
+            :title="readonly ? t.common.readonlyConnection : undefined"
             @click="destroySelected"
           >
             {{ t.streamGroups.panel.destroy }}
@@ -1110,7 +1110,7 @@ const cappedGroupsHeight = computed(
                   icon="trash"
                   icon-only
                   :disabled="readonly || consumerBusy"
-                  :title="readonly ? t.streamGroups.readonlyHint : t.streamGroups.panel.deleteConsumer"
+                  :title="readonly ? t.common.readonlyConnection : t.streamGroups.panel.deleteConsumer"
                   @click.stop="deleteConsumer(row)"
                 />
               </span>
@@ -1204,7 +1204,7 @@ const cappedGroupsHeight = computed(
           <div v-else-if="!pendingComplete && !pendingRows.length && pendingNext !== null" class="emptyline">
             <Icon name="search" :size="16" />
             <span><MarkedText :text="t.streamGroups.panel.scannedNoMatch(pendingNext)" code-tag="span" code-class="sg-data" /></span>
-            <Btn size="sm" icon="chevron-down" @click="loadMorePending">{{ t.streamGroups.panel.keepSearching }}</Btn>
+            <Btn size="sm" icon="chevron-down" @click="loadMorePending">{{ t.common.keepSearching }}</Btn>
           </div>
           <!-- 勾选按 key-browser「多选」：复选框独占选择，这张表没有当前行 -->
           <VirtualTable
@@ -1247,12 +1247,12 @@ const cappedGroupsHeight = computed(
             <Btn
               size="sm"
               :disabled="readonly || acking"
-              :title="readonly ? t.streamGroups.readonlyHint : undefined"
+              :title="readonly ? t.common.readonlyConnection : undefined"
               @click="openClaim"
             >
               {{ t.streamGroups.panel.claim }}
             </Btn>
-            <span class="sg-gate" :title="readonly ? t.streamGroups.readonlyHint : (nackBlocked ?? undefined)">
+            <span class="sg-gate" :title="readonly ? t.common.readonlyConnection : (nackBlocked ?? undefined)">
               <Btn size="sm" :disabled="readonly || acking || !!nackBlocked" @click="openNack">
                 {{ t.streamGroups.panel.nack }}
               </Btn>
@@ -1260,7 +1260,7 @@ const cappedGroupsHeight = computed(
             <!-- 入口是普通样式，危险色留给对话框里真正执行的按钮，同「释放…」 -->
             <span
               class="sg-gate"
-              :title="readonly ? t.streamGroups.readonlyHint : (ackDeleteBlocked ?? t.streamGroups.panel.ackDeleteTitle)"
+              :title="readonly ? t.common.readonlyConnection : (ackDeleteBlocked ?? t.streamGroups.panel.ackDeleteTitle)"
             >
               <Btn size="sm" icon="trash" :disabled="readonly || acking || !!ackDeleteBlocked" @click="openAckDelete">
                 {{ t.streamGroups.panel.ackDelete }}
@@ -1271,7 +1271,7 @@ const cappedGroupsHeight = computed(
               variant="dangerSolid"
               :icon="acking ? 'loader' : 'check'"
               :disabled="readonly || acking"
-              :title="readonly ? t.streamGroups.readonlyHint : undefined"
+              :title="readonly ? t.common.readonlyConnection : undefined"
               @click="ackChecked"
             >
               <span class="num">{{ t.streamGroups.panel.ack(checked.size) }}</span>

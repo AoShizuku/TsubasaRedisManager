@@ -230,7 +230,7 @@ async function save() {
         <label>{{ t.connection.db }}</label>
         <div class="field-ctl">
           <input v-model.number="form.db" class="input w-88" type="number" min="0" :disabled="form.cluster" />
-          <span v-if="form.cluster" class="muted" style="font-size: var(--fs-11)">{{ t.connection.clusterDbOnly }}</span>
+          <span v-if="form.cluster" class="muted" style="font-size: var(--fs-11)">{{ t.common.clusterDbOnly }}</span>
         </div>
       </div>
       <div class="field">

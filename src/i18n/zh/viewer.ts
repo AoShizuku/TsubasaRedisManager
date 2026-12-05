@@ -4,12 +4,7 @@ import { count } from '../helpers'
 export default {
   /* ── 各查看器共用 ── */
   reading: '正在读取…',
-  loadFailed: '读取失败',
   addFailed: '新增失败',
-  readonlyConnection: '该连接为只读模式',
-  deleteIrreversible: '删除后无法恢复。',
-  /** 确认框里的 key 名：二进制 key 的转义写法后面注明 */
-  binaryKeyDetail: (label: string) => `${label}（二进制）`,
   valueDetails: '值详情',
   /* Set / ZSet 共用 */
   addMember: '新增成员',
@@ -50,16 +45,12 @@ export default {
     renamePlaceholder: '新的 Key 名（文本）',
     encoding: '编码',
     rename: '重命名',
-    copyName: '复制 Key 名',
     moreActions: '更多操作',
-    clone: '克隆 Key…',
-    copyBase64: '复制为 base64',
     unknownType: '未知类型',
     copiedBase64: '已复制为 base64',
     copiedName: '已复制 Key 名',
     renamed: '已重命名',
     renameFailed: '重命名失败',
-    deleteTitle: '删除 Key',
   },
 
   /** 集合类视图共用的工具条 */
@@ -151,7 +142,6 @@ export default {
     lossy: (reason: string) => `解出来的结构编不回原来的字节（${reason}），下面这份呈现是有损的。`,
     stillTruncated: '值超过 8 MB，取回的仍然是截断值',
     fullLoaded: '已加载完整值',
-    copied: '已复制',
     previewTruncated: '值过大，只取回了前一段',
   },
 

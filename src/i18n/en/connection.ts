@@ -24,7 +24,6 @@ const connection: Messages['connection'] = {
   keychainTitle: 'Stored in the system keychain',
   clearAuth: 'Remove the saved password from the keychain',
   db: 'Database',
-  clusterDbOnly: 'Cluster mode only has db0',
   color: 'Color',
   noColor: 'None',
   readonly: 'Read-only',

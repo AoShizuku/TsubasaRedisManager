@@ -166,7 +166,7 @@ onBeforeUnmount(onUp)
 async function copy() {
   try {
     await navigator.clipboard.writeText(text.value)
-    ui.notify('ok', t.viewer.drawer.copied)
+    ui.notify('ok', t.common.copied)
   } catch (error) {
     ui.notifyError(error, t.common.copyFailed)
   }

@@ -259,7 +259,7 @@ export function ackDeleteNote(counts: OutcomeCounts): OutcomeNote {
   return {
     level: outcomeLevel(counts),
     title: counts.referenced ? text.titleKept(acked, counts.deleted) : text.title(counts.deleted),
-    detail: parts.length ? parts.join(t.streamGroups.sentenceGap) : undefined,
+    detail: parts.length ? parts.join(t.common.sentenceGap) : undefined,
   }
 }
 

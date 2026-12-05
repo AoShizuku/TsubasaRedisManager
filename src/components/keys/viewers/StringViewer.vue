@@ -199,7 +199,7 @@ async function load() {
     syncEditor()
   } catch (error) {
     // 标签页都关掉了还弹一条「读取失败」只会让人莫名其妙
-    if (!disposed) ui.notifyError(error, t.viewer.loadFailed)
+    if (!disposed) ui.notifyError(error, t.common.loadFailed)
   } finally {
     loading.value = false
   }
@@ -353,7 +353,7 @@ const keepTtlBlocked = computed(() => {
 })
 
 const saveTitle = computed(() => {
-  if (props.readonly) return t.viewer.readonlyConnection
+  if (props.readonly) return t.common.readonlyConnection
   if (keepTtlBlocked.value) return keepTtlBlocked.value
   if (truncated.value) return t.viewer.string.truncatedTitle
   if (binary.value) return t.viewer.string.binaryTitle

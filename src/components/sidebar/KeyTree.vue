@@ -360,7 +360,7 @@ async function copyText(text: string | null) {
   if (text === null) return
   try {
     await navigator.clipboard.writeText(text)
-    ui.notify('ok', t.sidebar.toasts.copied)
+    ui.notify('ok', t.common.copied)
   } catch (error) {
     ui.notifyError(error, t.common.copyFailed)
   }
@@ -572,7 +572,7 @@ watch(
 
           <div class="menu-cap mono">db{{ row.db }}</div>
           <MenuItem icon="plus" :disabled="!!row.sessionId && isReadonly(row.sessionId)" @select="createInDb(row)">
-            {{ t.sidebar.menu.newKey }}
+            {{ t.common.newKey }}
           </MenuItem>
           <!-- 右键 DB 打开浏览器：作用域 = 该 DB，MATCH `*` -->
           <MenuItem
@@ -590,7 +590,7 @@ watch(
             {{ t.sidebar.menu.cli }}
           </MenuItem>
           <div class="menu-sep" />
-          <MenuItem icon="download" @select="transferInDb(row, 'export')">{{ t.sidebar.menu.export }}</MenuItem>
+          <MenuItem icon="download" @select="transferInDb(row, 'export')">{{ t.common.export }}</MenuItem>
           <MenuItem
             icon="upload"
             :disabled="!!row.sessionId && isReadonly(row.sessionId)"
@@ -695,12 +695,12 @@ watch(
               {{ t.common.open }}
             </MenuItem>
             <!-- 复制的是显示文本；显示文本不是原文时（二进制，或走了转义）贴到别处不能还原字节，另给 base64 -->
-            <MenuItem icon="copy" @select="copyText(keyLabel(row.row.path))">{{ t.sidebar.menu.copyKeyName }}</MenuItem>
+            <MenuItem icon="copy" @select="copyText(keyLabel(row.row.path))">{{ t.common.copyKeyName }}</MenuItem>
             <MenuItem v-if="keyLabelEscaped(row.row.path)" icon="copy" @select="copyText(keyIdBase64(row.row.path))">
-              {{ t.sidebar.menu.copyBase64 }}
+              {{ t.common.copyBase64 }}
             </MenuItem>
-            <MenuItem icon="copy" @select="ui.openCloneKey(row.sessionId, row.row.path)">{{ t.sidebar.menu.cloneKey }}</MenuItem>
-            <MenuItem icon="download" @select="exportKey(row.sessionId, row.row.path)">{{ t.sidebar.menu.export }}</MenuItem>
+            <MenuItem icon="copy" @select="ui.openCloneKey(row.sessionId, row.row.path)">{{ t.common.cloneKey }}</MenuItem>
+            <MenuItem icon="download" @select="exportKey(row.sessionId, row.row.path)">{{ t.common.export }}</MenuItem>
             <!-- 既是 key 又是前缀的节点，或右键落在合并行的中间段（那一段是
                  命名空间）：前缀那套操作也得留着。 -->
             <template v-if="row.row.hasChildren || ctxSegment?.path !== row.row.path">
@@ -732,7 +732,7 @@ watch(
                 icon="trash"
                 danger
                 :disabled="isReadonly(row.sessionId)"
-                :title="isReadonly(row.sessionId) ? t.sidebar.readonlyHint : undefined"
+                :title="isReadonly(row.sessionId) ? t.common.readonlyConnection : undefined"
                 @select="openBatchDeleteFor(row.sessionId, ctxPrefix())"
               >
                 {{ t.sidebar.menu.bulkDelete }}
@@ -766,7 +766,7 @@ watch(
             </MenuItem>
             <MenuItem icon="copy" @select="copyText(ctxPrefix())">{{ t.sidebar.menu.copyPrefix }}</MenuItem>
             <MenuItem icon="download" @select="exportPrefix(row.sessionId, ctxPrefix())">
-              {{ t.sidebar.menu.export }}
+              {{ t.common.export }}
             </MenuItem>
             <div class="menu-sep" />
             <!-- v0.1 这里刻意留空：当时没有 batch_ttl 任务类型，
@@ -774,7 +774,7 @@ watch(
             <MenuItem
               icon="clock"
               :disabled="isReadonly(row.sessionId)"
-              :title="isReadonly(row.sessionId) ? t.sidebar.readonlyHint : undefined"
+              :title="isReadonly(row.sessionId) ? t.common.readonlyConnection : undefined"
               @select="openBatchTtlFor(row.sessionId, ctxPrefix())"
             >
               {{ t.sidebar.menu.bulkSetTtl }}
@@ -786,7 +786,7 @@ watch(
               icon="trash"
               danger
               :disabled="isReadonly(row.sessionId)"
-              :title="isReadonly(row.sessionId) ? t.sidebar.readonlyHint : undefined"
+              :title="isReadonly(row.sessionId) ? t.common.readonlyConnection : undefined"
               @select="openBatchDeleteFor(row.sessionId, ctxPrefix())"
             >
               {{ t.sidebar.menu.bulkDelete }}
@@ -814,11 +814,11 @@ watch(
         </div>
           </template>
           <MenuItem icon="key" @select="openKey(row.sessionId, row.key, row.keyType, false)">{{ t.common.open }}</MenuItem>
-          <MenuItem icon="copy" @select="copyText(keyLabel(row.key))">{{ t.sidebar.menu.copyKeyName }}</MenuItem>
+          <MenuItem icon="copy" @select="copyText(keyLabel(row.key))">{{ t.common.copyKeyName }}</MenuItem>
           <MenuItem v-if="keyLabelEscaped(row.key)" icon="copy" @select="copyText(keyIdBase64(row.key))">
-            {{ t.sidebar.menu.copyBase64 }}
+            {{ t.common.copyBase64 }}
           </MenuItem>
-          <MenuItem icon="copy" @select="ui.openCloneKey(row.sessionId, row.key)">{{ t.sidebar.menu.cloneKey }}</MenuItem>
+          <MenuItem icon="copy" @select="ui.openCloneKey(row.sessionId, row.key)">{{ t.common.cloneKey }}</MenuItem>
         </CtxMenu>
 
         <!-- 加载更多 -->

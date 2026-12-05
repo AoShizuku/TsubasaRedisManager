@@ -30,9 +30,6 @@ const sidebar: Messages['sidebar'] = {
   },
   deleteKey: {
     readonly: "Can't delete: this connection is read-only",
-    title: 'Delete key',
-    body: "This can't be undone.",
-    binaryDetail: (key) => `${key} (binary)`,
   },
   tags: {
     cluster: 'Cluster',
@@ -44,16 +41,11 @@ const sidebar: Messages['sidebar'] = {
     editConnection: 'Edit connection…',
     disconnect: 'Disconnect',
     deleteConnection: 'Delete connection',
-    newKey: 'New key…',
     openInBrowser: 'Open in key browser',
     cli: 'CLI',
-    export: 'Export…',
     import: 'Import…',
     rescan: 'Rescan',
     closeDb: 'Close database',
-    copyKeyName: 'Copy key name',
-    copyBase64: 'Copy as base64',
-    cloneKey: 'Clone key…',
     newKeyInPrefix: 'New key under this prefix…',
     searchHere: 'Search in this prefix',
     scanPrefix: 'Scan this prefix',
@@ -62,7 +54,6 @@ const sidebar: Messages['sidebar'] = {
     bulkSetTtl: 'Bulk set TTL…',
     bulkDelete: 'Bulk delete…',
   },
-  readonlyHint: 'This connection is read-only',
   importReadonlyHint: "Can't import: this connection is read-only",
   scanPrefixBlocked: {
     searching: 'Search in progress; exit search first',
@@ -102,7 +93,6 @@ const sidebar: Messages['sidebar'] = {
       'The connection settings and the password saved in the system keychain will be deleted. Data on the server is not affected.',
     connectionDeleted: 'Connection deleted',
     deleteConnectionFailed: 'Failed to delete connection',
-    copied: 'Copied',
   },
 }
 

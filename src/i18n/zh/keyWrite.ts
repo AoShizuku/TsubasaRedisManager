@@ -7,10 +7,9 @@ import { count } from '../helpers'
 export default {
   titleCreate: '新建 Key',
   titleClone: '克隆 Key',
-  /** 表单分节的小标题。「过期时间」一节用 `t.ttl.heading`。 */
+  /** 表单分节的小标题。「目标」用 `t.common.target`，「过期时间」用 `t.ttl.heading`。 */
   section: {
     source: '来源',
-    target: '目标',
     content: '初始内容',
     after: '完成后',
     task: '克隆任务',
@@ -21,7 +20,6 @@ export default {
   connectionHint: '目标收到完整数据后校验序列化格式。同名或不兼容时停止。',
   db: '数据库',
   targetDb: '目标数据库',
-  clusterDbOnly: '集群模式只有 db0',
   keyName: 'Key 名',
   binaryNamePlaceholder: '新的 Key 名（文本）',
   binaryNameHint: '源 Key 是二进制，目标名不能沿用，请输入文本 Key 名。',

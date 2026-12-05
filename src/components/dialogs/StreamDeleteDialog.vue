@@ -83,7 +83,7 @@ async function submit() {
 
       <fieldset class="keywrite-fieldset" :disabled="busy">
         <div class="form-sec">
-          <div class="cap">{{ t.stream.target }}</div>
+          <div class="cap">{{ t.common.target }}</div>
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">

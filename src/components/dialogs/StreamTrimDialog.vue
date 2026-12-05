@@ -149,7 +149,7 @@ async function submit() {
 
       <fieldset class="keywrite-fieldset" :disabled="busy">
         <div class="form-sec">
-          <div class="cap">{{ t.stream.target }}</div>
+          <div class="cap">{{ t.common.target }}</div>
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
@@ -161,7 +161,7 @@ async function submit() {
             <label>{{ t.stream.trim.length }}</label>
             <div class="field-ctl">
               <span v-if="length !== null" class="num">{{ t.stream.entryCount(length) }}</span>
-              <span v-else-if="lengthError" class="streamtrim-err">{{ t.common.withDetail(t.stream.trim.lengthFailed, lengthError) }}</span>
+              <span v-else-if="lengthError" class="streamtrim-err">{{ t.common.withDetail(t.common.loadFailed, lengthError) }}</span>
               <span v-else class="muted"><Icon name="loader" :size="12" /> {{ t.stream.trim.lengthLoading }}</span>
             </div>
           </div>

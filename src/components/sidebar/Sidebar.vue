@@ -113,9 +113,9 @@ async function onDeleteKey(sessionId: string, key: KeyId) {
   }
   if (settings.state.confirmDelete) {
     const ok = await ui.confirm({
-      title: t.sidebar.deleteKey.title,
-      body: t.sidebar.deleteKey.body,
-      detail: isBinaryKey(key) ? t.sidebar.deleteKey.binaryDetail(keyLabel(key)) : keyLabel(key),
+      title: t.common.deleteKeyTitle,
+      body: t.common.deleteIrreversible,
+      detail: isBinaryKey(key) ? t.common.binaryKeyDetail(keyLabel(key)) : keyLabel(key),
       confirmText: t.common.delete,
       danger: true,
     })

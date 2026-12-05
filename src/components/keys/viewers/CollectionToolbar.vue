@@ -63,7 +63,7 @@ function onInput() {
       size="sm"
       icon="plus"
       :disabled="readonly"
-      :title="readonly ? t.viewer.readonlyConnection : undefined"
+      :title="readonly ? t.common.readonlyConnection : undefined"
       @click="emit('add')"
     >
       {{ addLabel }}

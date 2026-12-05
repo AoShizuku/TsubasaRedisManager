@@ -349,10 +349,10 @@ function openExport() {
     </template>
     <template v-if="contextRow">
       <MenuItem icon="key" @select="openKey(contextRow, false)">{{ t.common.open }}</MenuItem>
-      <MenuItem icon="copy" @select="ui.openCloneKey(tab.sessionId, contextRow.key)">{{ t.browser.menu.cloneKey }}</MenuItem>
+      <MenuItem icon="copy" @select="ui.openCloneKey(tab.sessionId, contextRow.key)">{{ t.common.cloneKey }}</MenuItem>
       <div class="menu-sep" />
     </template>
-    <MenuItem icon="plus" :disabled="!session || readonly" @select="ui.openCreateKey(tab.sessionId)">{{ t.browser.menu.newKey }}</MenuItem>
+    <MenuItem icon="plus" :disabled="!session || readonly" @select="ui.openCreateKey(tab.sessionId)">{{ t.common.newKey }}</MenuItem>
   </CtxMenu>
 
   <!-- 勾选后浮出。只读连接下勾选照常可用（选中不是写操作），只有写操作的按钮置灰；导出是读，照常可用。 -->
@@ -362,12 +362,12 @@ function openExport() {
     <span class="scope">{{ t.browser.selection.scope(rows.length) }}</span>
 
     <span class="spacer" />
-    <Btn size="sm" icon="download" @click="openExport">{{ t.browser.selection.export }}</Btn>
+    <Btn size="sm" icon="download" @click="openExport">{{ t.common.export }}</Btn>
     <Btn
       size="sm"
       icon="clock"
       :disabled="readonly"
-      :title="readonly ? t.browser.readonlyHint : undefined"
+      :title="readonly ? t.common.readonlyConnection : undefined"
       @click="openBatchTtl"
     >
       {{ t.browser.selection.setTtl }}
@@ -377,7 +377,7 @@ function openExport() {
       variant="danger"
       icon="trash"
       :disabled="readonly"
-      :title="readonly ? t.browser.readonlyHint : undefined"
+      :title="readonly ? t.common.readonlyConnection : undefined"
       @click="openBatchDelete"
     >
       {{ t.browser.selection.delete }}

@@ -8,13 +8,10 @@ import { count } from '../helpers'
  * 渲染时由 `MarkedText` 切开（标记见 `src/i18n/marks.ts`）。标记里只放数字与 ID：它们不会含有标记本身。
  */
 export default {
-  readonlyHint: '该连接为只读模式',
   groupGone: '消费组已不存在，可能刚被别处删除',
   consumerGone: '消费者已不存在，可能刚被别处删除',
   noConsumers: '这个组还没有消费者',
   noPending: '没有待确认消息',
-  /** 两句话连写时句间的分隔：中文句号后不空格。 */
-  sentenceGap: '',
   /** 确认框与对话框里的 ID 清单：只列开头几个，其余给条数。 */
   idsPreview: (head: string, more: number) => `${head}  …另 ${count(more)} 条`,
   /** 「消费者」列的「未活跃」：建出来之后从没成功交互过。 */
@@ -27,9 +24,8 @@ export default {
     ids: (n: number) => `<${count(n)} 个 ID>`,
   },
 
-  /** 对话框共用的分节与字段。 */
+  /** 对话框共用的分节与字段（「目标」一节用 `t.common.target`）。 */
   form: {
-    target: '目标',
     group: '消费组',
     entries: '消息',
     entryCount: (n: number) => `${count(n)} 条`,
@@ -177,7 +173,6 @@ export default {
     noMatchingPending: '没有符合筛选的待确认消息',
     loadingPending: '正在读取待确认消息…',
     scannedNoMatch: (scannedTo: string) => `查到 {code}${scannedTo}{/code} 为止，还没有符合筛选的待确认消息`,
-    keepSearching: '继续查找',
     releasedOwner: '无持有者（已释放）',
     claimableNow: '可立即认领',
     claimableNowTitle: '最后投递时间被置 0：任何认领都能立刻拿到它',

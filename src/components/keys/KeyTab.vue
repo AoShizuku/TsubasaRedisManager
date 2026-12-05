@@ -221,9 +221,9 @@ async function commitRename() {
 async function remove() {
   if (settings.state.confirmDelete) {
     const ok = await ui.confirm({
-      title: t.viewer.key.deleteTitle,
-      body: t.viewer.deleteIrreversible,
-      detail: binary.value ? t.viewer.binaryKeyDetail(label.value) : label.value,
+      title: t.common.deleteKeyTitle,
+      body: t.common.deleteIrreversible,
+      detail: binary.value ? t.common.binaryKeyDetail(label.value) : label.value,
       confirmText: t.common.delete,
       danger: true,
     })
@@ -308,16 +308,16 @@ async function remove() {
         <Tip :text="t.viewer.key.rename">
           <Btn variant="ghost" icon="pencil" icon-only :disabled="readonly" @click="startRename" />
         </Tip>
-        <Tip :text="t.viewer.key.copyName">
+        <Tip :text="t.common.copyKeyName">
           <Btn variant="ghost" icon="copy" icon-only @click="copyKey()" />
         </Tip>
         <Menu align="end">
           <template #trigger><Btn variant="ghost" icon="more" icon-only :title="t.viewer.key.moreActions" /></template>
-          <MenuItem icon="copy" @select="ui.openCloneKey(tab.sessionId, keyName)">{{ t.viewer.key.clone }}</MenuItem>
-          <MenuItem v-if="escaped" icon="copy" @select="copyKey('base64')">{{ t.viewer.key.copyBase64 }}</MenuItem>
+          <MenuItem icon="copy" @select="ui.openCloneKey(tab.sessionId, keyName)">{{ t.common.cloneKey }}</MenuItem>
+          <MenuItem v-if="escaped" icon="copy" @select="copyKey('base64')">{{ t.common.copyBase64 }}</MenuItem>
         </Menu>
         <span class="vsep" />
-        <Tip :text="readonly ? t.viewer.readonlyConnection : t.common.delete">
+        <Tip :text="readonly ? t.common.readonlyConnection : t.common.delete">
           <Btn variant="ghost" icon="trash" icon-only :disabled="readonly" @click="remove" />
         </Tip>
       </div>

@@ -26,7 +26,6 @@ export default {
   keychainTitle: '保存在系统密钥链',
   clearAuth: '从密钥链中删除已保存的密码',
   db: '数据库',
-  clusterDbOnly: '集群模式只有 db0',
   color: '标记颜色',
   noColor: '不标记',
   readonly: '只读模式',

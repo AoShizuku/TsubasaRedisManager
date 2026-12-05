@@ -271,7 +271,7 @@ async function removeField(row: Row) {
   if (settings.state.confirmDelete) {
     const ok = await ui.confirm({
       title: t.viewer.hash.deleteTitle,
-      body: t.viewer.deleteIrreversible,
+      body: t.common.deleteIrreversible,
       detail: row.field,
       confirmText: t.common.delete,
       danger: true,

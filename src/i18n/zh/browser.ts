@@ -26,19 +26,13 @@ export default {
   memoryUnavailable:
     '这个服务端没有返回 {code}MEMORY USAGE{/code}，内存列因此为空 —— 常见原因是 ACL 限制或 {code}rename-command{/code}。 需要内存数据请用标签栏的「内存分析」，它走的是后端任务管线。',
   empty: '当前筛选下没有 Key',
-  menu: {
-    cloneKey: '克隆 Key…',
-    newKey: '新建 Key…',
-  },
   /** 勾选后浮出的操作条 */
   selection: {
     count: (n: number) => `已选 {b}${count(n)}{/b} 个 Key`,
     scope: (rows: number) => `仅限已加载的 ${count(rows)} 行`,
-    export: '导出…',
     setTtl: '设置 TTL…',
     delete: '删除…',
   },
-  readonlyHint: '该连接为只读模式',
   /** 底部状态栏 */
   sortScope: (loaded: number, complete: boolean) =>
     `排序只作用于已加载的 {b}${count(loaded)}{/b} 个 Key${complete ? '' : '，扫描尚未完成'}`,

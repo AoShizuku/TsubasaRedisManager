@@ -361,7 +361,7 @@ async function deleteChecked() {
     if (settings.state.confirmDelete || warning) {
       const ok = await ui.confirm({
         title: t.stream.delete.title,
-        body: warning ? t.stream.delete.irreversibleWithWarning(warning) : t.stream.delete.irreversible,
+        body: warning ? t.stream.delete.irreversibleWithWarning(warning) : t.common.deleteIrreversible,
         detail: idsPreview(ids),
         confirmText: t.stream.delete.submit(ids.length),
         danger: true,
@@ -553,7 +553,7 @@ function onTrimmed(deleted: number) {
         size="sm"
         :icon="trimOpening ? 'loader' : 'scissors'"
         :disabled="readonly || trimOpening"
-        :title="readonly ? t.stream.readonlyHint : undefined"
+        :title="readonly ? t.common.readonlyConnection : undefined"
         @click="openTrim"
       >
         {{ t.stream.toolbar.trim }}
@@ -562,7 +562,7 @@ function onTrimmed(deleted: number) {
         size="sm"
         icon="plus"
         :disabled="readonly"
-        :title="readonly ? t.stream.readonlyHint : undefined"
+        :title="readonly ? t.common.readonlyConnection : undefined"
         @click="addOpen = true"
       >
         {{ t.stream.toolbar.add }}
@@ -607,7 +607,7 @@ function onTrimmed(deleted: number) {
           variant="dangerSolid"
           icon="trash"
           :disabled="readonly || deleting"
-          :title="readonly ? t.stream.readonlyHint : undefined"
+          :title="readonly ? t.common.readonlyConnection : undefined"
           @click="deleteChecked"
         >
           {{ t.stream.delete.submit(checked.size) }}

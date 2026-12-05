@@ -3,11 +3,7 @@ import { count, plural } from '../helpers'
 
 const viewer: Messages['viewer'] = {
   reading: 'Loading…',
-  loadFailed: 'Load failed',
   addFailed: 'Add failed',
-  readonlyConnection: 'This connection is read-only',
-  deleteIrreversible: "This can't be undone.",
-  binaryKeyDetail: (label) => `${label} (binary)`,
   valueDetails: 'Value details',
   addMember: 'Add member',
   deleteMember: 'Delete member?',
@@ -42,16 +38,12 @@ const viewer: Messages['viewer'] = {
     renamePlaceholder: 'New key name (text)',
     encoding: 'encoding',
     rename: 'Rename',
-    copyName: 'Copy key name',
     moreActions: 'More actions',
-    clone: 'Clone key…',
-    copyBase64: 'Copy as base64',
     unknownType: 'Unknown type',
     copiedBase64: 'Copied as base64',
     copiedName: 'Key name copied',
     renamed: 'Renamed',
     renameFailed: 'Rename failed',
-    deleteTitle: 'Delete key?',
   },
 
   toolbar: {
@@ -140,7 +132,6 @@ const viewer: Messages['viewer'] = {
       `The decoded structure can't be encoded back to the original bytes (${reason}), so what's shown below is lossy.`,
     stillTruncated: 'The value is over 8 MB; what came back is still truncated',
     fullLoaded: 'Full value loaded',
-    copied: 'Copied',
     previewTruncated: 'Value too large; only the beginning was fetched',
   },
 

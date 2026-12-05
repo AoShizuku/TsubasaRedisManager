@@ -33,9 +33,6 @@ export default {
   },
   deleteKey: {
     readonly: '该连接为只读模式，无法删除',
-    title: '删除 Key',
-    body: '删除后无法恢复。',
-    binaryDetail: (key: string) => `${key}（二进制）`,
   },
   /** 连接行上的小标；只读用 `common.readonly` */
   tags: {
@@ -49,16 +46,11 @@ export default {
     editConnection: '编辑连接…',
     disconnect: '断开',
     deleteConnection: '删除连接',
-    newKey: '新建 Key…',
     openInBrowser: '在 Key 浏览器中打开',
     cli: '命令行',
-    export: '导出…',
     import: '导入…',
     rescan: '重新扫描',
     closeDb: '关闭此数据库',
-    copyKeyName: '复制 Key 名',
-    copyBase64: '复制为 base64',
-    cloneKey: '克隆 Key…',
     newKeyInPrefix: '在此前缀下新建 Key…',
     searchHere: '在此搜索',
     scanPrefix: '扫描此前缀',
@@ -68,8 +60,6 @@ export default {
     bulkSetTtl: '批量设置 TTL…',
     bulkDelete: '批量删除…',
   },
-  /** 写操作因只读置灰时的 title */
-  readonlyHint: '该连接为只读模式',
   importReadonlyHint: '该连接为只读模式，无法导入',
   /** 「扫描此前缀」禁用的原因 */
   scanPrefixBlocked: {
@@ -115,6 +105,5 @@ export default {
     deleteConnectionBody: '连接配置与保存在系统密钥链里的密码都会被删除。服务端的数据不受影响。',
     connectionDeleted: '连接已删除',
     deleteConnectionFailed: '删除连接失败',
-    copied: '已复制',
   },
 } as const

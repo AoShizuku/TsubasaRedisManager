@@ -41,7 +41,6 @@ export default {
   outsideValue: (size: string, maxOffset: string, offset: number, extended: string) =>
     `当前 ${size}（最大 offset ${maxOffset}）。offset ${count(offset)} 在值之外，写入会补零扩展到 {b}${extended}{/b}`,
   extendAndSet: '扩展并置为 1',
-  resumeFind: '继续查找',
   readonlyTag: '只读会话：可查看，不可写入',
   readonlyTitle: '只读会话：可查看与查找，不可写入',
   hints: '单击选中 · 方向键移动 · Space 翻转',

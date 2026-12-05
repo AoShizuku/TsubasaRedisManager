@@ -5,12 +5,10 @@ import type { Messages } from '../types'
 const entries = (n: number) => `${count(n)} ${plural(n, 'entry', 'entries')}`
 
 const streamGroups: Messages['streamGroups'] = {
-  readonlyHint: 'This connection is read-only',
   groupGone: 'Consumer group no longer exists, possibly deleted elsewhere',
   consumerGone: 'Consumer no longer exists, possibly deleted elsewhere',
   noConsumers: 'This group has no consumers yet',
   noPending: 'No pending entries',
-  sentenceGap: ' ',
   idsPreview: (head, more) => `${head}  …${count(more)} more`,
   inactiveNever: 'Never',
 
@@ -21,7 +19,6 @@ const streamGroups: Messages['streamGroups'] = {
   },
 
   form: {
-    target: 'Target',
     group: 'Group',
     entries: 'Entries',
     entryCount: (n) => entries(n),
@@ -182,7 +179,6 @@ const streamGroups: Messages['streamGroups'] = {
     noMatchingPending: 'No pending entries match the filter',
     loadingPending: 'Loading pending entries…',
     scannedNoMatch: (scannedTo) => `Scanned up to {code}${scannedTo}{/code}, no matching pending entries yet`,
-    keepSearching: 'Keep searching',
     releasedOwner: 'No owner (released)',
     claimableNow: 'Claimable now',
     claimableNowTitle: 'Last delivery time was reset to 0: any claim gets it immediately',

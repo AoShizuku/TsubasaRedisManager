@@ -18,8 +18,6 @@ export default {
     trim: '裁剪…',
     add: '追加消息',
   },
-  /** 写入口在只读会话下置灰时的说明 */
-  readonlyHint: '该连接为只读模式',
   emptyStream: '空 Stream（key 仍存在）',
   loadFailed: '读取条目失败',
   columns: {
@@ -38,8 +36,7 @@ export default {
     selected: (n: number) => `已选 {b}${count(n)}{/b} 条`,
     scope: (loaded: number) => `仅限已加载的 ${count(loaded)} 条`,
   },
-  /** 对话框表单的小节与读数 */
-  target: '目标',
+  /** 对话框表单的小节与读数（「目标」一节用 `t.common.target`） */
   refsSection: '消费组里的引用',
   entryCount: (n: number) => `${count(n)} 条`,
   /** 删除类操作的消费组警告：不带句末标点，用到它的句子自己接 */
@@ -58,7 +55,6 @@ export default {
     submitUpTo: (n: number) => `删除至多 ${count(n)} 条消息`,
     tooMany: (max: number) => `一次最多删除 ${count(max)} 条消息`,
     tooManyHint: '请减少勾选，或用「裁剪…」按范围删除。',
-    irreversible: '删除后无法恢复。',
     irreversibleWithWarning: (warning: string) => `删除后无法恢复。${warning}。`,
     /** XDEL 返回数小于勾选数：差额已经被别处删掉 */
     othersGone: (n: number) => `另外 ${count(n)} 条已经不存在，可能刚被别处删除。`,
@@ -87,7 +83,6 @@ export default {
     title: '裁剪 Stream',
     warning: (warning: string, option: string) => `${warning}。要连引用一起移除，选「${option}」`,
     length: '当前长度',
-    lengthFailed: '读取失败',
     lengthLoading: '读取中…',
     strategy: '方式',
     /** `label` 是单选的无障碍名，`input` 是输入框的 */

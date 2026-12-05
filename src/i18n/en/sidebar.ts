@@ -95,13 +95,13 @@ const sidebar: Messages['sidebar'] = {
     emptyDb: 'This database is empty',
   },
   toasts: {
-    connectFailed: (name) => `Connection to ${name} failed`,
-    openDbFailed: (db) => `Opening db${db} failed`,
-    openDatabaseFailed: 'Opening database failed',
+    connectFailed: (name) => `Failed to connect to ${name}`,
+    openDbFailed: (db) => `Failed to open db${db}`,
+    openDatabaseFailed: 'Failed to open database',
     deleteConnectionBody:
       'The connection settings and the password saved in the system keychain will be deleted. Data on the server is not affected.',
     connectionDeleted: 'Connection deleted',
-    deleteConnectionFailed: 'Deleting connection failed',
+    deleteConnectionFailed: 'Failed to delete connection',
     copied: 'Copied',
   },
 }

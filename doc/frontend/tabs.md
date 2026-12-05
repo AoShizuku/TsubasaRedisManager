@@ -161,8 +161,8 @@ CLI 是**请求 / 响应，不是 PTY**：`redis_execute_cli` 收一整行文本
 - 只读会话的拦截走 `services/readonly.rs` 的命令名匹配，见
   [backend/sessions](../backend/sessions.md)「只读属于会话」。
 - 不能改会话的连接状态：`SELECT`、`MULTI`、`SUBSCRIBE`、`CLIENT REPLY OFF`、`AUTH` 这类命令不论会话是否只读
-  都被后端拒绝，错误行就是后端的中文文案（写明后果与去处），前端不另做分支。CLI 开在哪个 DB、以哪个用户
-  连上，就一直是那个，见 [backend/sessions](../backend/sessions.md)「CLI 不能改会话的连接状态」。
+  都被后端拒绝，错误行就是 `redis.cli_command_rejected` 的那句话（写明后果与去处），前端不另做分支。
+  CLI 开在哪个 DB、以哪个用户连上，就一直是那个，见 [backend/sessions](../backend/sessions.md)「CLI 不能改会话的连接状态」。
 - 阻塞命令（`BLPOP`、`XREAD BLOCK` 等）由后端换专用连接执行，等待期间别的标签页不受影响；超时须有限且
   不超过 300 秒，见同文「阻塞命令走专用连接」。等待中的这一个 CLI 标签页照常是忙态。
 - 回显区是普通列表：不虚拟化，也没有条数上限，清屏才释放。

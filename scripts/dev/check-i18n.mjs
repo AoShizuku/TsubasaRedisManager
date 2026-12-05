@@ -41,11 +41,6 @@ const PENDING = new Set([
   // 格式化与 codec 诊断
 
   // shell、store 与实时标签页
-  'src/components/cli/CliTab.vue',
-  'src/components/stream/MemoryTab.vue',
-  'src/components/stream/MonitorTab.vue',
-  'src/components/stream/PubSubTab.vue',
-  'src/components/stream/useTaskStream.ts',
 
   // 设置、导入导出
   'src/components/dialogs/SettingsDialog.vue',

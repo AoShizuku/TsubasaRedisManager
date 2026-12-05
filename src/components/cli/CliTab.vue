@@ -5,6 +5,7 @@ import Icon from '@/components/ui/Icon.vue'
 import { executeCli } from '@/api/redis'
 import { toFault, READONLY_REJECTED } from '@/api/invoke'
 import { formatElapsed } from '@/lib/format'
+import { t } from '@/i18n'
 import { killWordBefore } from '@/lib/lineEdit'
 import { asText, isServerError } from '@/lib/redisValue'
 import { useSessionsStore } from '@/stores/sessions'
@@ -116,7 +117,7 @@ async function submit() {
   // 执行期间输入框**不锁**（命令在飞的时候照样能打字，这是终端的手感），
   // 所以重入要在这里挡住。静默吞掉回车会让人以为界面卡死了，给一句提示。
   if (busy.value) {
-    ui.notify('warn', '上一条命令还在执行')
+    ui.notify('warn', t.tools.cli.busy)
     return
   }
 
@@ -135,7 +136,7 @@ async function submit() {
       kind: 'error',
       text:
         fault.code === READONLY_REJECTED
-          ? `(error) 只读模式：${fault.detail ?? ''} 是写命令，已被拦截`
+          ? `(error) ${t.tools.cli.readonlyBlocked(fault.detail ?? '')}`
           : `(error) ${fault.text}`,
     })
   } finally {
@@ -192,14 +193,14 @@ function deleteWordBack() {
     <span class="muted mono" style="font-size: var(--fs-11)">
       {{ tabs.scopeLabel(tab.sessionId) }}
     </span>
-    <span v-if="session?.readonly" class="tag tag-danger">只读</span>
+    <span v-if="session?.readonly" class="tag tag-danger">{{ t.common.readonly }}</span>
     <span class="spacer" />
-    <Btn size="sm" icon="rotate-ccw" @click="clear">清屏</Btn>
+    <Btn size="sm" icon="rotate-ccw" @click="clear">{{ t.tools.cli.clear }}</Btn>
   </div>
 
   <div ref="scroller" class="term" data-cli-surface @click="returnHome">
     <div v-if="!lines.length" class="muted">
-      输入 Redis 命令后回车执行。↑ / ↓ 翻历史。
+      {{ t.tools.cli.empty }}
     </div>
     <div v-for="line in lines" :key="line.id">
       <span v-if="line.kind === 'cmd'" class="cmd">{{ line.text }}</span>

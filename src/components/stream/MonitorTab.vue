@@ -5,7 +5,7 @@ import Icon from '@/components/ui/Icon.vue'
 import VirtualTable, { type Column } from '@/components/ui/VirtualTable.vue'
 import { useTaskStream } from './useTaskStream'
 import { startMonitor } from '@/api/redis'
-import { formatCount } from '@/lib/format'
+import { t } from '@/i18n'
 import { useTabsStore, type Tab } from '@/stores/tabs'
 
 const props = defineProps<{ tab: Tab }>()
@@ -21,8 +21,11 @@ interface Line {
 
 let lineId = 0
 
+/** 环形上限，丢弃提示里也要说出这个数 */
+const LIMIT = 5000
+
 const stream = useTaskStream<Line>({
-  limit: 5000,
+  limit: LIMIT,
   map: (item) =>
     item.type === 'monitor'
       ? {
@@ -35,12 +38,12 @@ const stream = useTaskStream<Line>({
       : null,
 })
 
-const columns: Column[] = [
-  { key: 'timestamp', label: '时间', width: 150 },
-  { key: 'source', label: '来源', width: 150 },
+const columns = computed<Column[]>(() => [
+  { key: 'timestamp', label: t.tools.monitor.columns.time, width: 150 },
+  { key: 'source', label: t.tools.monitor.columns.source, width: 150 },
   { key: 'database', label: 'DB', width: 60, align: 'right' },
-  { key: 'command', label: '命令', grow: true },
-]
+  { key: 'command', label: t.tools.monitor.columns.command, grow: true },
+])
 
 onMounted(() => stream.start(() => startMonitor(props.tab.sessionId)))
 
@@ -51,7 +54,7 @@ const rows = computed(() => stream.rows.value)
   <div class="toolbar">
     <span class="dot" :class="stream.running.value ? 'dot-ok' : 'dot-off'" />
     <span style="font-size: var(--fs-12)">
-      {{ stream.running.value ? 'MONITOR 运行中' : '已停止' }}
+      {{ stream.running.value ? t.tools.monitor.running : t.tools.monitor.stopped }}
     </span>
     <span class="muted mono" style="font-size: var(--fs-11)">
       {{ tabs.scopeLabel(tab.sessionId) }}
@@ -64,7 +67,7 @@ const rows = computed(() => stream.rows.value)
       :icon="stream.paused.value ? 'play' : 'square'"
       @click="stream.paused.value = !stream.paused.value"
     >
-      {{ stream.paused.value ? '继续' : '暂停' }}
+      {{ stream.paused.value ? t.tools.monitor.resume : t.tools.monitor.pause }}
     </Btn>
     <Btn
       v-if="stream.running.value"
@@ -73,7 +76,7 @@ const rows = computed(() => stream.rows.value)
       icon="ban"
       @click="stream.stop()"
     >
-      停止
+      {{ t.common.stop }}
     </Btn>
     <Btn
       v-else
@@ -81,25 +84,25 @@ const rows = computed(() => stream.rows.value)
       icon="play"
       @click="stream.start(() => startMonitor(tab.sessionId))"
     >
-      重新开始
+      {{ t.tools.monitor.restart }}
     </Btn>
-    <Btn size="sm" icon="rotate-ccw" @click="stream.clear()">清空</Btn>
+    <Btn size="sm" icon="rotate-ccw" @click="stream.clear()">{{ t.tools.clear }}</Btn>
 
     <span class="spacer" />
-    <span class="muted num" style="font-size: var(--fs-11)">{{ formatCount(rows.length) }} 条</span>
+    <span class="muted num" style="font-size: var(--fs-11)">{{ t.tools.monitor.count(rows.length) }}</span>
   </div>
 
   <div class="banner banner-warn" style="margin: 10px 14px 0">
     <Icon name="alert-triangle" :size="16" />
     <span>
-      MONITOR 会让服务端把每条命令都推送出来，在生产库上会显著拖慢吞吐。用完请停止。
+      {{ t.tools.monitor.warning }}
     </span>
   </div>
 
   <!-- 只保留最近 5000 条：挂一夜的 Monitor 否则会把内存吃光 -->
   <div v-if="stream.dropped.value > 0" class="toolbar" style="background: var(--bg-inset)">
     <span class="muted" style="font-size: var(--fs-11)">
-      已丢弃最早的 {{ formatCount(stream.dropped.value) }} 条，仅保留最近 5000 条
+      {{ t.tools.monitor.dropped(stream.dropped.value, LIMIT) }}
     </span>
   </div>
 

@@ -5,7 +5,8 @@ import Icon from '@/components/ui/Icon.vue'
 import VirtualTable, { type Column } from '@/components/ui/VirtualTable.vue'
 import { useTaskStream } from './useTaskStream'
 import { startMemoryAnalysis } from '@/api/redis'
-import { formatBytes, formatCount } from '@/lib/format'
+import { formatBytes } from '@/lib/format'
+import { t } from '@/i18n'
 import { useSettingsStore } from '@/stores/settings'
 import { useTabsStore, type Tab } from '@/stores/tabs'
 import { useTasksStore } from '@/stores/tasks'
@@ -43,10 +44,10 @@ const pattern = ref(props.tab.pattern ?? '*')
 const minSize = ref(0)
 const maxResults = ref(500)
 
-const columns: Column[] = [
+const columns = computed<Column[]>(() => [
   { key: 'key', label: 'Key', grow: true },
-  { key: 'size', label: '内存', width: 130, align: 'right' },
-]
+  { key: 'size', label: t.tools.memory.columnMemory, width: 130, align: 'right' },
+])
 
 /** 后端按到达顺序推送，这里排一次 —— 大 key 排查看的就是排名。 */
 const rows = computed(() => [...stream.rows.value].sort((a, b) => b.size - a.size))
@@ -73,17 +74,17 @@ async function run() {
   <div class="toolbar">
     <div class="input-wrap" style="max-width: 260px">
       <span class="lead"><Icon name="search" :size="12" /></span>
-      <input v-model="pattern" class="input mono" placeholder="MATCH 模式" :disabled="stream.running.value" />
+      <input v-model="pattern" class="input mono" :placeholder="t.tools.memory.patternPlaceholder" :disabled="stream.running.value" />
     </div>
-    <span class="muted" style="font-size: var(--fs-11)">最小</span>
+    <span class="muted" style="font-size: var(--fs-11)">{{ t.tools.memory.minSize }}</span>
     <input v-model.number="minSize" class="input w-88" type="number" min="0" step="1024" :disabled="stream.running.value" />
-    <span class="muted" style="font-size: var(--fs-11)">字节 · 上限</span>
+    <span class="muted" style="font-size: var(--fs-11)">{{ t.tools.memory.bytesLimit }}</span>
     <input v-model.number="maxResults" class="input w-88" type="number" min="10" step="10" :disabled="stream.running.value" />
 
     <Btn v-if="!stream.running.value" size="sm" variant="primary" icon="chart" @click="run">
-      开始分析
+      {{ t.tools.memory.start }}
     </Btn>
-    <Btn v-else size="sm" variant="danger" icon="ban" @click="stream.stop()">停止</Btn>
+    <Btn v-else size="sm" variant="danger" icon="ban" @click="stream.stop()">{{ t.common.stop }}</Btn>
 
     <span class="spacer" />
     <span class="muted mono" style="font-size: var(--fs-11)">{{ tabs.scopeLabel(tab.sessionId) }}</span>
@@ -92,8 +93,7 @@ async function run() {
   <div v-if="progress" class="toolbar" style="background: var(--accent-weak)">
     <Icon name="loader" :size="12" />
     <span class="num" style="font-size: var(--fs-11)">
-      已扫描 {{ formatCount(progress.processed) }}
-      <template v-if="progress.total"> / {{ formatCount(progress.total) }}</template>
+      {{ t.tools.memory.scanned(progress.processed, progress.total) }}
     </span>
     <div class="pbar grow" :class="{ 'is-indeterminate': !progress.total }">
       <i :style="{ width: progress.total ? `${(progress.processed / progress.total) * 100}%` : '35%' }" />
@@ -102,7 +102,7 @@ async function run() {
 
   <div v-if="!rows.length && !stream.running.value" class="emptyline">
     <Icon name="chart" :size="16" />
-    <span>设定范围后开始分析。MEMORY USAGE 是采样估算，不是精确值。</span>
+    <span>{{ t.tools.memory.empty }}</span>
   </div>
 
   <VirtualTable
@@ -113,7 +113,7 @@ async function run() {
     :selected-key="null"
   >
     <template #key="{ row }">
-      <span v-if="isBinaryKey(row.key)" class="key-bin-pair"><span class="k">{{ row.label }}</span><span class="key-bin">二进制</span></span>
+      <span v-if="isBinaryKey(row.key)" class="key-bin-pair"><span class="k">{{ row.label }}</span><span class="key-bin">{{ t.common.binary }}</span></span>
       <span v-else class="k">{{ row.label }}</span>
     </template>
     <template #size="{ row }"><span class="v num">{{ formatBytes(row.size) }}</span></template>
@@ -121,9 +121,9 @@ async function run() {
 
   <div v-if="rows.length" class="statusbar" style="border-top: 1px solid var(--bd)">
     <span class="sb muted num">
-      {{ formatCount(rows.length) }} 个 Key，合计 {{ formatBytes(totalSize) }}
+      {{ t.tools.memory.summary(rows.length, formatBytes(totalSize)) }}
     </span>
     <span class="spacer" />
-    <span class="sb muted">结果按 MEMORY USAGE 的采样估算排序</span>
+    <span class="sb muted">{{ t.tools.memory.sortNote }}</span>
   </div>
 </template>

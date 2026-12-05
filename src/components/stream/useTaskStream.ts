@@ -2,6 +2,7 @@ import { onBeforeUnmount, ref, shallowRef, triggerRef } from 'vue'
 import { cancelTask } from '@/api/redis'
 import { useTasksStore } from '@/stores/tasks'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 import type { TaskEventItem, TaskStarted } from '@/types/ipc'
 
 /**
@@ -66,7 +67,7 @@ export function useTaskStream<T>(options: {
         schedule()
       })
     } catch (error) {
-      ui.notifyError(error, '启动任务失败')
+      ui.notifyError(error, t.tools.startFailed)
     }
   }
 

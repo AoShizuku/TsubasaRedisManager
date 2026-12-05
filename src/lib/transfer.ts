@@ -1,4 +1,4 @@
-import { formatCount } from './format'
+import { t } from '@/i18n'
 
 /**
  * 导入 / 导出的纯逻辑：默认文件名、结果 toast。界面在 `ExportDialog.vue` / `ImportDialog.vue`，
@@ -63,48 +63,45 @@ export function skippedOf(outcome: TransferOutcome): number {
   return Math.max(0, outcome.processed - outcome.succeeded - outcome.failed)
 }
 
-export const TREE_HINT = 'Key 树是已加载的快照，重新扫描后显示新导入的 Key'
-
-const VERB: Record<TransferKind, string> = {
-  export: '导出',
-  importKeys: '导入',
-  importCommands: '导入命令',
-}
-
 /**
  * 任务结束后的 toast。**已跳过必须说出来**：导出 100 个只写了 87 行，不说就是「漏了 13 个」；
  * 导入时已存在的 key 没动，正是用户选的「不覆盖」，但也得让他知道有这么多。
  * 零项省略；有失败用 danger，detail 带后端摘要（含第一条失败的行号与原因）。
  */
 export function transferToast(kind: TransferKind, outcome: TransferOutcome): TransferToast {
-  const verb = VERB[kind]
-  const unit = kind === 'importCommands' ? '条' : '个'
+  const text = t.transfer.toast
   if (outcome.status === 'failed') {
-    return { kind: 'danger', text: `${verb}失败`, detail: outcome.message }
+    return { kind: 'danger', text: text.failed[kind], detail: outcome.message }
   }
-  const done =
-    kind === 'importCommands'
-      ? `已执行 ${formatCount(outcome.succeeded)} 条命令`
-      : `已${verb} ${formatCount(outcome.succeeded)} 个 Key`
   if (outcome.status === 'cancelled') {
     // 导出取消不留文件（doc/backend/tasks.md「边扫边写，完成才落地」），停下之前读出的 key 一并作废；
     // 导入停下之前恢复 / 执行的已经落进库里了，要说出来
-    const text = kind === 'export' ? '已停止导出，没有生成文件' : `已停止，${done}`
-    return { kind: 'warn', text, detail: null }
+    const stopped =
+      kind === 'export'
+        ? text.exportStopped
+        : kind === 'importKeys'
+          ? text.importStopped(outcome.succeeded)
+          : text.commandsStopped(outcome.succeeded)
+    return { kind: 'warn', text: stopped, detail: null }
   }
 
-  const parts = [done]
+  const parts = [
+    kind === 'export'
+      ? text.exported(outcome.succeeded)
+      : kind === 'importKeys'
+        ? text.imported(outcome.succeeded)
+        : text.ranCommands(outcome.succeeded),
+  ]
   const skipped = kind === 'importCommands' ? 0 : skippedOf(outcome)
   if (skipped > 0) {
-    const why = kind === 'export' ? '已不存在' : '已存在，未覆盖'
-    parts.push(`已跳过 ${formatCount(skipped)} 个（${why}）`)
+    parts.push(kind === 'export' ? text.skippedGone(skipped) : text.skippedExisting(skipped))
   }
   if (outcome.failed > 0) {
-    parts.push(`失败 ${formatCount(outcome.failed)} ${unit}`)
+    parts.push(kind === 'importCommands' ? text.failedCommands(outcome.failed) : text.failedKeys(outcome.failed))
     return { kind: 'danger', text: parts.join(' · '), detail: outcome.message }
   }
   // 树是显式加载的快照，不跟着 keyspace 版本号刷新（doc/frontend/batch.md「结果反馈」）：
   // 新导入的 key 不会自己出现在树上，说一句，免得用户以为没导进去
-  const detail = kind !== 'export' && outcome.succeeded > 0 ? TREE_HINT : null
+  const detail = kind !== 'export' && outcome.succeeded > 0 ? text.treeHint : null
   return { kind: 'ok', text: parts.join(' · '), detail }
 }

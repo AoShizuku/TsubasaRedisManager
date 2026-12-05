@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Dlg from '@/components/ui/Dlg.vue'
 import Icon from '@/components/ui/Icon.vue'
+import MarkedText from '@/components/ui/MarkedText.vue'
 import Sw from '@/components/ui/Sw.vue'
 import { pickOpenPath, type FileFilter } from '@/api/native'
 import { startImportCommands, startImportKeys } from '@/api/redis'
@@ -11,6 +12,7 @@ import { useSessionsStore } from '@/stores/sessions'
 import { useTabsStore } from '@/stores/tabs'
 import { useTasksStore } from '@/stores/tasks'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 
 /**
  * 导入：「Key 备份」（导出生成的 CSV，逐行 RESTORE）或「命令文件」（每行一条命令，逐行执行）。
@@ -61,21 +63,24 @@ const readonly = computed(() => !!session.value?.readonly)
 const overwriting = computed(() => format.value === 'keys' && replace.value)
 
 const submitLabel = computed(() => {
-  if (format.value === 'commands') return '执行命令文件'
-  return overwriting.value ? '导入并覆盖已存在的 Key' : '导入'
+  if (format.value === 'commands') return t.transfer.import.submitCommands
+  return overwriting.value ? t.transfer.import.submitOverwrite : t.transfer.import.submit
 })
 
 const preview = computed(() => {
-  if (format.value === 'commands') return '<文件里的每一行，原样执行>'
+  if (format.value === 'commands') return t.transfer.import.commandsPreview
   return overwriting.value ? 'RESTORE <key> <ttl> <value> REPLACE' : 'RESTORE <key> <ttl> <value>'
 })
 
 const canSubmit = computed(() => !busy.value && !!session.value && !readonly.value && !!filePath.value)
 
-const ALL_FILES: FileFilter = { name: '所有文件', extensions: ['*'] }
-const FILTERS: Record<ImportFormat, FileFilter[]> = {
-  keys: [{ name: 'Key 备份 (CSV)', extensions: ['csv'] }, ALL_FILES],
-  commands: [{ name: '命令文件', extensions: ['txt', 'redis'] }, ALL_FILES],
+/** 系统文件对话框的类型筛选。筛选名是文案，打开对话框时才取（doc/frontend/i18n.md「文案必须在渲染时取」）。 */
+function filtersFor(kind: ImportFormat): FileFilter[] {
+  const own =
+    kind === 'keys'
+      ? { name: t.transfer.filters.keyBackup, extensions: ['csv'] }
+      : { name: t.transfer.filters.commandFile, extensions: ['txt', 'redis'] }
+  return [own, { name: t.transfer.filters.allFiles, extensions: ['*'] }]
 }
 
 async function pickFile() {
@@ -83,12 +88,12 @@ async function pickFile() {
   picking.value = true
   try {
     const picked = await pickOpenPath({
-      title: format.value === 'keys' ? '选择 Key 备份' : '选择命令文件',
-      filters: FILTERS[format.value],
+      title: format.value === 'keys' ? t.transfer.import.pickKeys : t.transfer.import.pickCommands,
+      filters: filtersFor(format.value),
     })
     if (picked) filePath.value = picked
   } catch (error) {
-    ui.notifyError(error, '无法打开文件对话框')
+    ui.notifyError(error, t.transfer.import.pickFailed)
   } finally {
     picking.value = false
   }
@@ -109,7 +114,7 @@ async function submit() {
     ui.closeImport()
     void report(started.taskId, current.sessionId, kind)
   } catch (error) {
-    ui.notifyError(error, '导入失败')
+    ui.notifyError(error, t.transfer.import.failed)
   } finally {
     busy.value = false
   }
@@ -136,7 +141,7 @@ async function report(taskId: string, sessionId: string, kind: 'importKeys' | 'i
   <Dlg
     v-if="target"
     v-model:open="open"
-    title="导入"
+    :title="t.transfer.import.title"
     :description="scopeLabel"
     :width="520"
     :busy="busy"
@@ -145,49 +150,47 @@ async function report(taskId: string, sessionId: string, kind: 'importKeys' | 'i
       <!-- 只读整个禁用，说明原因，而不是让用户选完文件点下去才被后端拒 -->
       <div v-if="readonly" class="banner banner-warn" style="margin-bottom: 14px">
         <Icon name="lock" :size="12" />
-        <span>该连接为只读模式，不能导入。导入会往库里写数据；要导入请在连接设置里关闭只读后重新打开。</span>
+        <span>{{ t.transfer.import.readonlyBanner }}</span>
       </div>
 
       <div class="form-sec">
-        <div class="cap">文件格式</div>
+        <div class="cap">{{ t.transfer.import.format }}</div>
 
         <label class="pop-opt">
           <span class="radio" :class="{ on: format === 'keys' }" @click="format = 'keys'" />
-          <span>Key 备份（DUMP）</span>
+          <span>{{ t.transfer.import.keys }}</span>
         </label>
-        <p class="transfer-opt-hint">由「导出」生成的 CSV，每行一个 Key，按原来的值与剩余过期时间恢复</p>
+        <p class="transfer-opt-hint">{{ t.transfer.import.keysHint }}</p>
 
         <label class="pop-opt">
           <span class="radio" :class="{ on: format === 'commands' }" @click="format = 'commands'" />
-          <span>命令文件</span>
+          <span>{{ t.transfer.import.commands }}</span>
         </label>
         <p class="transfer-opt-hint">
-          纯文本，每行一条 Redis 命令，按顺序执行；失败的行记一次失败，其余照跑。
-          会改变会话状态的命令一律拒绝（如 <span class="mono">SELECT</span>、<span class="mono">MULTI</span>、
-          <span class="mono">SUBSCRIBE</span>），<span class="mono">MULTI</span> 到 <span class="mono">EXEC</span> 的整块都不执行
+          <MarkedText :text="t.transfer.import.commandsHint" code-tag="span" code-class="mono" />
         </p>
       </div>
 
       <div class="form-sec">
-        <div class="cap">文件</div>
+        <div class="cap">{{ t.transfer.import.file }}</div>
         <div class="transfer-file">
           <span v-if="filePath" class="transfer-path" :title="filePath">{{ filePath }}</span>
-          <span v-else class="transfer-path is-unset">还没有选择文件</span>
+          <span v-else class="transfer-path is-unset">{{ t.transfer.file.unset }}</span>
           <Btn size="sm" icon="folder-open" :disabled="picking || readonly" @click="pickFile">
-            {{ filePath ? '更改…' : '选择…' }}
+            {{ filePath ? t.transfer.file.change : t.transfer.file.choose }}
           </Btn>
         </div>
       </div>
 
       <div v-if="format === 'keys'" class="form-sec">
-        <div class="cap">已存在的 Key</div>
+        <div class="cap">{{ t.transfer.import.existing }}</div>
         <label class="transfer-replace">
           <Sw v-model="replace" :disabled="readonly" />
-          <span>覆盖已存在的 Key</span>
+          <span>{{ t.transfer.import.replace }}</span>
         </label>
         <p class="field-hint" style="grid-column: auto; margin-top: 6px">
-          <template v-if="replace">已存在的 Key 会被文件里的值整个替换，原来的值无法找回</template>
-          <template v-else>已存在的 Key 保持原样，计为「已跳过」</template>
+          <template v-if="replace">{{ t.transfer.import.replaceOn }}</template>
+          <template v-else>{{ t.transfer.import.replaceOff }}</template>
         </p>
       </div>
     </div>
@@ -196,20 +199,20 @@ async function report(taskId: string, sessionId: string, kind: 'importKeys' | 'i
       <div class="bulk-note">
         <span v-if="overwriting" class="bulk-danger">
           <Icon name="alert-triangle" :size="12" />
-          已存在的 Key 会被覆盖，不可撤销
+          {{ t.transfer.import.noteOverwrite }}
         </span>
-        <span v-else-if="format === 'keys'">已存在的 Key 不会被改动</span>
-        <span v-else>文件里的命令会原样执行，请确认它的来源</span>
+        <span v-else-if="format === 'keys'">{{ t.transfer.import.noteKeys }}</span>
+        <span v-else>{{ t.transfer.import.noteCommands }}</span>
         <span class="bulk-cmd mono">{{ preview }}</span>
       </div>
 
       <span class="spacer" />
-      <Btn :disabled="busy" @click="ui.closeImport()">取消</Btn>
+      <Btn :disabled="busy" @click="ui.closeImport()">{{ t.common.cancel }}</Btn>
       <Btn
         :variant="overwriting ? 'dangerSolid' : 'primary'"
         icon="upload"
         :disabled="!canSubmit"
-        :title="readonly ? '该连接为只读模式' : undefined"
+        :title="readonly ? t.common.readonlyConnection : undefined"
         @click="submit"
       >
         {{ submitLabel }}

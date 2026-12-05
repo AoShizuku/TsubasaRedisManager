@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { t } from '@/i18n'
 import {
   exportFileName,
   fileTimestamp,
   skippedOf,
   transferToast,
-  TREE_HINT,
   type TransferOutcome,
 } from './transfer'
 
@@ -71,11 +71,11 @@ describe('transferToast', () => {
     expect(transferToast('importKeys', outcome({ processed: 3, succeeded: 3 }))).toEqual({
       kind: 'ok',
       text: '已导入 3 个 Key',
-      detail: TREE_HINT,
+      detail: t.transfer.toast.treeHint,
     })
     expect(transferToast('importKeys', outcome({ processed: 3 })).detail).toBeNull()
     expect(transferToast('importCommands', outcome({ processed: 2, succeeded: 2 })).detail).toBe(
-      TREE_HINT,
+      t.transfer.toast.treeHint,
     )
   })
 

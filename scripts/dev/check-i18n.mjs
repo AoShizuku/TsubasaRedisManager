@@ -44,9 +44,6 @@ const PENDING = new Set([
 
   // 设置、导入导出
   'src/components/dialogs/SettingsDialog.vue',
-  'src/components/dialogs/ImportDialog.vue',
-  'src/components/dialogs/ExportDialog.vue',
-  'src/lib/transfer.ts',
 ])
 
 /* ── 收集 ─────────────────────────────────────────────── */

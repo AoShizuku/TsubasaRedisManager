@@ -5,7 +5,6 @@ import Dlg from '@/components/ui/Dlg.vue'
 import KeyScopePicker from './KeyScopePicker.vue'
 import { pickSavePath } from '@/api/native'
 import { startExportKeys } from '@/api/redis'
-import { formatCount } from '@/lib/format'
 import { scopeAffected, scopeReady, scopeTaskArgs, type KeyScope } from '@/lib/keyScope'
 import { exportFileName, transferToast } from '@/lib/transfer'
 import { useSessionsStore } from '@/stores/sessions'
@@ -13,6 +12,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useTabsStore } from '@/stores/tabs'
 import { useTasksStore } from '@/stores/tasks'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 
 /**
  * 导出 Key：把作用范围里每个 key 的 DUMP 与剩余 TTL 写成 CSV，「导入」可以原样恢复。
@@ -61,13 +61,13 @@ const selectedCount = computed(() => target.value?.keys.length ?? 0)
 const affected = computed(() => scopeAffected(scope.value, selectedCount.value, null))
 
 const submitLabel = computed(() =>
-  affected.value === null ? '导出' : `导出 ${formatCount(affected.value)} 个 Key`,
+  affected.value === null ? t.transfer.export.submit : t.transfer.export.submitCount(affected.value),
 )
 
 const preview = computed(() =>
   scope.value === 'keys'
     ? 'DUMP <key> + PTTL <key>'
-    : `SCAN MATCH ${pattern.value.trim() || '<模式>'} → DUMP + PTTL`,
+    : `SCAN MATCH ${pattern.value.trim() || t.transfer.export.patternPlaceholder} → DUMP + PTTL`,
 )
 
 const canSubmit = computed(
@@ -85,15 +85,15 @@ async function pickOutput() {
   picking.value = true
   try {
     const picked = await pickSavePath({
-      title: '导出 Key',
+      title: t.transfer.export.title,
       defaultPath:
         outputPath.value ??
         exportFileName(current.name, current.cluster ? null : current.db, new Date()),
-      filters: [{ name: 'Key 备份 (CSV)', extensions: ['csv'] }],
+      filters: [{ name: t.transfer.filters.keyBackup, extensions: ['csv'] }],
     })
     if (picked) outputPath.value = picked
   } catch (error) {
-    ui.notifyError(error, '无法打开保存对话框')
+    ui.notifyError(error, t.transfer.export.pickFailed)
   } finally {
     picking.value = false
   }
@@ -114,7 +114,7 @@ async function submit() {
     ui.closeExport()
     void report(started.taskId)
   } catch (error) {
-    ui.notifyError(error, '导出失败')
+    ui.notifyError(error, t.transfer.toast.failed.export)
   } finally {
     busy.value = false
   }
@@ -136,7 +136,7 @@ async function report(taskId: string) {
   <Dlg
     v-if="target"
     v-model:open="open"
-    title="导出 Key"
+    :title="t.transfer.export.title"
     :description="scopeLabel"
     :width="520"
     :busy="busy"
@@ -149,12 +149,12 @@ async function report(taskId: string) {
       />
 
       <div class="form-sec">
-        <div class="cap">保存到</div>
+        <div class="cap">{{ t.transfer.export.saveTo }}</div>
         <div class="transfer-file">
           <span v-if="outputPath" class="transfer-path" :title="outputPath">{{ outputPath }}</span>
-          <span v-else class="transfer-path is-unset">还没有选择文件</span>
+          <span v-else class="transfer-path is-unset">{{ t.transfer.file.unset }}</span>
           <Btn size="sm" icon="folder-open" :disabled="picking" @click="pickOutput">
-            {{ outputPath ? '更改…' : '选择…' }}
+            {{ outputPath ? t.transfer.file.change : t.transfer.file.choose }}
           </Btn>
         </div>
       </div>
@@ -162,12 +162,12 @@ async function report(taskId: string) {
 
     <template #footer>
       <div class="bulk-note">
-        <span>每个 Key 一行：序列化的值与剩余过期时间，可用「导入」原样恢复</span>
+        <span>{{ t.transfer.export.note }}</span>
         <span class="bulk-cmd mono">{{ preview }}</span>
       </div>
 
       <span class="spacer" />
-      <Btn :disabled="busy" @click="ui.closeExport()">取消</Btn>
+      <Btn :disabled="busy" @click="ui.closeExport()">{{ t.common.cancel }}</Btn>
       <Btn variant="primary" icon="download" :disabled="!canSubmit" @click="submit">
         <span class="num">{{ submitLabel }}</span>
       </Btn>

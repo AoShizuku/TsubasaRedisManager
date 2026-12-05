@@ -70,6 +70,9 @@ npm test             # 前端 vitest
   `services/values.rs` 的语义化命令或 `services/task.rs` 的任务。`src/api/` 是 Tauri 调用的
   唯一入口，里面**刻意没有**通用的「发一条命令」函数 —— 见 [ipc-contract](doc/backend/ipc-contract.md)「不做」。
 - `src/types/ipc.ts` 是 Rust `models.rs` 与 `values.rs` 的手工镜像，**改后端就要改这里**，没有生成器。
+  错误 code 同样手工镜像：`error_codes.rs` 的 `ErrorCode` ↔ `ipc.ts` 的 `ErrorArgsByCode`（登记每个 code 的 `args`），
+  新增 code 连同两份词典的 `errors` 一起改。已有的 code 不改名，前端按其中一些分支。
+  见 [ipc-contract](doc/backend/ipc-contract.md)「错误」。
 - **参数形状按每种类型真实的分页语义设计**：Hash/Set 游标、List/ZSet 下标区间、Stream ID 区间，不做统一抽象。
 - **值一律用 `RedisText`**（`text` 与 `base64` 恰好一个非空）；写入参数一律是 base64 字节。
 - **key 名同样是字节**：参数是 `keyBase64` / `keysBase64`，读侧是 `RedisText`。前端一进来就换成身份 `KeyId`
@@ -91,8 +94,8 @@ npm test             # 前端 vitest
 - **连接超时是显式设的**（`connection::REDIS_RESPONSE_TIMEOUT`）；redis-rs 单机默认 500ms、集群默认无超时，
   两边都不能用。Monitor / 订阅走 `open_dedicated_client`，不设响应超时。见 [sessions](doc/backend/sessions.md)「超时」。
 - **依赖服务端版本 / 参数 / 模块的功能走能力注册表**（`services/capabilities.rs`），**不按 `redis_version` 判**
-  （Valkey 8+ 固定报 7.2.4）。功能连同自己的登记项一起提交；前端只认 `Capability.usable`，提示原样用后端的
-  `reason`；后端入口 `require`、受保护命令 `guard`。权限不是能力：`NOPERM` 走 `AppError::PermissionDenied`。
+  （Valkey 8+ 固定报 7.2.4）。功能连同自己的登记项一起提交；前端只认 `Capability.usable`，前端按
+  `CapabilityReason` 出文案（`capabilityReasonText`），不自己判；后端入口 `require`、受保护命令 `guard`。权限不是能力：`NOPERM` 走 `AppError::PermissionDenied`。
   见 [capabilities](doc/backend/capabilities.md)。
 - **STRING 保存绝不退回裸 `SET`**（会清 TTL）：`KEEPTTL` 不可用走脚本，脚本也不可用就拒绝。
 - **List 按下标删除是 Lua 原子操作**（`DELETE_LIST_ITEM_SCRIPT`），不要拆成 `LSET` + `LREM` 两条。
@@ -101,7 +104,8 @@ npm test             # 前端 vitest
 
 ## 界面文案
 
-- **界面文案一律进 `src/i18n/`，后端只给 code 与参数。** 代码里写死中文，`npm run check` 的
+- **界面文案一律进 `src/i18n/`，后端只给 code 与参数。** 后端的 `message` 是英文兜底，`detail` 只放服务端与库的原文，
+  我们自己判出的原因是 code 加 `args`。代码里写死中文，`npm run check` 的
   `check-i18n.mjs` 直接失败（迁移期间 `PENDING` 名单里的文件除外）。见 [i18n](doc/frontend/i18n.md)。
 - **文案在渲染时取**：`t.xxx` 只写在模板、`computed`、函数体里，不在模块顶层或 setup 的普通 const 里求值。
 - 中文词典是源头，英文词典由类型对齐；英文一律 sentence case，术语以 `doc/frontend/i18n.md`「术语表」为准。

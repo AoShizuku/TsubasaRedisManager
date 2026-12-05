@@ -97,7 +97,7 @@ async fn force_capability(
         Capability {
             state: to,
             usable,
-            reason: "forced by test".into(),
+            reason: tsubasa_redis_manager_lib::services::capabilities::CapabilityReason::RejectedAtRuntime,
         },
     );
 }
@@ -240,7 +240,7 @@ async fn dragonfly_keeps_field_ttl_through_hsetex_and_the_script_fallback() {
     let opened = open(&state, "TEST_DRAGONFLY_PORT").await;
     let id = &opened.connection_id;
     let set_ex = &opened.capabilities[&CapabilityId::HashSetEx];
-    assert!(set_ex.usable, "{}", set_ex.reason);
+    assert!(set_ex.usable, "{:?}", set_ex.reason);
     assert_field_ttl_survives_edit_and_rename(&state, id, 1000).await;
     assert_rename_replaces_the_field_and_keeps_the_key_ttl(&state, id).await;
     close_connection(&state, id).await.unwrap();
@@ -333,9 +333,15 @@ async fn redis_7_4_refuses_when_scripting_is_unusable() {
     close_connection(&state, id).await.unwrap();
 
     // 绝不退回裸 HSET 悄悄清掉字段 TTL：值不变、TTL 不变、明确报错
-    for result in [saved, renamed] {
+    // cause 说的是脚本为什么不可用，前端把它接在句子后面
+    for (result, code) in [
+        (saved, "redis.hash_keep_ttl_unavailable"),
+        (renamed, "redis.hash_rename_unavailable"),
+    ] {
         let payload = result.expect_err("must be refused").payload();
-        assert_eq!(payload.code, "redis.capability_unsupported");
+        assert_eq!(payload.code, code);
+        let cause = payload.cause.expect("why scripting is unusable");
+        assert_eq!(cause.code, "redis.capability_unsupported");
     }
     assert_eq!(value.as_deref(), Some("1"));
     assert_eq!(after, before);

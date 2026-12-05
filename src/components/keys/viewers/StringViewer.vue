@@ -32,7 +32,7 @@ import {
   textOf,
   textValue,
 } from '@/lib/redisText'
-import { capabilityBlockedReason } from '@/lib/capabilities'
+import { capabilityBlockedReason, capabilityReasonText } from '@/lib/capabilities'
 import { t } from '@/i18n'
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
@@ -343,13 +343,15 @@ const codecSource = computed<RedisText>(() =>
 /**
  * 保存要保留原有过期时间：KEEPTTL 不可用时后端改走脚本，脚本也不可用就只能拒绝 ——
  * 绝不退回裸 SET 悄悄清掉 TTL。见 doc/backend/capabilities.md「STRING 保存」。
- * 原因用后端的 reason，不自己拼服务端版本；写在工具条下面（`.blocked-notes`），悬停提示只是补充。
+ * 原因按后端给的 reason 措辞，不自己拼服务端版本；写在工具条下面（`.blocked-notes`），悬停提示只是补充。
  */
 const keepTtlBlocked = computed(() => {
   const capabilities = sessions.sessions.get(props.sessionId)?.capabilities
   if (capabilities?.setKeepTtl.state !== 'unsupported') return null
   const scripting = capabilityBlockedReason(capabilities, 'scripting')
-  return scripting ? t.viewer.string.keepTtlBlocked(capabilities.setKeepTtl.reason, scripting) : null
+  return scripting
+    ? t.viewer.string.keepTtlBlocked(capabilityReasonText('setKeepTtl', capabilities.setKeepTtl), scripting)
+    : null
 })
 
 const saveTitle = computed(() => {

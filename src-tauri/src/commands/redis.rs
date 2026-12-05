@@ -1,4 +1,4 @@
-use crate::error::AppResult;
+use crate::error::{AppResult, ErrorCode};
 use crate::models::{
     BatchDeleteTaskOptions, BatchTtlTaskOptions, CommandLogEvent, CommandResult, ConnectionConfig,
     ConnectionOpened, ConnectionStatusEvent, ExportKeysTaskOptions, ImportKeysTaskOptions,
@@ -1123,7 +1123,9 @@ fn connections_path(app: &AppHandle) -> AppResult<PathBuf> {
     app.path()
         .app_data_dir()
         .map(|dir| dir.join("connections.json"))
-        .map_err(|err| connection_store_error("connection_store.load_failed", err.to_string()))
+        .map_err(|err| {
+            connection_store_error(ErrorCode::ConnectionStoreLoadFailed, err.to_string())
+        })
 }
 
 fn connection_name_for_config(config: &ConnectionConfig) -> String {

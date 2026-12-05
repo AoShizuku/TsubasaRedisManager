@@ -16,7 +16,7 @@ use base64::{engine::general_purpose, Engine as _};
 use serde::{Deserialize, Serialize};
 
 pub use super::clone_task::{get_clone_task, start_clone_task};
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{RedisText, TtlCondition, TtlMode};
 use crate::services::capabilities::{self, Capability, CapabilityId, CapabilityState};
 use crate::services::connection::{session_runtime, writable_runtime};
@@ -219,6 +219,16 @@ pub struct StreamPendingQuery {
 ///
 /// 不是为了好看：Redis 的值是任意字节，而 JSON 字符串装不下非 UTF-8 序列。
 /// 用文本传参会让"把一个 gzip 值原样写回去"这件事从一开始就不可能。
+/// 保留 TTL 的写法都走不通时的拒绝。cause 是 `scripting` 为什么不可用，前端把它接在句子后面。
+fn keep_ttl_refusal(code: ErrorCode, scripting: Capability) -> AppError {
+    let cause = AppError::CapabilityUnsupported {
+        capability: CapabilityId::Scripting,
+        reason: Some(scripting.reason),
+        detail: None,
+    };
+    AppError::coded(code).cause(&cause).into()
+}
+
 fn decode_arg(base64_value: &str) -> AppResult<Vec<u8>> {
     general_purpose::STANDARD
         .decode(base64_value)
@@ -424,11 +434,10 @@ pub async fn set_string_value(
     if keep_ttl.state == CapabilityState::Unsupported {
         let scripting = runtime.capability(CapabilityId::Scripting);
         if !scripting.usable {
-            return Err(AppError::CapabilityUnsupported {
-                message: "服务端不支持 KEEPTTL，Lua 脚本也不可用，无法在保留过期时间的前提下保存"
-                    .into(),
-                detail: Some(scripting.reason),
-            });
+            return Err(keep_ttl_refusal(
+                ErrorCode::StringKeepTtlUnavailable,
+                scripting,
+            ));
         }
         let mut command = redis::cmd("EVAL");
         command.arg(SET_KEEP_TTL_SCRIPT).arg(1).arg(key).arg(bytes);
@@ -892,25 +901,19 @@ fn check_field_expiry(mode: TtlMode, value: i64, now_unix: i64) -> AppResult<()>
         TtlMode::Persist => return Ok(()),
         TtlMode::Relative => {
             if value <= 0 {
-                return Err(AppError::InvalidCommand(
-                    "A relative TTL must be at least one second".into(),
-                ));
+                return Err(AppError::coded(ErrorCode::TtlRelativeTooShort).into());
             }
             now_unix.saturating_add(value)
         }
         TtlMode::Absolute => {
             if value <= now_unix {
-                return Err(AppError::InvalidCommand(
-                    "An absolute TTL must be in the future".into(),
-                ));
+                return Err(AppError::coded(ErrorCode::TtlAbsoluteInPast).into());
             }
             value
         }
     };
     if at > MAX_FIELD_EXPIRY_UNIX {
-        return Err(AppError::InvalidCommand(
-            "A field may not expire later than the year 9999".into(),
-        ));
+        return Err(AppError::coded(ErrorCode::TtlFieldTooFar).into());
     }
     Ok(())
 }
@@ -1262,12 +1265,10 @@ async fn set_hash_field_with_ttl(
         HashWritePath::SetEx => CapabilityId::HashSetEx,
         HashWritePath::Script => CapabilityId::Scripting,
         HashWritePath::Plain | HashWritePath::Refuse => {
-            return Err(AppError::CapabilityUnsupported {
-                message:
-                    "服务端不支持 HSETEX，Lua 脚本也不可用，无法把字段值与过期时间一起原子写入"
-                        .into(),
-                detail: Some(scripting.reason),
-            });
+            return Err(keep_ttl_refusal(
+                ErrorCode::HashTtlWriteUnavailable,
+                scripting,
+            ));
         }
     };
     let command = build_set_hash_field_with_ttl(path, key, &field, &value, ttl);
@@ -1349,12 +1350,10 @@ pub async fn set_hash_field(
             )?;
         }
         HashWritePath::Refuse => {
-            return Err(AppError::CapabilityUnsupported {
-                message:
-                    "服务端不支持 HSETEX，Lua 脚本也不可用，无法在保留字段过期时间的前提下保存"
-                        .into(),
-                detail: Some(scripting.reason),
-            });
+            return Err(keep_ttl_refusal(
+                ErrorCode::HashKeepTtlUnavailable,
+                scripting,
+            ));
         }
     }
     Ok(())
@@ -1421,10 +1420,10 @@ pub async fn rename_hash_field(
             executor.query_raw(delete).await?;
         }
         HashWritePath::SetEx | HashWritePath::Refuse => {
-            return Err(AppError::CapabilityUnsupported {
-                message: "Lua 脚本不可用，无法在保留字段过期时间的前提下改名".into(),
-                detail: Some(scripting.reason),
-            });
+            return Err(keep_ttl_refusal(
+                ErrorCode::HashRenameUnavailable,
+                scripting,
+            ));
         }
     }
     Ok(())
@@ -1990,12 +1989,11 @@ fn parse_xpending_entries(value: redis::Value) -> AppResult<Vec<StreamPendingEnt
 
 fn check_pending_count(count: usize) -> AppResult<()> {
     if count == 0 || count > MAX_STREAM_PENDING_COUNT {
-        return Err(stream_fault(
-            "invalid_count",
-            format!(
-                "每次读取的待确认消息数必须在 1 至 {MAX_STREAM_PENDING_COUNT} 之间，收到 {count}"
-            ),
-        ));
+        return Err(AppError::coded(ErrorCode::StreamInvalidCount)
+            .arg("what", "pending")
+            .arg("max", MAX_STREAM_PENDING_COUNT)
+            .arg("count", count)
+            .into());
     }
     Ok(())
 }
@@ -2041,15 +2039,15 @@ fn idle_at_least(entry: &StreamPendingEntry, min_idle_ms: u64) -> bool {
 fn translate_group_error(error: AppError) -> AppError {
     if let AppError::RedisCommandFailed(detail) = &error {
         if detail.contains("NOGROUP") {
-            return stream_fault("no_group", "消费组不存在，可能已被删除");
+            return stream_fault(ErrorCode::StreamNoGroup);
         }
         if detail.contains("BUSYGROUP") {
-            return stream_fault("group_exists", "已有同名的消费组");
+            return stream_fault(ErrorCode::StreamGroupExists);
         }
         if detail.to_ascii_lowercase().contains("no such key")
             || detail.contains("requires the key to exist")
         {
-            return stream_fault("key_missing", "这个 Stream 已不存在");
+            return stream_fault(ErrorCode::StreamKeyMissing);
         }
     }
     error
@@ -2204,12 +2202,18 @@ const MAX_STREAM_BATCH_IDS: usize = 10_000;
 /// 每条命令带的 ID 数：单条命令的参数越多，服务端单次阻塞越久。
 const STREAM_ID_CHUNK: usize = 1_000;
 
-fn stream_fault(code: &str, message: impl Into<String>) -> AppError {
-    AppError::StreamFailed {
-        code: format!("redis.stream_{code}"),
-        message: message.into(),
-        detail: None,
-    }
+/// 认得出的 Stream 错误：句子在前端词典，服务端的英文原话不透出
+/// （认不出的仍走 `RedisCommandFailed`）。
+fn stream_fault(code: ErrorCode) -> AppError {
+    AppError::coded(code).into()
+}
+
+/// `redis.stream_invalid_id`：`form` 决定句子说的是哪一种 ID。
+fn invalid_stream_id(form: &str, id: &str) -> AppError {
+    AppError::coded(ErrorCode::StreamInvalidId)
+        .arg("form", form)
+        .arg("id", id)
+        .into()
 }
 
 /// 只认纯十进制数字：`u64::from_str` 还收 `+5`，那不是界面上会出现的 ID 形态。
@@ -2238,16 +2242,12 @@ pub struct StreamFieldInput {
 /// 与新建 key 共用一份，追加一条消息和新建时写第一条是同一件事。
 fn build_xadd(key: &[u8], id: &str, fields: &[StreamFieldInput]) -> AppResult<redis::Cmd> {
     if id != "*" && parse_stream_id(id).is_none() {
-        return Err(stream_fault(
-            "invalid_id",
-            format!("ID 必须是 * 或完整的 <毫秒>-<序号>（如 1700000000000-0），收到「{id}」"),
-        ));
+        return Err(invalid_stream_id("add", id));
     }
     if fields.is_empty() || fields.len() > MAX_ROWS {
-        return Err(stream_fault(
-            "invalid_fields",
-            format!("一条消息需要 1 至 {MAX_ROWS} 个字段"),
-        ));
+        return Err(AppError::coded(ErrorCode::StreamInvalidFields)
+            .arg("max", MAX_ROWS)
+            .into());
     }
     let mut command = redis::cmd("XADD");
     command.arg(key).arg(id);
@@ -2257,13 +2257,9 @@ fn build_xadd(key: &[u8], id: &str, fields: &[StreamFieldInput]) -> AppResult<re
             let bytes = decode_arg(encoded)?;
             total += bytes.len();
             if total > MAX_INITIAL_BYTES {
-                return Err(stream_fault(
-                    "too_large",
-                    format!(
-                        "一条消息的内容上限为 {} MiB",
-                        MAX_INITIAL_BYTES / 1024 / 1024
-                    ),
-                ));
+                return Err(AppError::coded(ErrorCode::StreamTooLarge)
+                    .arg("limitMib", MAX_INITIAL_BYTES / 1024 / 1024)
+                    .into());
             }
             command.arg(bytes);
         }
@@ -2277,13 +2273,10 @@ fn translate_xadd_error(error: AppError) -> AppError {
         // 判据是 last-generated-id，被删掉的条目也推高过它 —— 用户手里只有表里看得到的 ID，
         // 不说清楚这一点，他会对着「明明比最大的那条大」的 ID 想不通
         if detail.contains("equal or smaller than the target stream top item") {
-            return stream_fault(
-                "id_too_small",
-                "ID 必须大于这个 Stream 生成过的最大 ID。已删除的条目也算，所以表里能看到的最大 ID 不一定是它；不确定时用 * 让服务端生成",
-            );
+            return stream_fault(ErrorCode::StreamIdTooSmall);
         }
         if detail.contains("must be greater than 0-0") {
-            return stream_fault("id_zero", "ID 必须大于 0-0");
+            return stream_fault(ErrorCode::StreamIdZero);
         }
     }
     error
@@ -2310,26 +2303,22 @@ pub async fn stream_add(
     Ok(plain_string(Some(&value)))
 }
 
-/// 校验 ID 清单并按 `STREAM_ID_CHUNK` 切块。`verb` 进文案（「删除」「确认」「认领」）。
+/// 校验 ID 清单并按 `STREAM_ID_CHUNK` 切块。`operation` 进 `args`（`delete` / `ack` / `claim` /
+/// `nack` / `ackDelete`），前端按它选整句。
 /// 只收完整的 `<ms>-<seq>`：这些 ID 都来自表里的行，不完整说明拼错了，不让服务端去猜。
 fn stream_id_chunks<'a>(
     ids: &'a [String],
-    verb: &str,
+    operation: &str,
 ) -> AppResult<std::slice::Chunks<'a, String>> {
     if ids.len() > MAX_STREAM_BATCH_IDS {
-        return Err(stream_fault(
-            "too_many_ids",
-            format!(
-                "一次最多{verb} {MAX_STREAM_BATCH_IDS} 条消息，收到 {} 条",
-                ids.len()
-            ),
-        ));
+        return Err(AppError::coded(ErrorCode::StreamTooManyIds)
+            .arg("operation", operation)
+            .arg("max", MAX_STREAM_BATCH_IDS)
+            .arg("count", ids.len())
+            .into());
     }
     if let Some(bad) = ids.iter().find(|id| parse_stream_id(id).is_none()) {
-        return Err(stream_fault(
-            "invalid_id",
-            format!("「{bad}」不是完整的消息 ID（<毫秒>-<序号>）"),
-        ));
+        return Err(invalid_stream_id("entry", bad));
     }
     Ok(ids.chunks(STREAM_ID_CHUNK))
 }
@@ -2348,7 +2337,7 @@ fn unique_ids(ids: &[String]) -> Vec<String> {
 
 /// 校验并分块拼 `XDEL`。
 fn build_xdel_chunks(key: &[u8], ids: &[String]) -> AppResult<Vec<redis::Cmd>> {
-    Ok(stream_id_chunks(ids, "删除")?
+    Ok(stream_id_chunks(ids, "delete")?
         .map(|chunk| {
             let mut command = redis::cmd("XDEL");
             command.arg(key).arg(chunk);
@@ -2404,24 +2393,20 @@ fn add_count(total: &mut u64, value: redis::Value) -> AppResult<()> {
     Ok(())
 }
 
-/// 已经有块成功之后的失败：`message` 只报已确认的部分，原错误进 `detail`。
-fn partial_stream_fault(code: &str, message: String, error: AppError) -> AppError {
-    let cause = error.payload();
-    AppError::StreamFailed {
-        code: format!("redis.stream_{code}"),
-        message,
-        detail: Some(match cause.detail {
-            Some(detail) => format!("{}：{detail}", cause.message),
-            None => cause.message,
-        }),
+/// 已经有块成功之后的失败（`redis.stream_*_partial`）：`args` 只报已确认的部分，原错误进 `cause`。
+fn partial_stream_fault(code: ErrorCode, done: &[(&str, u64)], error: AppError) -> AppError {
+    let mut fault = AppError::coded(code).cause(&error);
+    for (name, value) in done {
+        fault = fault.arg(name, *value);
     }
+    fault.into()
 }
 
 /// XDEL 重复执行无害，重新加载后再删即可。
 fn partial_delete_fault(deleted: u64, error: AppError) -> AppError {
     partial_stream_fault(
-        "delete_partial",
-        format!("删除中途失败：已确认删除 {deleted} 条，其余请重新加载后再删（重复删除是安全的）"),
+        ErrorCode::StreamDeletePartial,
+        &[("deleted", deleted)],
         error,
     )
 }
@@ -2462,6 +2447,13 @@ pub enum StreamTrimStrategy {
     MinId,
 }
 
+fn invalid_threshold(strategy: &str, threshold: &str) -> AppError {
+    AppError::coded(ErrorCode::StreamInvalidThreshold)
+        .arg("strategy", strategy)
+        .arg("threshold", threshold)
+        .into()
+}
+
 fn build_xtrim(
     key: &[u8],
     strategy: StreamTrimStrategy,
@@ -2474,20 +2466,14 @@ fn build_xtrim(
     match strategy {
         StreamTrimStrategy::MaxLen => {
             if parse_decimal(threshold).is_none() {
-                return Err(stream_fault(
-                    "invalid_threshold",
-                    format!("保留条数必须是非负整数，收到「{threshold}」"),
-                ));
+                return Err(invalid_threshold("maxLen", threshold));
             }
             command.arg("MAXLEN");
         }
         StreamTrimStrategy::MinId => {
             // 只写毫秒时服务端按 <ms>-0 处理
             if parse_decimal(threshold).is_none() && parse_stream_id(threshold).is_none() {
-                return Err(stream_fault(
-                    "invalid_threshold",
-                    format!("ID 必须是 <毫秒> 或 <毫秒>-<序号>，收到「{threshold}」"),
-                ));
+                return Err(invalid_threshold("minId", threshold));
             }
             command.arg("MINID");
         }
@@ -2559,7 +2545,7 @@ pub async fn stream_trim(
 
 /// 校验并分块拼 `XACK key group id…`。
 fn build_xack_chunks(key: &[u8], group: &[u8], ids: &[String]) -> AppResult<Vec<redis::Cmd>> {
-    Ok(stream_id_chunks(ids, "确认")?
+    Ok(stream_id_chunks(ids, "ack")?
         .map(|chunk| {
             let mut command = redis::cmd("XACK");
             command.arg(key).arg(group).arg(chunk);
@@ -2582,9 +2568,9 @@ fn build_xclaim_chunks(
 ) -> AppResult<Vec<redis::Cmd>> {
     // 服务端收空名字并真的建出一个叫 "" 的消费者，界面上它没法被认出来
     if consumer.is_empty() {
-        return Err(stream_fault("invalid_consumer", "目标消费者的名字不能为空"));
+        return Err(stream_fault(ErrorCode::StreamInvalidConsumer));
     }
-    Ok(stream_id_chunks(ids, "认领")?
+    Ok(stream_id_chunks(ids, "claim")?
         .map(|chunk| {
             let mut command = redis::cmd("XCLAIM");
             command
@@ -2634,18 +2620,14 @@ fn absorb_claimed(claimed: &mut Vec<String>, value: redis::Value) -> AppResult<(
 
 /// XACK 重复执行无害：已经确认过的不在 PEL 里，不计数也不报错。
 fn partial_ack_fault(acked: u64, error: AppError) -> AppError {
-    partial_stream_fault(
-        "ack_partial",
-        format!("确认中途失败：已确认 {acked} 条，其余请重新加载后再确认（重复确认是安全的）"),
-        error,
-    )
+    partial_stream_fault(ErrorCode::StreamAckPartial, &[("acked", acked)], error)
 }
 
 /// 已认领的那些闲置时间已经清零，按原来的最小闲置时间重试不会再认领它们一次。
 fn partial_claim_fault(claimed: usize, error: AppError) -> AppError {
     partial_stream_fault(
-        "claim_partial",
-        format!("认领中途失败：已确认认领 {claimed} 条，其余请重新加载后再认领"),
+        ErrorCode::StreamClaimPartial,
+        &[("claimed", claimed as u64)],
         error,
     )
 }
@@ -2726,10 +2708,7 @@ fn check_group_position(id: &str) -> AppResult<()> {
     if id == "$" || id == "0" || parse_stream_id(id).is_some() {
         return Ok(());
     }
-    Err(stream_fault(
-        "invalid_id",
-        format!("位置必须是 $、0 或完整的 <毫秒>-<序号>（如 1700000000000-0），收到「{id}」"),
-    ))
+    Err(invalid_stream_id("groupPosition", id))
 }
 
 /// 拼 `XGROUP CREATE key group start`。
@@ -2739,7 +2718,7 @@ fn check_group_position(id: &str) -> AppResult<()> {
 /// 已经存在的空名字组照样能删、能设位置 —— 那是清理别处建出来的东西。
 fn build_xgroup_create(key: &[u8], group: &[u8], start: &str) -> AppResult<redis::Cmd> {
     if group.is_empty() {
-        return Err(stream_fault("invalid_group", "消费组名不能为空"));
+        return Err(stream_fault(ErrorCode::StreamInvalidGroup));
     }
     check_group_position(start)?;
     let mut command = redis::cmd("XGROUP");
@@ -2909,19 +2888,17 @@ fn parse_xautoclaim(value: redis::Value) -> AppResult<AutoclaimRound> {
 /// 不完整的起点、越界的上限。
 fn check_autoclaim(consumer: &[u8], start: &str, limit: usize) -> AppResult<()> {
     if consumer.is_empty() {
-        return Err(stream_fault("invalid_consumer", "目标消费者的名字不能为空"));
+        return Err(stream_fault(ErrorCode::StreamInvalidConsumer));
     }
     if parse_stream_id(start).is_none() {
-        return Err(stream_fault(
-            "invalid_id",
-            format!("起点必须是完整的 <毫秒>-<序号>（从头扫是 0-0），收到「{start}」"),
-        ));
+        return Err(invalid_stream_id("autoclaimStart", start));
     }
     if limit == 0 || limit > MAX_AUTOCLAIM_LIMIT {
-        return Err(stream_fault(
-            "invalid_count",
-            format!("一次认领的条数必须在 1 至 {MAX_AUTOCLAIM_LIMIT} 之间，收到 {limit}"),
-        ));
+        return Err(AppError::coded(ErrorCode::StreamInvalidCount)
+            .arg("what", "autoclaim")
+            .arg("max", MAX_AUTOCLAIM_LIMIT)
+            .arg("count", limit)
+            .into());
     }
     Ok(())
 }
@@ -2952,17 +2929,12 @@ fn build_xautoclaim(
 
 /// 已经认领了一些之后的失败。已认领的闲置时间已经清零，`JUSTID` 也不加投递次数，所以重做是安全的。
 fn partial_autoclaim_fault(done: &StreamAutoclaimResult, error: AppError) -> AppError {
-    let cleaned = if done.deleted.is_empty() {
-        String::new()
-    } else {
-        format!("、清理悬空引用 {} 条", done.deleted.len())
-    };
     partial_stream_fault(
-        "autoclaim_partial",
-        format!(
-            "批量认领中途失败：已确认认领 {} 条{cleaned}，其余请重新加载后再认领（重新执行是安全的，不增加投递次数）",
-            done.claimed.len()
-        ),
+        ErrorCode::StreamAutoclaimPartial,
+        &[
+            ("claimed", done.claimed.len() as u64),
+            ("cleaned", done.deleted.len() as u64),
+        ],
         error,
     )
 }
@@ -3068,7 +3040,7 @@ fn build_xnack_chunks(
     mode: StreamNackMode,
     ids: &[String],
 ) -> AppResult<Vec<redis::Cmd>> {
-    Ok(stream_id_chunks(ids, "释放")?
+    Ok(stream_id_chunks(ids, "nack")?
         .map(|chunk| {
             let mut command = redis::cmd("XNACK");
             command
@@ -3086,25 +3058,19 @@ fn build_xnack_chunks(
 /// 重复释放不是无害的：`silent` 每次都把投递次数再减一。已释放的持有者为空，重新加载后看得出来。
 fn partial_nack_fault(released: u64, error: AppError) -> AppError {
     partial_stream_fault(
-        "nack_partial",
-        format!("释放中途失败：已确认释放 {released} 条，其余请重新加载后再释放（已释放的持有者为空，不要重复勾选）"),
+        ErrorCode::StreamNackPartial,
+        &[("released", released)],
         error,
     )
 }
 
 /// 第一块（或唯一一块）超时、断线：这一块可能已经释放了，和中途失败同一个风险，但一条都确认不了。
-/// **code 保留原错误的**（不改成 `nack_partial`）：调用方按 code 分类的逻辑不受影响，
-/// 只是 `message` 把风险说出来，原错误进 `detail`。
+/// 不算中途失败（不是 `_partial`）：一条都没确认。原错误进 `cause`；前端对它和对原错误
+/// （超时、断线都是 `redis.command_failed`）一样处理 —— 不在「写之前就被拒」的名单里，整体重读。
 fn unknown_nack_fault(error: AppError) -> AppError {
-    let cause = error.payload();
-    AppError::StreamFailed {
-        code: cause.code,
-        message: "释放的结果未知：请求超时或连接中断，这些消息可能已经释放了。请重新加载后看持有者是否已为空再决定（重复释放不是无害的，「不计为失败」每次都会再减一次投递次数）".into(),
-        detail: Some(match cause.detail {
-            Some(detail) => format!("{}：{detail}", cause.message),
-            None => cause.message,
-        }),
-    }
+    AppError::coded(ErrorCode::StreamNackOutcomeUnknown)
+        .cause(&error)
+        .into()
 }
 
 /// XNACK，返回放回 PEL 的条数：不在 PEL 里的不计。已经没有持有者的照样计（再释放一次）。
@@ -3229,7 +3195,7 @@ fn build_xackdel_chunks(
     policy: StreamRefPolicy,
     ids: &[String],
 ) -> AppResult<Vec<redis::Cmd>> {
-    Ok(stream_id_chunks(ids, "确认并删除")?
+    Ok(stream_id_chunks(ids, "ackDelete")?
         .map(|chunk| {
             let mut command = redis::cmd("XACKDEL");
             command
@@ -3250,7 +3216,7 @@ fn build_xdelex_chunks(
     policy: StreamRefPolicy,
     ids: &[String],
 ) -> AppResult<Vec<redis::Cmd>> {
-    Ok(stream_id_chunks(ids, "删除")?
+    Ok(stream_id_chunks(ids, "delete")?
         .map(|chunk| {
             let mut command = redis::cmd("XDELEX");
             command
@@ -3266,8 +3232,7 @@ fn build_xdelex_chunks(
 
 /// 中途失败只报已确认的部分。两条命令重复执行都无害：已经删掉（或已经确认掉）的第二次回 -1。
 fn partial_outcomes_fault(
-    code: &str,
-    verb: &str,
+    code: ErrorCode,
     outcomes: &[StreamDeleteOutcome],
     error: AppError,
 ) -> AppError {
@@ -3277,10 +3242,10 @@ fn partial_outcomes_fault(
         .count();
     partial_stream_fault(
         code,
-        format!(
-            "{verb}中途失败：已确认处理 {} 条（其中删除 {deleted} 条），其余请重新加载后再{verb}（重复执行是安全的）",
-            outcomes.len()
-        ),
+        &[
+            ("processed", outcomes.len() as u64),
+            ("deleted", deleted as u64),
+        ],
         error,
     )
 }
@@ -3316,7 +3281,7 @@ pub async fn stream_ack_delete(
             translate_group_error,
             std::convert::identity,
             |outcomes, error| {
-                partial_outcomes_fault("ack_delete_partial", "确认并删除", outcomes, error)
+                partial_outcomes_fault(ErrorCode::StreamAckDeletePartial, outcomes, error)
             },
         )
         .await
@@ -3358,7 +3323,9 @@ pub async fn stream_delete_ex(
             |outcomes, value| absorb_outcomes(outcomes, value, total, "XDELEX"),
             std::convert::identity,
             std::convert::identity,
-            |outcomes, error| partial_outcomes_fault("delete_ex_partial", "删除", outcomes, error),
+            |outcomes, error| {
+                partial_outcomes_fault(ErrorCode::StreamDeleteExPartial, outcomes, error)
+            },
         )
         .await
     };
@@ -3452,10 +3419,7 @@ fn full_value_command(target: &ValueRef) -> AppResult<redis::Cmd> {
             let key = decode_key(key_base64)?;
             // `-` / `+` 之类的区间端点会取到别的条目，只收完整 ID
             if parse_stream_id(id).is_none() {
-                return Err(stream_fault(
-                    "invalid_id",
-                    format!("「{id}」不是完整的消息 ID（<毫秒>-<序号>）"),
-                ));
+                return Err(invalid_stream_id("entry", id));
             }
             // 字段名在取回后才比较（`stream_field_value`），这里只让坏的 base64 先失败
             decode_arg(field_base64)?;
@@ -3481,10 +3445,7 @@ fn stream_field_value(
         _ => Vec::new(),
     };
     let Some(redis::Value::Array(mut parts)) = rows.into_iter().next() else {
-        return Err(stream_fault(
-            "entry_missing",
-            "条目已不存在：它已被删除或裁剪掉了",
-        ));
+        return Err(stream_fault(ErrorCode::StreamEntryMissing));
     };
     let fields = if parts.len() >= 2 {
         as_map_entries(parts.swap_remove(1))
@@ -3495,16 +3456,10 @@ fn stream_field_value(
         .checked_mul(2)
         .and_then(|at| Some((fields.get(at)?, fields.get(at + 1)?)));
     let Some((name, value)) = pair else {
-        return Err(stream_fault(
-            "field_mismatch",
-            "条目里已经没有这个位置的字段：同一个 ID 现在是另一条内容（key 可能被删掉后用显式 ID 重建过）",
-        ));
+        return Err(stream_fault(ErrorCode::StreamFieldMissing));
     };
     if optional_bytes(Some(name)).as_deref() != Some(expected_field) {
-        return Err(stream_fault(
-            "field_mismatch",
-            "该位置的字段名与所选字段不符：同一个 ID 现在是另一条内容（key 可能被删掉后用显式 ID 重建过）",
-        ));
+        return Err(stream_fault(ErrorCode::StreamFieldMismatch));
     }
     let bytes = optional_bytes(Some(value)).unwrap_or_default();
     Ok(text_from_bytes_limited(&bytes, FULL_VALUE_LIMIT))
@@ -3737,9 +3692,7 @@ pub async fn rename_key(
     let key = key.as_ref();
     let new_key = new_key.as_ref();
     if new_key.is_empty() {
-        return Err(AppError::InvalidCommand(
-            "The new key name must not be empty".into(),
-        ));
+        return Err(AppError::coded(ErrorCode::KeyNameEmpty).into());
     }
     let runtime = writable_runtime(state, connection_id, "RENAME").await?;
     let mut executor = runtime.executor.lock().await;
@@ -3789,7 +3742,7 @@ mod tests {
         Capability {
             state,
             usable,
-            reason: String::new(),
+            reason: crate::services::capabilities::CapabilityReason::ProbeUnavailable,
         }
     }
 
@@ -3961,7 +3914,13 @@ mod tests {
         for (mode, value, condition) in refused {
             let result = build_hash_ttl_commands(mode, b"h", value, condition, &one, NOW);
             assert!(
-                matches!(result, Err(AppError::InvalidCommand(_))),
+                matches!(
+                    result.as_ref().map_err(AppError::code),
+                    Err(ErrorCode::InvalidCommand
+                        | ErrorCode::TtlRelativeTooShort
+                        | ErrorCode::TtlAbsoluteInPast
+                        | ErrorCode::TtlFieldTooFar)
+                ),
                 "{mode:?} {value:?} {condition:?} should be refused"
             );
         }
@@ -4492,9 +4451,10 @@ mod tests {
             fault_code(stream_field_value(xrange_reply(&[b"a", b"1"]), 0, b"b")),
             "redis.stream_field_mismatch"
         );
+        // 这个位置上已经没有字段：与「名字不符」各有一句话
         assert_eq!(
             fault_code(stream_field_value(xrange_reply(&[b"a", b"1"]), 1, b"a")),
-            "redis.stream_field_mismatch"
+            "redis.stream_field_missing"
         );
         assert_eq!(
             fault_code(stream_field_value(
@@ -4502,7 +4462,7 @@ mod tests {
                 usize::MAX,
                 b"a"
             )),
-            "redis.stream_field_mismatch"
+            "redis.stream_field_missing"
         );
     }
 
@@ -4611,6 +4571,24 @@ mod tests {
         AppError::RedisCommandFailed(detail.into())
     }
 
+    fn int_arg(payload: &crate::error::AppErrorPayload, name: &str) -> Option<i64> {
+        match payload.args.get(name) {
+            Some(crate::error::ErrorArg::Int(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// 中途失败：原错误整个进 cause，不拼进 detail。
+    fn assert_cause_is_the_timeout(payload: &crate::error::AppErrorPayload) {
+        assert_eq!(payload.detail, None);
+        let cause = payload
+            .cause
+            .as_ref()
+            .expect("the original error is the cause");
+        assert_eq!(cause.code, "redis.command_failed");
+        assert_eq!(cause.detail.as_deref(), Some("timed out"));
+    }
+
     /// 两条原文取自 Redis 7 / Redis 5 的真实回复。
     #[test]
     fn xadd_id_errors_are_translated_and_others_pass_through() {
@@ -4619,11 +4597,6 @@ mod tests {
         ))
         .payload();
         assert_eq!(too_small.code, "redis.stream_id_too_small");
-        assert!(
-            too_small.message.contains("已删除的条目也算"),
-            "{}",
-            too_small.message
-        );
         assert_eq!(too_small.detail, None, "英文原话不透出");
 
         let zero = translate_xadd_error(command_failed(
@@ -4631,7 +4604,6 @@ mod tests {
         ))
         .payload();
         assert_eq!(zero.code, "redis.stream_id_zero");
-        assert_eq!(zero.message, "ID 必须大于 0-0");
 
         let wrong_type = translate_xadd_error(command_failed(
             "WRONGTYPE Operation against a key holding the wrong kind of value",
@@ -4690,15 +4662,8 @@ mod tests {
     fn a_failure_after_some_chunks_reports_what_was_confirmed() {
         let payload = partial_delete_fault(1_000, command_failed("timed out")).payload();
         assert_eq!(payload.code, "redis.stream_delete_partial");
-        assert!(
-            payload.message.contains("已确认删除 1000 条"),
-            "{}",
-            payload.message
-        );
-        assert_eq!(
-            payload.detail.as_deref(),
-            Some("Redis command failed：timed out")
-        );
+        assert_eq!(int_arg(&payload, "deleted"), Some(1_000));
+        assert_cause_is_the_timeout(&payload);
     }
 
     #[test]
@@ -4814,19 +4779,12 @@ mod tests {
     fn ack_and_claim_failures_after_some_chunks_report_what_was_confirmed() {
         let ack = partial_ack_fault(1_000, command_failed("timed out")).payload();
         assert_eq!(ack.code, "redis.stream_ack_partial");
-        assert!(ack.message.contains("已确认 1000 条"), "{}", ack.message);
-        assert_eq!(
-            ack.detail.as_deref(),
-            Some("Redis command failed：timed out")
-        );
+        assert_eq!(int_arg(&ack, "acked"), Some(1_000));
+        assert_cause_is_the_timeout(&ack);
 
         let claim = partial_claim_fault(7, command_failed("timed out")).payload();
         assert_eq!(claim.code, "redis.stream_claim_partial");
-        assert!(
-            claim.message.contains("已确认认领 7 条"),
-            "{}",
-            claim.message
-        );
+        assert_eq!(int_arg(&claim, "claimed"), Some(7));
     }
 
     #[test]
@@ -4945,17 +4903,9 @@ mod tests {
         };
         let payload = partial_autoclaim_fault(&done, command_failed("timed out")).payload();
         assert_eq!(payload.code, "redis.stream_autoclaim_partial");
-        assert!(
-            payload
-                .message
-                .contains("已确认认领 2 条、清理悬空引用 1 条"),
-            "{}",
-            payload.message
-        );
-        assert_eq!(
-            payload.detail.as_deref(),
-            Some("Redis command failed：timed out")
-        );
+        assert_eq!(int_arg(&payload, "claimed"), Some(2));
+        assert_eq!(int_arg(&payload, "cleaned"), Some(1));
+        assert_cause_is_the_timeout(&payload);
     }
 
     #[test]
@@ -5021,27 +4971,16 @@ mod tests {
         assert!(serde_json::from_str::<StreamNackMode>(r#""FATAL""#).is_err());
         let payload = partial_nack_fault(3, command_failed("timed out")).payload();
         assert_eq!(payload.code, "redis.stream_nack_partial");
-        assert!(
-            payload.message.contains("已确认释放 3 条"),
-            "{}",
-            payload.message
-        );
+        assert_eq!(int_arg(&payload, "released"), Some(3));
     }
 
-    /// 第一块超时：说出「可能已经释放」，但 code 与原错误一致，原话进 detail。
+    /// 第一块超时：说出「可能已经释放」；不是中途失败（一条都没确认），原错误进 cause。
     #[test]
-    fn an_unknown_first_nack_keeps_the_original_code() {
+    fn an_unknown_first_nack_says_it_may_have_released() {
         let payload = unknown_nack_fault(command_failed("timed out")).payload();
-        assert_eq!(payload.code, "redis.command_failed");
-        assert!(
-            payload.message.contains("可能已经释放"),
-            "{}",
-            payload.message
-        );
-        assert_eq!(
-            payload.detail.as_deref(),
-            Some("Redis command failed：timed out")
-        );
+        assert_eq!(payload.code, "redis.stream_nack_outcome_unknown");
+        assert!(!payload.code.ends_with("_partial"));
+        assert_cause_is_the_timeout(&payload);
     }
 
     #[test]
@@ -5283,22 +5222,15 @@ mod tests {
             StreamDeleteOutcome::Deleted,
         ];
         let payload = partial_outcomes_fault(
-            "ack_delete_partial",
-            "确认并删除",
+            ErrorCode::StreamAckDeletePartial,
             &done,
             command_failed("timed out"),
         )
         .payload();
         assert_eq!(payload.code, "redis.stream_ack_delete_partial");
-        assert!(
-            payload.message.contains("已确认处理 3 条（其中删除 2 条）"),
-            "{}",
-            payload.message
-        );
-        assert_eq!(
-            payload.detail.as_deref(),
-            Some("Redis command failed：timed out")
-        );
+        assert_eq!(int_arg(&payload, "processed"), Some(3));
+        assert_eq!(int_arg(&payload, "deleted"), Some(2));
+        assert_cause_is_the_timeout(&payload);
     }
 
     #[test]

@@ -7,6 +7,7 @@ import MarkedText from '@/components/ui/MarkedText.vue'
 import KeyScopePicker from './KeyScopePicker.vue'
 import TtlModePicker from '@/components/keys/TtlModePicker.vue'
 import { startBatchTtl } from '@/api/redis'
+import { capabilityBlockedReason } from '@/lib/capabilities'
 import { formatDateTime, formatSpan } from '@/lib/format'
 import {
   newTtlDraft,
@@ -88,8 +89,8 @@ const affected = computed(() => scopeAffected(scope.value, selectedCount.value, 
 
 /**
  * 能力 expireConditions。unknown 算不算能用由后端注册表决定（这一项是「未知时禁用」），
- * 前端只认 usable；提示原样用后端的 reason —— 判断依据只有后端知道，自己拼「该服务端是
- * Redis x」在 Valkey 上就是错的。见 doc/backend/capabilities.md。
+ * 前端只认 usable；提示按后端给的 reason 措辞（capabilityBlockedReason）—— 判断依据只有后端知道，
+ * 自己拼「该服务端是 Redis x」在 Valkey 上就是错的。见 doc/backend/capabilities.md。
  */
 const conditionsCapability = computed(() => session.value?.capabilities.expireConditions ?? null)
 const conditionsSupported = computed(() => conditionsCapability.value?.usable ?? false)
@@ -97,7 +98,7 @@ const conditionsSupported = computed(() => conditionsCapability.value?.usable ??
 const conditionsUsable = computed(() => conditionsSupported.value && draft.value.mode !== 'persist')
 const effectiveCondition = computed(() => (conditionsUsable.value ? condition.value : null))
 const conditionHint = computed(() =>
-  conditionsSupported.value ? null : (conditionsCapability.value?.reason ?? null),
+  conditionsSupported.value ? null : capabilityBlockedReason(session.value?.capabilities, 'expireConditions'),
 )
 
 /* ── 危险 ─────────────────────────────────────────────── */

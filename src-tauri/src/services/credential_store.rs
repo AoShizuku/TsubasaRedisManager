@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use keyring::{Entry, Error as KeyringError};
 
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, ErrorCode};
 
 const KEYRING_SERVICE_NAME: &str = "com.tsubasa.redismanager.connection";
 
@@ -60,7 +60,7 @@ impl CredentialStore for MemoryCredentialStore {
             .secrets
             .lock()
             .map_err(|e| {
-                connection_store_error("connection_store.secret_read_failed", e.to_string())
+                connection_store_error(ErrorCode::ConnectionStoreSecretReadFailed, e.to_string())
             })?
             .get(&(connection_key.to_string(), field))
             .cloned())
@@ -70,7 +70,7 @@ impl CredentialStore for MemoryCredentialStore {
         self.secrets
             .lock()
             .map_err(|e| {
-                connection_store_error("connection_store.secret_write_failed", e.to_string())
+                connection_store_error(ErrorCode::ConnectionStoreSecretWriteFailed, e.to_string())
             })?
             .insert((connection_key.to_string(), field), value.to_string());
 
@@ -81,7 +81,7 @@ impl CredentialStore for MemoryCredentialStore {
         self.secrets
             .lock()
             .map_err(|e| {
-                connection_store_error("connection_store.secret_delete_failed", e.to_string())
+                connection_store_error(ErrorCode::ConnectionStoreSecretDeleteFailed, e.to_string())
             })?
             .remove(&(connection_key.to_string(), field));
 
@@ -95,7 +95,7 @@ pub struct KeyringCredentialStore;
 impl KeyringCredentialStore {
     fn entry(&self, connection_key: &str, field: SecretField) -> AppResult<Entry> {
         Entry::new(KEYRING_SERVICE_NAME, &account_name(connection_key, field)).map_err(|e| {
-            connection_store_error("connection_store.secret_unavailable", e.to_string())
+            connection_store_error(ErrorCode::ConnectionStoreSecretUnavailable, e.to_string())
         })
     }
 }
@@ -106,7 +106,7 @@ impl CredentialStore for KeyringCredentialStore {
             Ok(secret) => Ok(Some(secret)),
             Err(KeyringError::NoEntry) => Ok(None),
             Err(e) => Err(connection_store_error(
-                "connection_store.secret_read_failed",
+                ErrorCode::ConnectionStoreSecretReadFailed,
                 e.to_string(),
             )),
         }
@@ -116,7 +116,7 @@ impl CredentialStore for KeyringCredentialStore {
         self.entry(connection_key, field)?
             .set_password(value)
             .map_err(|e| {
-                connection_store_error("connection_store.secret_write_failed", e.to_string())
+                connection_store_error(ErrorCode::ConnectionStoreSecretWriteFailed, e.to_string())
             })
     }
 
@@ -124,27 +124,16 @@ impl CredentialStore for KeyringCredentialStore {
         match self.entry(connection_key, field)?.delete_credential() {
             Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
             Err(e) => Err(connection_store_error(
-                "connection_store.secret_delete_failed",
+                ErrorCode::ConnectionStoreSecretDeleteFailed,
                 e.to_string(),
             )),
         }
     }
 }
 
-pub fn connection_store_error(code: &str, detail: String) -> AppError {
-    let message = match code {
-        "connection_store.secret_unavailable" => "Connection secret storage is unavailable",
-        "connection_store.secret_write_failed" => "Connection secret could not be saved",
-        "connection_store.secret_read_failed" => "Connection secret could not be read",
-        "connection_store.secret_delete_failed" => "Connection secret could not be deleted",
-        _ => "Connection store operation failed",
-    };
-
-    AppError::ConnectionStoreFailed {
-        code: code.to_string(),
-        message: message.to_string(),
-        detail: Some(detail),
-    }
+/// 连接配置存储的失败（`connection_store.*`）。detail 是文件系统或系统凭据库的原文。
+pub fn connection_store_error(code: ErrorCode, detail: String) -> AppError {
+    AppError::coded(code).detail(detail).into()
 }
 
 fn account_name(connection_key: &str, field: SecretField) -> String {

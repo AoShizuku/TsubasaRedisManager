@@ -146,7 +146,7 @@ async fn force_capability(
         Capability {
             state: to,
             usable,
-            reason: "forced by test".into(),
+            reason: tsubasa_redis_manager_lib::services::capabilities::CapabilityReason::RejectedAtRuntime,
         },
     );
 }
@@ -184,7 +184,7 @@ async fn hash_pages_carry_field_ttls() {
         let opened = open(&state, port_var).await;
         let id = &opened.connection_id;
         let ttl = &opened.capabilities[&CapabilityId::HashFieldTtl];
-        assert!(ttl.usable, "{port_var}: {}", ttl.reason);
+        assert!(ttl.usable, "{port_var}: {:?}", ttl.reason);
 
         let key = format!("hashttl:page:{}", uuid::Uuid::new_v4());
         // 字段数超过一页，每一页都要各自带上 TTL
@@ -675,7 +675,12 @@ async fn a_denied_httl_leaves_the_page_without_ttls() {
 
     assert_eq!(entries.len(), 2);
     assert!(entries.iter().all(|entry| entry.ttl.is_none()));
-    assert_eq!(after.state, CapabilityState::Supported, "{}", after.reason);
+    assert_eq!(
+        after.state,
+        CapabilityState::Supported,
+        "{:?}",
+        after.reason
+    );
 }
 
 /// ACL 禁了 HEXPIRE 的用户：设置报权限错误并点名 `HEXPIRE`；新增字段走脚本时，

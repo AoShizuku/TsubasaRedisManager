@@ -7,15 +7,203 @@
  */
 
 /* ── 错误 ─────────────────────────────────────────────────
-   AppError 通过 Serialize 落到前端时就是 AppErrorPayload。
-   code 是稳定标识（如 redis.readonly_write_rejected），
-   message 面向用户，detail 是原始错误串。 */
+   AppError 通过 Serialize 落到前端时就是 AppErrorPayload。见 doc/backend/ipc-contract.md「错误」。 */
+
+/** 错误句子里的一个参数。 */
+export type ErrorArg = string | number
+
 export interface AppErrorPayload {
+  /** 稳定标识（如 `redis.readonly_write_rejected`），前端按它从词典取句子、按它分支。 */
   code: string
+  /** 英文兜底：前端认不出 `code` 时才显示。界面上的句子由 `AppFault` 按 `code` 与 `args` 出。 */
   message: string
+  /** 填进句子的命名参数，形状按 code 登记在 `ErrorArgsByCode`。前端自己造的错误没有。 */
+  args?: Record<string, ErrorArg>
+  /** 服务端、redis-rs、ssh、rustls 的原文，不翻译。 */
   detail: string | null
+  /** 引起这个错误的错误，`AppFault` 把它渲染成 detail。前端自己造的错误没有。 */
+  cause?: AppErrorPayload | null
   recoverable: boolean
 }
+
+/** 没有参数的 code。 */
+type NoArgs = null
+
+/** `redis.capability_unsupported`：入口守卫拦下时带理由（同置灰时那句话），运行时降级只有 `capability`。 */
+export type CapabilityUnsupportedArgs =
+  | { capability: CapabilityId }
+  | ({ capability: CapabilityId } & CapabilityReason)
+
+/**
+ * 每个后端错误 code 的 args 形状。Rust 侧是 `src-tauri/src/error_codes.rs` 的登记表，两边手改；
+ * Rust 的测试会检查每个 code 都在这里。`null` 表示没有参数。
+ * 中英词典的 `errors` 按它约束：少登记一个 code、参数对不上，vue-tsc 直接报错。
+ */
+export interface ErrorArgsByCode {
+  /* 连接与命令：detail 是外部原文 */
+  'redis.connection_config_invalid': NoArgs
+  'redis.connection_failed': NoArgs
+  'redis.tls_failed': NoArgs
+  'redis.cluster_failed': NoArgs
+  'redis.sentinel_failed': NoArgs
+  'redis.command_failed': NoArgs
+  /** 认不出被拒的命令时没有 `command`（Redis 6 的脚本内拒绝）。 */
+  'redis.permission_denied': { command?: string }
+  'redis.capability_unsupported': CapabilityUnsupportedArgs
+  'redis.connection_not_found': NoArgs
+  /** detail 是命令名。 */
+  'redis.readonly_write_rejected': NoArgs
+  'redis.cli_command_rejected': { command: string; rule: CliRejectionRule; limitSecs?: number }
+  'redis.invalid_command': NoArgs
+  'redis.invalid_key': NoArgs
+  'native.failed': NoArgs
+  'redis.task_not_found': NoArgs
+  'redis.task_cancelled': NoArgs
+  'redis.task_failed': NoArgs
+  'redis.task_invalid_request': NoArgs
+
+  /* 连接配置 */
+  'config.host_required': NoArgs
+  'config.cluster_with_sentinel': NoArgs
+  'config.sentinel_master_required': NoArgs
+  'config.ssh_host_required': NoArgs
+  'config.ssh_auth_required': NoArgs
+  'config.tls_key_pair': NoArgs
+  'tls.file_unreadable': { file: 'ca' | 'cert' | 'key'; path: string }
+  'ssh.connect_timeout': { host: string; port: number; seconds: number }
+  'ssh.connect_failed': { host: string; port: number }
+  'ssh.auth_timeout': { method: SshAuthMethod; seconds: number }
+  'ssh.auth_failed': { method: SshAuthMethod }
+  'ssh.key_unreadable': { path: string }
+  'ssh.auth_rejected': NoArgs
+  'ssh.listener_failed': NoArgs
+  'cluster.invalid_node_address': { address: string }
+  'cluster.no_healthy_masters': NoArgs
+  'sentinel.master_not_returned': NoArgs
+  'redis.dedicated_cluster_unsupported': NoArgs
+  'redis.dedicated_servername_unsupported': NoArgs
+
+  /* TTL 与 key 名 */
+  'ttl.relative_too_short': NoArgs
+  'ttl.absolute_in_past': NoArgs
+  'ttl.field_too_far': NoArgs
+  'key.name_empty': NoArgs
+
+  /* 导入的行格式 */
+  'import.csv_column_count': NoArgs
+  'import.csv_invalid_key': NoArgs
+  'import.csv_invalid_payload': NoArgs
+  'import.csv_invalid_ttl': NoArgs
+
+  /* 新建与克隆 */
+  'redis.key_exists': NoArgs
+  'redis.key_source_missing': NoArgs
+  'redis.key_source_expired': NoArgs
+  'redis.key_invalid_expiry': NoArgs
+  'redis.key_expiry_in_past': NoArgs
+  'redis.key_too_large': { limitMib: number }
+  'redis.key_initial_too_large': { limitMib: number }
+  'redis.key_invalid_base64': NoArgs
+  'redis.key_row_count': { max: number }
+  'redis.key_duplicate_field': NoArgs
+  'redis.key_duplicate_member': NoArgs
+  'redis.key_invalid_score': NoArgs
+  'redis.key_score_nan': NoArgs
+  'redis.key_read_timeout': NoArgs
+  'redis.key_unavailable': NoArgs
+  'redis.key_unsupported': NoArgs
+  'redis.key_outcome_unknown': NoArgs
+  'redis.key_outcome_interrupted': NoArgs
+  'redis.key_incompatible': NoArgs
+  'redis.key_invalid_target': NoArgs
+  'redis.clone_committing': NoArgs
+
+  /* 保留 TTL 的写法都走不通：cause 是 scripting 的能力错误 */
+  'redis.string_keep_ttl_unavailable': NoArgs
+  'redis.hash_ttl_write_unavailable': NoArgs
+  'redis.hash_keep_ttl_unavailable': NoArgs
+  'redis.hash_rename_unavailable': NoArgs
+
+  /* Stream */
+  'redis.stream_invalid_count': { what: 'pending' | 'autoclaim'; max: number; count: number }
+  'redis.stream_invalid_id': {
+    form: 'add' | 'entry' | 'groupPosition' | 'autoclaimStart'
+    id: string
+  }
+  'redis.stream_invalid_fields': { max: number }
+  'redis.stream_too_large': { limitMib: number }
+  'redis.stream_id_too_small': NoArgs
+  'redis.stream_id_zero': NoArgs
+  'redis.stream_too_many_ids': { operation: StreamBatchOperation; max: number; count: number }
+  'redis.stream_invalid_threshold': { strategy: 'maxLen' | 'minId'; threshold: string }
+  'redis.stream_invalid_consumer': NoArgs
+  'redis.stream_invalid_group': NoArgs
+  'redis.stream_no_group': NoArgs
+  'redis.stream_group_exists': NoArgs
+  'redis.stream_key_missing': NoArgs
+  /* 中途失败：args 是已确认的部分，cause 是原错误。前端按 `_partial` 后缀认 */
+  'redis.stream_delete_partial': { deleted: number }
+  'redis.stream_ack_partial': { acked: number }
+  'redis.stream_claim_partial': { claimed: number }
+  'redis.stream_autoclaim_partial': { claimed: number; cleaned: number }
+  'redis.stream_nack_partial': { released: number }
+  /** 第一块就超时或断线，可能已经释放了。cause 是原错误。 */
+  'redis.stream_nack_outcome_unknown': NoArgs
+  'redis.stream_ack_delete_partial': { processed: number; deleted: number }
+  'redis.stream_delete_ex_partial': { processed: number; deleted: number }
+  'redis.stream_entry_missing': NoArgs
+  'redis.stream_field_missing': NoArgs
+  'redis.stream_field_mismatch': NoArgs
+
+  /* 格式化器：detail 是系统调用的原文或出问题的命令、路径 */
+  'formatter.command_missing': NoArgs
+  'formatter.command_not_path': NoArgs
+  'formatter.shell_not_found': NoArgs
+  'formatter.executable_not_found': NoArgs
+  'formatter.batch_needs_shell': NoArgs
+  'formatter.invalid_value': NoArgs
+  'formatter.template_invalid': NoArgs
+  'formatter.io_failed': NoArgs
+  'formatter.spawn_failed': NoArgs
+  'formatter.working_dir_invalid': NoArgs
+
+  /* 编解码器 */
+  'codec.unsupported': NoArgs
+  'codec.encode_failed': NoArgs
+  'codec.decode_failed': NoArgs
+  'codec.payload_too_large': NoArgs
+
+  /* 连接配置的存储 */
+  'connection_store.not_found': NoArgs
+  'connection_store.load_failed': NoArgs
+  'connection_store.save_failed': NoArgs
+  'connection_store.secret_unavailable': NoArgs
+  'connection_store.secret_read_failed': NoArgs
+  'connection_store.secret_write_failed': NoArgs
+  'connection_store.secret_delete_failed': NoArgs
+}
+
+/** 后端全部错误 code。`frontend.unexpected` 之类前端自己造的 code 不在里面，显示 `message` 原文。 */
+export type ErrorCode = keyof ErrorArgsByCode
+
+/** CLI 拦下一条命令的规则：九条会话状态规则加两种等待上限。见 doc/backend/sessions.md「CLI 不能改会话的连接状态」。 */
+export type CliRejectionRule =
+  | 'dbSwitch'
+  | 'transaction'
+  | 'pubSub'
+  | 'monitor'
+  | 'replication'
+  | 'quit'
+  | 'clientReply'
+  | 'protocol'
+  | 'auth'
+  | 'unboundedBlock'
+  | 'sessionWait'
+
+export type SshAuthMethod = 'password' | 'publicKey'
+
+/** 带 ID 清单的 Stream 写命令，`redis.stream_too_many_ids` 按它说是哪一种操作。 */
+export type StreamBatchOperation = 'delete' | 'ack' | 'claim' | 'nack' | 'ackDelete'
 
 /* ── 连接配置 ─────────────────────────────────────────── */
 
@@ -214,9 +402,42 @@ export interface Capability {
    * 每一项不同，判断依据只有后端的注册表知道。
    */
   usable: boolean
-  /** 后端生成，界面原样显示。前端不要自己拼「该服务端是 Redis x」。 */
-  reason: string
+  /**
+   * 结论的依据。判断只在后端，前端按 `kind` 措辞（`lib/capabilities.ts`），unknown 时再按 `usable`
+   * 接上「照常尝试」或「按不支持处理」。前端不要自己拼「该服务端是 Redis x」。
+   */
+  reason: CapabilityReason
 }
+
+/**
+ * `server` 是「Valkey 8.1.10」这类标签，不翻译。`compatVersion` 只在兼容声明与真实版本不同时有
+ * （Valkey 8 的 `redis_version` 固定报 7.2.4）；作为错误的 args 平铺时没有就不出现。
+ */
+interface ServerLabel {
+  server: string
+  compatVersion?: string | null
+}
+
+/** 能力结论的依据，Rust `capabilities::CapabilityReason` 的镜像。见 doc/backend/capabilities.md「三态与 `usable`」。 */
+export type CapabilityReason =
+  /** 命令级判据：`COMMAND INFO` 里有这条命令。 */
+  | { kind: 'commandListed'; command: string }
+  /** 参数级判据：该实现、该版本支持。 */
+  | ({ kind: 'available' } & ServerLabel)
+  /** 参数级判据：版本不够。`flavor` 是实现名，`min` 是「7.0」。 */
+  | ({ kind: 'needsVersion'; flavor: string; min: string } & ServerLabel)
+  /** 命令不存在或已被 `rename-command` 改名。 */
+  | { kind: 'commandMissing'; command: string }
+  /** 读不到服务端版本（`INFO` 被 ACL 或 `rename-command` 拒绝）。 */
+  | { kind: 'versionUnreadable' }
+  /** 该实现没在注册表的 `since` 里登记。 */
+  | ({ kind: 'flavorUnregistered' } & ServerLabel)
+  /** `COMMAND` 被 ACL 拒绝。 */
+  | { kind: 'probeDenied' }
+  /** `COMMAND INFO` 因为别的原因拿不到。 */
+  | { kind: 'probeUnavailable' }
+  /** 受保护的命令被服务端以「不认识」拒绝，本会话内降为不支持。 */
+  | { kind: 'rejectedAtRuntime' }
 
 export type Capabilities = Record<CapabilityId, Capability>
 

@@ -66,22 +66,33 @@ fn assert_redis_7_4_baseline(opened: &ConnectionOpened) {
         } else {
             CapabilityState::Supported
         };
-        assert_eq!(capability.state, expected, "{id:?}: {}", capability.reason);
+        assert_eq!(
+            capability.state, expected,
+            "{id:?}: {:?}",
+            capability.reason
+        );
     }
     // 7.4 没有这条命令，COMMAND INFO 先于 since 表给出结论
     let set_ex = &opened.capabilities[&CapabilityId::HashSetEx];
-    assert!(
-        set_ex.reason.starts_with("`HSETEX` 不存在"),
-        "{}",
-        set_ex.reason
+    assert_eq!(
+        set_ex.reason,
+        tsubasa_redis_manager_lib::services::capabilities::CapabilityReason::CommandMissing {
+            command: "HSETEX"
+        }
     );
     let nack = &opened.capabilities[&CapabilityId::Xnack];
-    assert!(nack.reason.starts_with("`XNACK` 不存在"), "{}", nack.reason);
+    assert_eq!(
+        nack.reason,
+        tsubasa_redis_manager_lib::services::capabilities::CapabilityReason::CommandMissing {
+            command: "XNACK"
+        }
+    );
     let policy = &opened.capabilities[&CapabilityId::StreamRefPolicy];
-    assert!(
-        policy.reason.starts_with("`XDELEX` 不存在"),
-        "{}",
-        policy.reason
+    assert_eq!(
+        policy.reason,
+        tsubasa_redis_manager_lib::services::capabilities::CapabilityReason::CommandMissing {
+            command: "XDELEX"
+        }
     );
 }
 
@@ -91,7 +102,7 @@ fn assert_autoclaim_without_redis_8_stream_commands(opened: &ConnectionOpened) {
     assert_eq!(
         state_of(opened, CapabilityId::Xautoclaim),
         CapabilityState::Supported,
-        "{}",
+        "{:?}",
         opened.capabilities[&CapabilityId::Xautoclaim].reason
     );
     for id in [
@@ -103,7 +114,7 @@ fn assert_autoclaim_without_redis_8_stream_commands(opened: &ConnectionOpened) {
         assert_eq!(
             capability.state,
             CapabilityState::Unsupported,
-            "{id:?}: {}",
+            "{id:?}: {:?}",
             capability.reason
         );
         assert!(!capability.usable, "{id:?}");
@@ -167,7 +178,7 @@ async fn force_capability(state: &AppState, id: &str, which: CapabilityId, to: C
         Capability {
             state: to,
             usable: true,
-            reason: "forced by test".into(),
+            reason: tsubasa_redis_manager_lib::services::capabilities::CapabilityReason::RejectedAtRuntime,
         },
     );
 }
@@ -218,7 +229,7 @@ async fn redis_8_is_fully_supported() {
         assert_eq!(
             capability.state,
             CapabilityState::Supported,
-            "{id:?}: {}",
+            "{id:?}: {:?}",
             capability.reason
         );
     }
@@ -327,19 +338,25 @@ async fn dragonfly_is_recognised_by_its_own_version_field() {
     );
     // 没登记 Dragonfly：XTRIM 在 COMMAND INFO 里，参数级结论是 unknown，未知时照常尝试
     let trim = &opened.capabilities[&CapabilityId::XtrimMinId];
-    assert_eq!(trim.state, CapabilityState::Unknown, "{}", trim.reason);
+    assert_eq!(trim.state, CapabilityState::Unknown, "{:?}", trim.reason);
     assert!(trim.usable);
     // 有 HEXPIRE、HTTL，却没有 HPERSIST：按 HPERSIST 判，字段 TTL 不可用
     let field_ttl = &opened.capabilities[&CapabilityId::HashFieldTtl];
     assert_eq!(field_ttl.state, CapabilityState::Unsupported);
-    assert!(
-        field_ttl.reason.contains("HPERSIST"),
-        "{}",
-        field_ttl.reason
+    assert_eq!(
+        field_ttl.reason,
+        tsubasa_redis_manager_lib::services::capabilities::CapabilityReason::CommandMissing {
+            command: "HPERSIST"
+        }
     );
     // HSETEX 在 COMMAND INFO 里，没登记 since：unknown，照常尝试（实测 KEEPTTL 生效）
     let set_ex = &opened.capabilities[&CapabilityId::HashSetEx];
-    assert_eq!(set_ex.state, CapabilityState::Unknown, "{}", set_ex.reason);
+    assert_eq!(
+        set_ex.state,
+        CapabilityState::Unknown,
+        "{:?}",
+        set_ex.reason
+    );
     assert!(set_ex.usable);
     assert_autoclaim_without_redis_8_stream_commands(&opened);
     assert_save_keeps_ttl(&state, &opened.connection_id).await;
@@ -421,7 +438,7 @@ async fn redis_5_refuses_to_save_when_scripting_is_also_unusable() {
             Capability {
                 state: CapabilityState::Unsupported,
                 usable: false,
-                reason: "forced by test".into(),
+                reason: tsubasa_redis_manager_lib::services::capabilities::CapabilityReason::RejectedAtRuntime,
             },
         );
     }
@@ -435,7 +452,7 @@ async fn redis_5_refuses_to_save_when_scripting_is_also_unusable() {
 
     // 绝不退回裸 SET 悄悄清掉 TTL：值不变、TTL 不变、明确报错
     let payload = saved.expect_err("save must be refused").payload();
-    assert_eq!(payload.code, "redis.capability_unsupported");
+    assert_eq!(payload.code, "redis.string_keep_ttl_unavailable");
     assert_eq!(value, "before");
     assert!(ttl > 590_000);
     close_connection(&state, id).await.unwrap();
@@ -500,8 +517,8 @@ async fn redis_6_has_keepttl_but_no_expire_conditions() {
     let expire = &opened.capabilities[&CapabilityId::ExpireConditions];
     assert_eq!(expire.state, CapabilityState::Unsupported);
     assert!(
-        expire.reason.contains("需要 Redis 7.0 及以上"),
-        "{}",
+        matches!(&expire.reason, tsubasa_redis_manager_lib::services::capabilities::CapabilityReason::NeedsVersion { flavor: "Redis", min, .. } if min == "7.0"),
+        "{:?}",
         expire.reason
     );
     assert_eq!(
@@ -590,7 +607,10 @@ async fn a_user_denied_command_still_connects_with_command_capabilities_unknown(
     let scripting = &opened.capabilities[&CapabilityId::Scripting];
     assert_eq!(scripting.state, CapabilityState::Unknown);
     assert!(scripting.usable);
-    assert!(scripting.reason.contains("ACL"), "{}", scripting.reason);
+    assert_eq!(
+        scripting.reason,
+        tsubasa_redis_manager_lib::services::capabilities::CapabilityReason::ProbeDenied
+    );
     // 同为命令级判据，未知时禁用的两项就不能用：挡住的代价只是少一组选项
     for id in [CapabilityId::Xackdel, CapabilityId::StreamRefPolicy] {
         let capability = &opened.capabilities[&id];
@@ -636,7 +656,10 @@ async fn a_denied_command_is_a_permission_error_not_an_unsupported_one() {
         matches!(&error, AppError::PermissionDenied { command: Some(command), .. } if command == "EXPIRE"),
         "{error:?}"
     );
-    assert_eq!(error.payload().message, "当前用户无权执行 `EXPIRE`");
+    assert_eq!(
+        error.payload().args.get("command"),
+        Some(&tsubasa_redis_manager_lib::error::ErrorArg::from("EXPIRE"))
+    );
     let error = created.expect_err("SET inside the script is denied");
     assert!(
         matches!(&error, AppError::PermissionDenied { command: Some(command), .. } if command == "SET"),

@@ -1,27 +1,45 @@
 import { invoke } from '@tauri-apps/api/core'
-import type { AppErrorPayload } from '@/types/ipc'
+import { t } from '@/i18n'
+import type { AppErrorPayload, ErrorArg } from '@/types/ipc'
+
+type ErrorEntry = string | ((args: Record<string, ErrorArg>) => string)
+
+/**
+ * 按 code 从词典取句子、用 args 填空。认不出的 code（前端自己造的 `frontend.unexpected` 之类）
+ * 显示 payload 里的 `message` 原文。见 doc/backend/ipc-contract.md「错误」。
+ */
+function errorMessage(payload: AppErrorPayload): string {
+  const entries = t.errors as unknown as Record<string, ErrorEntry>
+  // 只认自己的键：`toString` 之类原型上的名字不是 code
+  if (!Object.prototype.hasOwnProperty.call(entries, payload.code)) return payload.message
+  const entry = entries[payload.code]
+  return typeof entry === 'function' ? entry(payload.args ?? {}) : entry
+}
 
 /**
  * 后端 AppError 序列化后就是 AppErrorPayload，Tauri 把它作为 reject 值抛出来。
  * 直接 catch 到的是个裸对象，不是 Error —— 既没有栈也不能被 instanceof 判别，
  * 所以这里统一包成 AppFault，让上层可以按 code 分支处理。
+ *
+ * `message` 在构造时按当前语言渲染好：已经产生的错误保持产生时的语言，不随切换追改。
  */
 export class AppFault extends Error {
   readonly code: string
+  readonly args: Record<string, ErrorArg>
+  /** 外部原文；没有原文而有 `cause` 时，是引起它的那个错误的整句。 */
   readonly detail: string | null
   readonly recoverable: boolean
+  /** 面向用户的一行说明：有 detail 时把它接在后面，否则只给 message。同 message，在构造时定型。 */
+  readonly text: string
 
   constructor(payload: AppErrorPayload) {
-    super(payload.message)
+    super(errorMessage(payload))
     this.name = 'AppFault'
     this.code = payload.code
-    this.detail = payload.detail
+    this.args = payload.args ?? {}
+    this.detail = payload.detail ?? (payload.cause ? new AppFault(payload.cause).text : null)
     this.recoverable = payload.recoverable
-  }
-
-  /** 面向用户的一行说明：有 detail 时把它接在后面，否则只给 message。 */
-  get text(): string {
-    return this.detail ? `${this.message}：${this.detail}` : this.message
+    this.text = this.detail ? t.common.withDetail(this.message, this.detail) : this.message
   }
 }
 

@@ -3,7 +3,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::ConnectionConfig;
 use crate::services::capabilities::{self, CapabilityId};
 use crate::services::connection::{session_runtime, writable_runtime};
@@ -39,7 +39,7 @@ impl KeyExpiry {
                     *milliseconds,
                 ))
             }
-            _ => Err(fault("invalid_expiry", "过期时间无效")),
+            _ => Err(fault(ErrorCode::KeyInvalidExpiry)),
         }
     }
 }
@@ -79,11 +79,16 @@ pub struct KeyWriteResult {
     pub key_type: String,
 }
 
-pub(crate) fn fault(code: &str, message: &str) -> AppError {
-    AppError::KeyWriteFailed {
-        code: format!("redis.key_{code}"),
-        message: message.into(),
-    }
+/// 新建与克隆认得出的失败（`redis.key_*`）。句子在前端词典。
+pub(crate) fn fault(code: ErrorCode) -> AppError {
+    AppError::coded(code).into()
+}
+
+/// 带上限的那几种：上限以 MiB 进 `args.limitMib`。
+fn too_large(code: ErrorCode, limit_bytes: usize) -> AppError {
+    AppError::coded(code)
+        .arg("limitMib", limit_bytes / 1024 / 1024)
+        .into()
 }
 
 /// 写入结果核对使用严格的 EXISTS；不能把元信息接口的可选字段降级当成“不存在”。
@@ -104,28 +109,18 @@ pub(crate) fn map_error(error: AppError) -> AppError {
     let AppError::RedisCommandFailed(ref detail) = error else {
         return error;
     };
-    for (marker, code, message) in [
-        ("KEY_EXISTS", "exists", "目标 Key 已存在，请使用其他名称"),
-        ("BUSYKEY", "exists", "目标 Key 已存在，请使用其他名称"),
-        ("SOURCE_MISSING", "source_missing", "源 Key 已不存在"),
-        (
-            "SOURCE_EXPIRED",
-            "source_expired",
-            "源 Key 的过期时间已到，未创建副本",
-        ),
-        (
-            "INVALID_EXPIRY",
-            "invalid_expiry",
-            "过期时间必须晚于服务器当前时间",
-        ),
-        (
-            "KEY_TOO_LARGE",
-            "too_large",
-            "单 Key 克隆上限为 64 MiB，请使用导出流程处理更大的 Key",
-        ),
+    if detail.contains("KEY_TOO_LARGE") {
+        return too_large(ErrorCode::KeyTooLarge, MAX_DUMP_BYTES);
+    }
+    for (marker, code) in [
+        ("KEY_EXISTS", ErrorCode::KeyExists),
+        ("BUSYKEY", ErrorCode::KeyExists),
+        ("SOURCE_MISSING", ErrorCode::KeySourceMissing),
+        ("SOURCE_EXPIRED", ErrorCode::KeySourceExpired),
+        ("INVALID_EXPIRY", ErrorCode::KeyExpiryInPast),
     ] {
         if detail.contains(marker) {
-            return fault(code, message);
+            return fault(code);
         }
     }
     error
@@ -136,20 +131,22 @@ fn initial_args(value: CreateKeyValue) -> AppResult<(&'static str, &'static str,
     let mut total = 0;
     let mut decode = |encoded: &str| -> AppResult<Vec<u8>> {
         if encoded.len() > MAX_INITIAL_BYTES.div_ceil(3) * 4 {
-            return Err(fault("too_large", "初始内容上限为 8 MiB"));
+            return Err(too_large(ErrorCode::KeyInitialTooLarge, MAX_INITIAL_BYTES));
         }
         let bytes = STANDARD
             .decode(encoded)
-            .map_err(|_| fault("invalid_value", "Base64 内容无效"))?;
+            .map_err(|_| fault(ErrorCode::KeyInvalidBase64))?;
         total += bytes.len();
         if total > MAX_INITIAL_BYTES {
-            return Err(fault("too_large", "初始内容上限为 8 MiB"));
+            return Err(too_large(ErrorCode::KeyInitialTooLarge, MAX_INITIAL_BYTES));
         }
         Ok(bytes)
     };
     let check_rows = |len: usize| -> AppResult<()> {
         if !(1..=MAX_ROWS).contains(&len) {
-            return Err(fault("invalid_value", "初始内容需要 1 至 256 行"));
+            return Err(AppError::coded(ErrorCode::KeyRowCount)
+                .arg("max", MAX_ROWS)
+                .into());
         }
         Ok(())
     };
@@ -168,7 +165,7 @@ fn initial_args(value: CreateKeyValue) -> AppResult<(&'static str, &'static str,
             for field in fields {
                 let name = decode(&field.field_base64)?;
                 if !stream && !names.insert(name.clone()) {
-                    return Err(fault("invalid_value", "初始字段重复"));
+                    return Err(fault(ErrorCode::KeyDuplicateField));
                 }
                 args.push(name);
                 args.push(decode(&field.value_base64)?);
@@ -192,7 +189,7 @@ fn initial_args(value: CreateKeyValue) -> AppResult<(&'static str, &'static str,
             for member in members_base64 {
                 let bytes = decode(&member)?;
                 if !unique.insert(bytes.clone()) {
-                    return Err(fault("invalid_value", "初始成员重复"));
+                    return Err(fault(ErrorCode::KeyDuplicateMember));
                 }
                 args.push(bytes);
             }
@@ -205,14 +202,14 @@ fn initial_args(value: CreateKeyValue) -> AppResult<(&'static str, &'static str,
                 let score = member
                     .score
                     .parse::<f64>()
-                    .map_err(|_| fault("invalid_value", "score 必须是数字"))?;
+                    .map_err(|_| fault(ErrorCode::KeyInvalidScore))?;
                 if score.is_nan() {
-                    return Err(fault("invalid_value", "score 不能是 NaN"));
+                    return Err(fault(ErrorCode::KeyScoreNan));
                 }
                 args.push(score.to_string().into_bytes());
                 let bytes = decode(&member.value_base64)?;
                 if !unique.insert(bytes.clone()) {
-                    return Err(fault("invalid_value", "初始成员重复"));
+                    return Err(fault(ErrorCode::KeyDuplicateMember));
                 }
                 args.push(bytes);
             }

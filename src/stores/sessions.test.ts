@@ -5,6 +5,7 @@ import { getConnection } from '@/api/connections'
 import { onTaskProgress } from '@/api/events'
 import type {
   Capability,
+  CapabilityReason,
   ConnectionEditDraft,
   ConnectionOpened,
   KeyEntry,
@@ -59,43 +60,32 @@ vi.stubGlobal('document', {
   documentElement: { dataset: {}, style: { setProperty: () => {} } },
 })
 /* 建连结果里的身份与能力。这些测试不关心它们，给一份 Redis 7 的基线就行。 */
-const supported = (reason: string): Capability => ({ state: 'supported', usable: true, reason })
+const supported = (reason: CapabilityReason): Capability => ({ state: 'supported', usable: true, reason })
+const redis724 = { server: 'Redis 7.2.4', compatVersion: null }
 const opened = {
   connectionId: '',
   connectionName: 'test',
   readonly: false,
   server: { flavor: 'redis', version: '7.2.4', compatVersion: '7.2.4' },
   capabilities: {
-    expireConditions: supported('Redis 7.2.4，条件设置可用'),
-    setKeepTtl: supported('Redis 7.2.4，保存时保留过期时间（KEEPTTL）可用'),
-    scripting: supported('服务端提供 `EVAL`，Lua 脚本可用'),
-    xtrimMinId: supported('Redis 7.2.4，按 ID 裁剪（XTRIM MINID）可用'),
+    expireConditions: supported({ kind: 'available', ...redis724 }),
+    setKeepTtl: supported({ kind: 'available', ...redis724 }),
+    scripting: supported({ kind: 'commandListed', command: 'EVAL' }),
+    xtrimMinId: supported({ kind: 'available', ...redis724 }),
     hashFieldTtl: {
       state: 'unsupported',
       usable: false,
-      reason: 'Redis 7.2.4，Hash 字段过期时间需要 Redis 7.4 及以上',
+      reason: { kind: 'needsVersion', ...redis724, flavor: 'Redis', min: '7.4' },
     },
     hashSetEx: {
       state: 'unsupported',
       usable: false,
-      reason: 'Redis 7.2.4，保存 Hash 字段时保留过期时间（HSETEX）需要 Redis 8.0 及以上',
+      reason: { kind: 'needsVersion', ...redis724, flavor: 'Redis', min: '8.0' },
     },
-    xautoclaim: supported('服务端提供 `XAUTOCLAIM`，批量认领闲置消息（XAUTOCLAIM）可用'),
-    xnack: {
-      state: 'unsupported',
-      usable: false,
-      reason: '`XNACK` 不存在或已被改名，释放待确认消息（XNACK）不可用',
-    },
-    xackdel: {
-      state: 'unsupported',
-      usable: false,
-      reason: '`XACKDEL` 不存在或已被改名，确认并删除（XACKDEL）不可用',
-    },
-    streamRefPolicy: {
-      state: 'unsupported',
-      usable: false,
-      reason: '`XDELEX` 不存在或已被改名，按引用策略删除与裁剪（KEEPREF / DELREF / ACKED）不可用',
-    },
+    xautoclaim: supported({ kind: 'commandListed', command: 'XAUTOCLAIM' }),
+    xnack: { state: 'unsupported', usable: false, reason: { kind: 'commandMissing', command: 'XNACK' } },
+    xackdel: { state: 'unsupported', usable: false, reason: { kind: 'commandMissing', command: 'XACKDEL' } },
+    streamRefPolicy: { state: 'unsupported', usable: false, reason: { kind: 'commandMissing', command: 'XDELEX' } },
   },
 } satisfies ConnectionOpened
 
@@ -885,7 +875,7 @@ describe('能力的运行时降级（applyCapabilityChange）', () => {
     const degraded: Capability = {
       state: 'unsupported',
       usable: false,
-      reason: '保存时保留过期时间（KEEPTTL）被服务端拒绝（命令或参数不被识别），本会话内按不支持处理',
+      reason: { kind: 'rejectedAtRuntime' },
     }
     store.applyCapabilityChange({ connectionId: SESSION_ID, id: 'setKeepTtl', capability: degraded })
 
@@ -899,7 +889,7 @@ describe('能力的运行时降级（applyCapabilityChange）', () => {
       store.applyCapabilityChange({
         connectionId: 'gone',
         id: 'scripting',
-        capability: { state: 'unsupported', usable: false, reason: '' },
+        capability: { state: 'unsupported', usable: false, reason: { kind: 'rejectedAtRuntime' } },
       }),
     ).not.toThrow()
   })

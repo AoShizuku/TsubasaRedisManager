@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::error::AppResult;
+use crate::error::{AppResult, ErrorCode};
 use crate::models::{
     ConnectionEditDraft, ConnectionMigrationResult, ConnectionSaveDraft, ConnectionSummary,
 };
@@ -13,7 +13,9 @@ fn connections_path(app: &AppHandle) -> AppResult<PathBuf> {
     app.path()
         .app_data_dir()
         .map(|dir| dir.join("connections.json"))
-        .map_err(|err| connection_store_error("connection_store.load_failed", err.to_string()))
+        .map_err(|err| {
+            connection_store_error(ErrorCode::ConnectionStoreLoadFailed, err.to_string())
+        })
 }
 
 #[tauri::command]

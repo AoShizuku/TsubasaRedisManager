@@ -1,15 +1,69 @@
-use serde::Serialize;
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-#[derive(Debug, Clone, Serialize)]
+pub use crate::error_codes::ErrorCode;
+use crate::services::capabilities::{CapabilityId, CapabilityReason};
+
+/// 错误句子里的一个参数。只有整数与字符串：前端按 code 把它们填进词典里的句子。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ErrorArg {
+    Int(i64),
+    Text(String),
+}
+
+impl From<&str> for ErrorArg {
+    fn from(value: &str) -> Self {
+        ErrorArg::Text(value.to_string())
+    }
+}
+
+impl From<String> for ErrorArg {
+    fn from(value: String) -> Self {
+        ErrorArg::Text(value)
+    }
+}
+
+impl From<&String> for ErrorArg {
+    fn from(value: &String) -> Self {
+        ErrorArg::Text(value.clone())
+    }
+}
+
+macro_rules! int_arg {
+    ($($ty:ty),*) => {$(
+        impl From<$ty> for ErrorArg {
+            fn from(value: $ty) -> Self {
+                ErrorArg::Int(i64::try_from(value).unwrap_or(i64::MAX))
+            }
+        }
+    )*};
+}
+int_arg!(u16, u32, u64, usize, i64);
+
+/// 命名参数。键是 camelCase，形状按 code 登记在 `src/types/ipc.ts` 的 `ErrorArgsByCode`。
+pub type ErrorArgs = BTreeMap<String, ErrorArg>;
+
+/// `AppError` 落到前端的样子。界面上的句子由前端按 `code` 与 `args` 出，见
+/// doc/backend/ipc-contract.md「错误」。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppErrorPayload {
     pub code: String,
+    /// 英文兜底：前端认不出 `code` 时才显示，日志里也用它。
     pub message: String,
+    pub args: ErrorArgs,
+    /// 服务端、redis-rs、ssh、rustls 的原文，不翻译。我们自己判出的原因不放这里，放 `code` 与 `args`。
     pub detail: Option<String>,
+    /// 引起这个错误的错误（Stream 中途失败的那一块、挡住写法的能力）。前端把它渲染成 detail。
+    pub cause: Option<Box<AppErrorPayload>>,
     pub recoverable: bool,
 }
 
-/// CLI 拒绝一条命令的理由，决定给用户的那句话。规则与实测后果见 `cli::SessionStateRule`。
+/// CLI 拒绝一条命令的理由。句子在前端词典（`redis.cli_command_rejected` 按 `rule` 取），
+/// 规则与实测后果见 `cli::SessionStateRule`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CliRejection {
     SessionState(crate::services::cli::SessionStateRule),
@@ -20,67 +74,75 @@ pub enum CliRejection {
 }
 
 impl CliRejection {
-    fn message(&self, command: &str) -> String {
+    /// `args.rule` 的取值，前端按它选句子。
+    pub fn rule(&self) -> &'static str {
         use crate::services::cli::SessionStateRule as Rule;
-        let what = match self {
-            CliRejection::SessionState(Rule::DbSwitch) => {
-                "会让整个会话换库，已打开的标签页会跟着读写别的库，已拦下。切库请在侧栏展开对应 DB"
-                    .to_string()
-            }
-            CliRejection::SessionState(Rule::Transaction) => {
-                "会把这个会话之后的命令全部排进事务队列，标签页里的保存会报成功却没有执行，已拦下。                 需要原子执行请写成一条 EVAL 脚本"
-                    .to_string()
-            }
-            CliRejection::SessionState(Rule::PubSub) => {
-                "会让整个会话进入订阅模式，其他操作全部被服务端拒绝，已拦下。                 订阅请从标签栏的「+」打开「订阅 (Pub/Sub)」"
-                    .to_string()
-            }
-            CliRejection::SessionState(Rule::Monitor) => {
-                "会让整个会话变成监视流，其他操作全部被服务端拒绝，已拦下。                 监视请从标签栏的「+」打开「Monitor」"
-                    .to_string()
-            }
-            CliRejection::SessionState(Rule::Replication) => {
-                "会把整个会话的连接变成复制流，已拦下".to_string()
-            }
-            CliRejection::SessionState(Rule::Quit) => {
-                "会断开整个会话共用的连接，正在进行的操作会失败，已拦下。断开请在侧栏操作".to_string()
-            }
-            CliRejection::SessionState(Rule::ClientReply) => {
-                "会让服务端不再按序回复这个会话，之后的操作全部超时，已拦下".to_string()
-            }
-            CliRejection::SessionState(Rule::Protocol) => {
-                "会把整个会话切换到别的协议版本，部分读数会被读错，已拦下".to_string()
-            }
-            CliRejection::SessionState(Rule::Auth) => {
-                "会把整个会话换成另一个用户，而断线重连后又会悄悄换回原来的用户，已拦下。                 换用户请编辑连接配置"
-                    .to_string()
-            }
-            CliRejection::UnboundedBlock(limit) => format!(
-                "的阻塞超时为 0（无限等待）或超过 {} 秒，已拦下。请给一个不超过 {} 秒的超时",
-                limit.as_secs(),
-                limit.as_secs()
-            ),
-            CliRejection::SessionWait(limit) => format!(
-                "要在会话自己的连接上等待，期间其他操作都会排队，超时须在 1 毫秒到 {} 秒之间，已拦下",
-                limit.as_secs()
-            ),
-        };
-        format!("`{command}` {what}")
+        match self {
+            CliRejection::SessionState(Rule::DbSwitch) => "dbSwitch",
+            CliRejection::SessionState(Rule::Transaction) => "transaction",
+            CliRejection::SessionState(Rule::PubSub) => "pubSub",
+            CliRejection::SessionState(Rule::Monitor) => "monitor",
+            CliRejection::SessionState(Rule::Replication) => "replication",
+            CliRejection::SessionState(Rule::Quit) => "quit",
+            CliRejection::SessionState(Rule::ClientReply) => "clientReply",
+            CliRejection::SessionState(Rule::Protocol) => "protocol",
+            CliRejection::SessionState(Rule::Auth) => "auth",
+            CliRejection::UnboundedBlock(_) => "unboundedBlock",
+            CliRejection::SessionWait(_) => "sessionWait",
+        }
+    }
+
+    fn limit(&self) -> Option<std::time::Duration> {
+        match self {
+            CliRejection::SessionState(_) => None,
+            CliRejection::UnboundedBlock(limit) | CliRejection::SessionWait(limit) => Some(*limit),
+        }
+    }
+}
+
+/// 我们自己判出的错误：`code` 决定句子，`args` 填空。用 `AppError::coded` 起头。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodedError {
+    pub code: ErrorCode,
+    pub args: ErrorArgs,
+    pub detail: Option<String>,
+    pub cause: Option<Box<AppErrorPayload>>,
+}
+
+impl CodedError {
+    pub fn arg(mut self, name: &str, value: impl Into<ErrorArg>) -> Self {
+        self.args.insert(name.to_string(), value.into());
+        self
+    }
+
+    /// 外部原文（服务端、库、系统调用的错误），不翻译。
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn cause(mut self, cause: &AppError) -> Self {
+        self.cause = Some(Box::new(cause.payload()));
+        self
+    }
+}
+
+impl From<CodedError> for AppError {
+    fn from(error: CodedError) -> Self {
+        AppError::Coded(Box::new(error))
     }
 }
 
 #[derive(Debug, Error)]
 pub enum AppError {
-    #[error("{message}")]
-    KeyWriteFailed { code: String, message: String },
+    /// 内部不变量（连接计划与配置对不上），detail 是英文的开发者说明。
+    /// 用户填错配置走 `config.*`。
     #[error("Connection configuration is invalid")]
     ConnectionConfigInvalid(String),
     #[error("Redis connection failed")]
     RedisConnectionFailed(String),
     #[error("TLS connection failed")]
     RedisTlsFailed(String),
-    #[error("SSH tunnel failed")]
-    RedisSshFailed(String),
     #[error("Cluster connection failed")]
     RedisClusterFailed(String),
     #[error("Sentinel connection failed")]
@@ -95,19 +157,12 @@ pub enum AppError {
         command: Option<String>,
         detail: String,
     },
-    /// 能力不足：建连探测判定不可用（`capabilities::refuse`），或运行时被服务端否定
-    /// （`capabilities::degrade`）。文案由 `capabilities.rs` 生成。
-    #[error("{message}")]
+    /// 能力不足：建连探测判定不可用（`capabilities::require`，带 `reason`），或运行时被服务端否定
+    /// （`capabilities::degrade`，`reason` 为空、detail 是服务端原话）。
+    #[error("Capability {capability:?} is not supported")]
     CapabilityUnsupported {
-        message: String,
-        detail: Option<String>,
-    },
-    /// Stream 的写入与字段重取。`message` 是给人看的中文，服务端的英文原话不透出
-    /// （认得出的错误由 `values.rs` 翻译，认不出的仍走 `RedisCommandFailed`）。
-    #[error("{message}")]
-    StreamFailed {
-        code: String,
-        message: String,
+        capability: CapabilityId,
+        reason: Option<CapabilityReason>,
         detail: Option<String>,
     },
     #[error("Connection not found")]
@@ -137,194 +192,105 @@ pub enum AppError {
     TaskFailed(String),
     #[error("Task request is invalid")]
     TaskInvalidRequest(String),
-    #[error("{message}")]
-    FormatterFailed {
-        code: String,
-        message: String,
-        detail: Option<String>,
-    },
-    #[error("{message}")]
-    CodecFailed {
-        code: String,
-        message: String,
-        detail: Option<String>,
-    },
-    #[error("{message}")]
-    ConnectionStoreFailed {
-        code: String,
-        message: String,
-        detail: Option<String>,
-    },
+    /// 其余我们自己判出的错误：配置校验、新建与克隆、Stream、格式化器、编解码器、连接存储……
+    #[error("{}", .0.code.fallback())]
+    Coded(Box<CodedError>),
 }
 
 impl AppError {
-    pub fn payload(&self) -> AppErrorPayload {
+    /// 起一个按 code 出句子的错误：`AppError::coded(ErrorCode::X).arg("n", 3).into()`。
+    pub fn coded(code: ErrorCode) -> CodedError {
+        CodedError {
+            code,
+            args: ErrorArgs::new(),
+            detail: None,
+            cause: None,
+        }
+    }
+
+    pub fn code(&self) -> ErrorCode {
         match self {
-            AppError::KeyWriteFailed { code, message } => AppErrorPayload {
-                code: code.clone(),
-                message: message.clone(),
-                detail: None,
-                recoverable: true,
-            },
-            AppError::ConnectionConfigInvalid(detail) => AppErrorPayload {
-                code: "redis.connection_config_invalid".into(),
-                message: "Connection configuration is invalid".into(),
-                detail: Some(detail.clone()),
-                recoverable: true,
-            },
-            AppError::RedisConnectionFailed(detail) => AppErrorPayload {
-                code: "redis.connection_failed".into(),
-                message: "Connection failed".into(),
-                detail: Some(detail.clone()),
-                recoverable: true,
-            },
-            AppError::RedisTlsFailed(detail) => AppErrorPayload {
-                code: "redis.tls_failed".into(),
-                message: "TLS connection failed".into(),
-                detail: Some(detail.clone()),
-                recoverable: true,
-            },
-            AppError::RedisSshFailed(detail) => AppErrorPayload {
-                code: "redis.ssh_failed".into(),
-                message: "SSH tunnel failed".into(),
-                detail: Some(detail.clone()),
-                recoverable: true,
-            },
-            AppError::RedisClusterFailed(detail) => AppErrorPayload {
-                code: "redis.cluster_failed".into(),
-                message: "Cluster connection failed".into(),
-                detail: Some(detail.clone()),
-                recoverable: true,
-            },
-            AppError::RedisSentinelFailed(detail) => AppErrorPayload {
-                code: "redis.sentinel_failed".into(),
-                message: "Sentinel connection failed".into(),
-                detail: Some(detail.clone()),
-                recoverable: true,
-            },
-            AppError::RedisCommandFailed(detail) => AppErrorPayload {
-                code: "redis.command_failed".into(),
-                message: "Redis command failed".into(),
-                detail: Some(detail.clone()),
-                recoverable: true,
-            },
-            AppError::PermissionDenied { command, detail } => AppErrorPayload {
-                code: "redis.permission_denied".into(),
-                message: match command {
-                    Some(command) => format!("当前用户无权执行 `{command}`"),
-                    None => "当前用户无权执行脚本里调用的命令".into(),
-                },
-                detail: Some(detail.clone()),
-                recoverable: true,
-            },
-            AppError::CapabilityUnsupported { message, detail } => AppErrorPayload {
-                code: "redis.capability_unsupported".into(),
-                message: message.clone(),
-                detail: detail.clone(),
-                recoverable: true,
-            },
-            AppError::StreamFailed {
-                code,
-                message,
+            AppError::ConnectionConfigInvalid(_) => ErrorCode::ConnectionConfigInvalid,
+            AppError::RedisConnectionFailed(_) => ErrorCode::ConnectionFailed,
+            AppError::RedisTlsFailed(_) => ErrorCode::TlsFailed,
+            AppError::RedisClusterFailed(_) => ErrorCode::ClusterFailed,
+            AppError::RedisSentinelFailed(_) => ErrorCode::SentinelFailed,
+            AppError::RedisCommandFailed(_) => ErrorCode::CommandFailed,
+            AppError::PermissionDenied { .. } => ErrorCode::PermissionDenied,
+            AppError::CapabilityUnsupported { .. } => ErrorCode::CapabilityUnsupported,
+            AppError::ConnectionNotFound(_) => ErrorCode::ConnectionNotFound,
+            AppError::ReadonlyWriteRejected(_) => ErrorCode::ReadonlyWriteRejected,
+            AppError::CliCommandRejected { .. } => ErrorCode::CliCommandRejected,
+            AppError::InvalidCommand(_) => ErrorCode::InvalidCommand,
+            AppError::InvalidKey(_) => ErrorCode::InvalidKey,
+            AppError::NativeFailed(_) => ErrorCode::NativeFailed,
+            AppError::TaskNotFound(_) => ErrorCode::TaskNotFound,
+            AppError::TaskCancelled(_) => ErrorCode::TaskCancelled,
+            AppError::TaskFailed(_) => ErrorCode::TaskFailed,
+            AppError::TaskInvalidRequest(_) => ErrorCode::TaskInvalidRequest,
+            AppError::Coded(error) => error.code,
+        }
+    }
+
+    pub fn payload(&self) -> AppErrorPayload {
+        let mut args = ErrorArgs::new();
+        let mut cause = None;
+        let detail = match self {
+            AppError::ConnectionConfigInvalid(detail)
+            | AppError::RedisConnectionFailed(detail)
+            | AppError::RedisTlsFailed(detail)
+            | AppError::RedisClusterFailed(detail)
+            | AppError::RedisSentinelFailed(detail)
+            | AppError::RedisCommandFailed(detail)
+            | AppError::ConnectionNotFound(detail)
+            | AppError::ReadonlyWriteRejected(detail)
+            | AppError::InvalidCommand(detail)
+            | AppError::InvalidKey(detail)
+            | AppError::NativeFailed(detail)
+            | AppError::TaskNotFound(detail)
+            | AppError::TaskCancelled(detail)
+            | AppError::TaskFailed(detail)
+            | AppError::TaskInvalidRequest(detail) => Some(detail.clone()),
+            AppError::PermissionDenied { command, detail } => {
+                if let Some(command) = command {
+                    args.insert("command".into(), command.into());
+                }
+                Some(detail.clone())
+            }
+            AppError::CapabilityUnsupported {
+                capability,
+                reason,
                 detail,
-            } => AppErrorPayload {
-                code: code.clone(),
-                message: message.clone(),
-                detail: detail.clone(),
-                recoverable: true,
-            },
-            AppError::ConnectionNotFound(id) => AppErrorPayload {
-                code: "redis.connection_not_found".into(),
-                message: "Connection is closed".into(),
-                detail: Some(id.clone()),
-                recoverable: true,
-            },
-            AppError::ReadonlyWriteRejected(command) => AppErrorPayload {
-                code: "redis.readonly_write_rejected".into(),
-                message: "You are in readonly mode. Unable to execute write command.".into(),
-                detail: Some(command.clone()),
-                recoverable: true,
-            },
-            // 文案不提「CLI」：命令导入的失败摘要也用这句（`task::command_import_failure_summary`）。
-            // detail 留空：CLI 显示 `message：detail`，句尾不该再挂一个命令名
-            AppError::CliCommandRejected { command, reason } => AppErrorPayload {
-                code: "redis.cli_command_rejected".into(),
-                message: reason.message(command),
-                detail: None,
-                recoverable: true,
-            },
-            AppError::InvalidCommand(detail) => AppErrorPayload {
-                code: "redis.invalid_command".into(),
-                message: "Invalid command".into(),
-                detail: Some(detail.clone()),
-                recoverable: true,
-            },
-            AppError::InvalidKey(detail) => AppErrorPayload {
-                code: "redis.invalid_key".into(),
-                message: "Invalid key".into(),
-                detail: Some(detail.clone()),
-                recoverable: true,
-            },
-            AppError::NativeFailed(detail) => AppErrorPayload {
-                code: "native.failed".into(),
-                message: "Native operation failed".into(),
-                detail: Some(detail.clone()),
-                recoverable: true,
-            },
-            AppError::TaskNotFound(detail) => AppErrorPayload {
-                code: "redis.task_not_found".into(),
-                message: "Task was not found".into(),
-                detail: Some(detail.clone()),
-                recoverable: true,
-            },
-            AppError::TaskCancelled(detail) => AppErrorPayload {
-                code: "redis.task_cancelled".into(),
-                message: "Task was cancelled".into(),
-                detail: Some(detail.clone()),
-                recoverable: true,
-            },
-            AppError::TaskFailed(detail) => AppErrorPayload {
-                code: "redis.task_failed".into(),
-                message: "Task failed".into(),
-                detail: Some(detail.clone()),
-                recoverable: true,
-            },
-            AppError::TaskInvalidRequest(detail) => AppErrorPayload {
-                code: "redis.task_invalid_request".into(),
-                message: "Task request is invalid".into(),
-                detail: Some(detail.clone()),
-                recoverable: true,
-            },
-            AppError::FormatterFailed {
-                code,
-                message,
-                detail,
-            } => AppErrorPayload {
-                code: code.clone(),
-                message: message.clone(),
-                detail: detail.clone(),
-                recoverable: true,
-            },
-            AppError::CodecFailed {
-                code,
-                message,
-                detail,
-            } => AppErrorPayload {
-                code: code.clone(),
-                message: message.clone(),
-                detail: detail.clone(),
-                recoverable: true,
-            },
-            AppError::ConnectionStoreFailed {
-                code,
-                message,
-                detail,
-            } => AppErrorPayload {
-                code: code.clone(),
-                message: message.clone(),
-                detail: detail.clone(),
-                recoverable: true,
-            },
+            } => {
+                args.insert("capability".into(), capability.as_str().into());
+                if let Some(reason) = reason {
+                    args.extend(reason.error_args());
+                }
+                detail.clone()
+            }
+            // detail 留空：句子里已经有命令名
+            AppError::CliCommandRejected { command, reason } => {
+                args.insert("command".into(), command.into());
+                args.insert("rule".into(), reason.rule().into());
+                if let Some(limit) = reason.limit() {
+                    args.insert("limitSecs".into(), limit.as_secs().into());
+                }
+                None
+            }
+            AppError::Coded(error) => {
+                args = error.args.clone();
+                cause = error.cause.clone();
+                error.detail.clone()
+            }
+        };
+        let code = self.code();
+        AppErrorPayload {
+            code: code.as_str().into(),
+            message: code.fallback().into(),
+            args,
+            detail,
+            cause,
+            recoverable: true,
         }
     }
 }
@@ -390,33 +356,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn serializes_formatter_error_payload_with_formatter_code() {
-        let payload = AppError::FormatterFailed {
-            code: "formatter.command_missing".into(),
-            message: "Formatter command is missing".into(),
-            detail: Some("command".into()),
-        }
+    fn coded_errors_carry_code_args_detail_and_an_english_fallback() {
+        let payload: AppErrorPayload = AppError::from(
+            AppError::coded(ErrorCode::SshConnectFailed)
+                .arg("host", "bastion")
+                .arg("port", 22_u16)
+                .detail("Connection refused (os error 111)"),
+        )
         .payload();
 
-        assert_eq!(payload.code, "formatter.command_missing");
-        assert_eq!(payload.message, "Formatter command is missing");
-        assert_eq!(payload.detail.as_deref(), Some("command"));
+        assert_eq!(payload.code, "ssh.connect_failed");
+        assert_eq!(payload.message, "Failed to connect to the SSH server");
+        assert_eq!(payload.args.get("host"), Some(&ErrorArg::from("bastion")));
+        assert_eq!(payload.args.get("port"), Some(&ErrorArg::Int(22)));
+        assert_eq!(
+            payload.detail.as_deref(),
+            Some("Connection refused (os error 111)")
+        );
         assert!(payload.recoverable);
+
+        // args 是平铺的对象，数字就是 JSON 数字
+        assert_eq!(
+            serde_json::to_value(&payload).unwrap(),
+            serde_json::json!({
+                "code": "ssh.connect_failed",
+                "message": "Failed to connect to the SSH server",
+                "args": { "host": "bastion", "port": 22 },
+                "detail": "Connection refused (os error 111)",
+                "cause": null,
+                "recoverable": true
+            })
+        );
     }
 
     #[test]
-    fn serializes_codec_error_payload_with_codec_code() {
-        let payload = AppError::CodecFailed {
-            code: "codec.decode_failed".into(),
-            message: "Codec decode failed".into(),
-            detail: Some("gzip data invalid".into()),
+    fn backend_messages_are_english() {
+        for code in ErrorCode::ALL {
+            assert!(
+                code.fallback().is_ascii(),
+                "{} has a non-English fallback",
+                code.as_str()
+            );
         }
-        .payload();
+    }
 
-        assert_eq!(payload.code, "codec.decode_failed");
-        assert_eq!(payload.message, "Codec decode failed");
-        assert_eq!(payload.detail.as_deref(), Some("gzip data invalid"));
-        assert!(payload.recoverable);
+    #[test]
+    fn a_cause_is_carried_as_a_nested_payload() {
+        let cause = AppError::RedisCommandFailed("timed out".into());
+        let payload = AppError::from(
+            AppError::coded(ErrorCode::StreamDeletePartial)
+                .arg("deleted", 1_000_u64)
+                .cause(&cause),
+        )
+        .payload();
+        assert_eq!(payload.detail, None);
+        let nested = payload.cause.expect("cause");
+        assert_eq!(nested.code, "redis.command_failed");
+        assert_eq!(nested.detail.as_deref(), Some("timed out"));
     }
 
     fn server_error(line: &str) -> redis::ServerError {
@@ -424,6 +420,10 @@ mod tests {
             redis::Value::ServerError(error) => error,
             other => panic!("expected a server error, got {other:?}"),
         }
+    }
+
+    fn command_arg(payload: &AppErrorPayload) -> Option<&ErrorArg> {
+        payload.args.get("command")
     }
 
     #[test]
@@ -434,7 +434,7 @@ mod tests {
         );
         let payload = error.payload();
         assert_eq!(payload.code, "redis.permission_denied");
-        assert_eq!(payload.message, "当前用户无权执行 `EXPIRE`");
+        assert_eq!(command_arg(&payload), Some(&ErrorArg::from("EXPIRE")));
 
         // 以下样本取自真实服务端（redis:7-alpine、redis:6-alpine）。
         // 脚本里被拒的是脚本调用的那条命令，不是 EVAL；错误码是 ERR，只能按正文认
@@ -444,7 +444,10 @@ mod tests {
                 "ERR ACL failure in script: User probe has no permissions to run the 'set' command script: 219bb33e7c6773035c720850383aa2ebb63d9904, on @user_script:1.",
             ),
         );
-        assert_eq!(in_script.payload().message, "当前用户无权执行 `SET`");
+        assert_eq!(
+            command_arg(&in_script.payload()),
+            Some(&ErrorArg::from("SET"))
+        );
 
         // Redis 6 的脚本内拒绝没有命令名：不点名，也不能错点成 EVAL
         let redis6 = AppError::from_server_error(
@@ -457,18 +460,21 @@ mod tests {
             redis6,
             AppError::PermissionDenied { command: None, .. }
         ));
-        assert_eq!(redis6.payload().message, "当前用户无权执行脚本里调用的命令");
+        assert_eq!(command_arg(&redis6.payload()), None);
 
         // 被拒的是 key 而不是命令时，退回到发出去的那条
         let key_denied = AppError::from_server_error(
             "get",
             &server_error("NOPERM No permissions to access a key"),
         );
-        assert_eq!(key_denied.payload().message, "当前用户无权执行 `GET`");
+        assert_eq!(
+            command_arg(&key_denied.payload()),
+            Some(&ErrorArg::from("GET"))
+        );
     }
 
     #[test]
-    fn cli_rejections_explain_themselves_in_one_line() {
+    fn cli_rejections_carry_the_rule_and_the_limit() {
         use crate::services::cli::SessionStateRule;
         let payload = AppError::CliCommandRejected {
             command: "SELECT".into(),
@@ -476,9 +482,10 @@ mod tests {
         }
         .payload();
         assert_eq!(payload.code, "redis.cli_command_rejected");
-        assert!(payload.message.starts_with("`SELECT` "));
-        assert!(payload.message.contains("切库请在侧栏展开对应 DB"));
-        // CLI 显示 `message：detail`，没有 detail 才不会在句尾多挂一个命令名
+        assert_eq!(command_arg(&payload), Some(&ErrorArg::from("SELECT")));
+        assert_eq!(payload.args.get("rule"), Some(&ErrorArg::from("dbSwitch")));
+        assert_eq!(payload.args.get("limitSecs"), None);
+        // 句子里已经有命令名，detail 再挂一个就重复了
         assert_eq!(payload.detail, None);
         assert!(payload.recoverable);
 
@@ -487,7 +494,11 @@ mod tests {
             reason: CliRejection::UnboundedBlock(std::time::Duration::from_secs(300)),
         }
         .payload();
-        assert!(blocking.message.contains("300 秒"), "{}", blocking.message);
+        assert_eq!(
+            blocking.args.get("rule"),
+            Some(&ErrorArg::from("unboundedBlock"))
+        );
+        assert_eq!(blocking.args.get("limitSecs"), Some(&ErrorArg::Int(300)));
     }
 
     #[test]
@@ -496,23 +507,5 @@ mod tests {
         assert!(
             matches!(error, AppError::RedisCommandFailed(detail) if detail.contains("syntax error"))
         );
-    }
-
-    #[test]
-    fn serializes_connection_store_error_payload_with_store_code() {
-        let payload = AppError::ConnectionStoreFailed {
-            code: "connection_store.secret_read_failed".into(),
-            message: "Connection secret could not be read".into(),
-            detail: Some("credential provider failed".into()),
-        }
-        .payload();
-
-        assert_eq!(payload.code, "connection_store.secret_read_failed");
-        assert_eq!(payload.message, "Connection secret could not be read");
-        assert_eq!(
-            payload.detail.as_deref(),
-            Some("credential provider failed")
-        );
-        assert!(payload.recoverable);
     }
 }

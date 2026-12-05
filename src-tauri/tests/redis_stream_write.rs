@@ -90,6 +90,16 @@ fn fault<T: std::fmt::Debug>(result: AppResult<T>) -> AppErrorPayload {
     result.expect_err("expected an error").payload()
 }
 
+/// `require` 拒绝时的 args：能力 id 加上它的理由，前端据此说出和置灰时同一句话。
+fn refused_args(
+    capability: CapabilityId,
+    reason: &tsubasa_redis_manager_lib::services::capabilities::CapabilityReason,
+) -> tsubasa_redis_manager_lib::error::ErrorArgs {
+    let mut args = reason.error_args();
+    args.insert("capability".into(), capability.as_str().into());
+    args
+}
+
 /* ── 字段级重取 ───────────────────────────────────────── */
 
 #[tokio::test]
@@ -125,7 +135,7 @@ async fn refetch_by_index_reaches_the_second_duplicate_field_and_never_returns_e
         let mismatch = fault(get_full_value(&state, conn, &locator(&key, &id, 1, b"b")).await);
         assert_eq!(mismatch.code, "redis.stream_field_mismatch", "{server}");
         let beyond = fault(get_full_value(&state, conn, &locator(&key, &id, 3, b"a")).await);
-        assert_eq!(beyond.code, "redis.stream_field_mismatch", "{server}");
+        assert_eq!(beyond.code, "redis.stream_field_missing", "{server}");
 
         assert_eq!(
             stream_delete(&state, conn, &key, std::slice::from_ref(&id))
@@ -135,7 +145,6 @@ async fn refetch_by_index_reaches_the_second_duplicate_field_and_never_returns_e
         );
         let gone = fault(get_full_value(&state, conn, &locator(&key, &id, 1, b"a")).await);
         assert_eq!(gone.code, "redis.stream_entry_missing", "{server}");
-        assert!(gone.message.contains("条目已不存在"), "{}", gone.message);
 
         // key 整个没了也是「条目已不存在」，不是空值
         cli(&state, conn, &format!("DEL {key}")).await;
@@ -177,11 +186,6 @@ async fn explicit_ids_must_exceed_the_last_generated_id_including_deleted_entrie
         for id in ["7-1", "10-1", "5-1"] {
             let error = fault(stream_add(&state, conn, &key, id, &one).await);
             assert_eq!(error.code, "redis.stream_id_too_small", "{server} {id}");
-            assert!(
-                error.message.contains("已删除的条目也算"),
-                "{server}: {}",
-                error.message
-            );
             assert_eq!(error.detail, None, "英文原话不透出");
         }
         assert_eq!(xlen(&state, conn, &key).await, 1);
@@ -197,10 +201,7 @@ async fn explicit_ids_must_exceed_the_last_generated_id_including_deleted_entrie
             zero.code == "redis.stream_id_zero" || zero.code == "redis.stream_id_too_small",
             "{server}: {zero:?}"
         );
-        assert!(
-            zero.message.starts_with("ID 必须大于"),
-            "{server}: {zero:?}"
-        );
+        assert_eq!(zero.detail, None, "{server}: 英文原话不透出");
 
         let bad = fault(stream_add(&state, conn, &key, "12", &one).await);
         assert_eq!(bad.code, "redis.stream_invalid_id");
@@ -368,8 +369,8 @@ async fn minid_is_unsupported_on_redis_5_and_trims_by_time_on_redis_7() {
     assert_eq!(capability.state, CapabilityState::Unsupported);
     assert!(!capability.usable);
     assert!(
-        capability.reason.contains("需要 Redis 6.2 及以上"),
-        "{}",
+        matches!(&capability.reason, tsubasa_redis_manager_lib::services::capabilities::CapabilityReason::NeedsVersion { min, .. } if min == "6.2"),
+        "{:?}",
         capability.reason
     );
     let key = test_key("xtrim-minid-5");
@@ -390,7 +391,10 @@ async fn minid_is_unsupported_on_redis_5_and_trims_by_time_on_redis_7() {
         .await,
     );
     assert_eq!(refused.code, "redis.capability_unsupported");
-    assert_eq!(refused.message, capability.reason);
+    assert_eq!(
+        refused.args,
+        refused_args(CapabilityId::XtrimMinId, &capability.reason)
+    );
     assert_eq!(xlen(&state, conn, &key).await, 2);
 
     // 判断错了的情形（认不出的兼容实现得 unknown、照常发）：服务端回语法错误，
@@ -402,7 +406,7 @@ async fn minid_is_unsupported_on_redis_5_and_trims_by_time_on_redis_7() {
             Capability {
                 state: CapabilityState::Unknown,
                 usable: true,
-                reason: "forced by test".into(),
+                reason: tsubasa_redis_manager_lib::services::capabilities::CapabilityReason::RejectedAtRuntime,
             },
         );
     }

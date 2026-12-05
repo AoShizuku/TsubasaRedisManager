@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, ErrorArg, ErrorArgs};
 use crate::state::{AppState, RedisSessionRuntime};
 
 /* ── 身份 ─────────────────────────────────────────────── */
@@ -24,13 +24,14 @@ pub enum ServerFlavor {
 }
 
 impl ServerFlavor {
+    /// 实现的名字，原样显示，不翻译。`Unknown` 没有版本号，走不到需要显示它的句子里。
     fn display(self) -> &'static str {
         match self {
             ServerFlavor::Redis => "Redis",
             ServerFlavor::Valkey => "Valkey",
             ServerFlavor::Dragonfly => "Dragonfly",
             ServerFlavor::Keydb => "KeyDB",
-            ServerFlavor::Unknown => "未识别的服务端",
+            ServerFlavor::Unknown => "unknown",
         }
     }
 }
@@ -93,19 +94,24 @@ impl ServerIdentity {
         }
     }
 
-    /// 「Valkey 8.1.1（兼容声明 redis_version 7.2.4）」。界面上一律用它，不要自己拼「Redis x」。
+    /// 「Valkey 8.1.1」：实现名加它自己的版本，不翻译。界面上一律用它，不要自己拼「Redis x」。
     pub fn label(&self) -> String {
         let mut label = self.flavor.display().to_string();
         if let Some(version) = &self.version {
             label.push(' ');
             label.push_str(version);
         }
-        if let Some(compat) = &self.compat_version {
-            if self.flavor != ServerFlavor::Redis && self.version.as_ref() != Some(compat) {
-                label.push_str(&format!("（兼容声明 redis_version {compat}）"));
-            }
-        }
         label
+    }
+
+    /// 兼容声明与真实版本不同时，要附在标签后面的 `redis_version`（前端措辞成「兼容声明 redis_version x」）。
+    pub fn compat_note(&self) -> Option<String> {
+        self.compat_version
+            .as_ref()
+            .filter(|compat| {
+                self.flavor != ServerFlavor::Redis && self.version.as_ref() != Some(*compat)
+            })
+            .cloned()
     }
 
     fn version_number(&self) -> Option<(u32, u32)> {
@@ -121,7 +127,7 @@ impl ServerIdentity {
 
 /* ── 能力 ─────────────────────────────────────────────── */
 
-/// 注册表的键。TS 侧是 `ipc.ts` 的 `CAPABILITY_IDS`，两边手改。
+/// 注册表的键。TS 侧是 `ipc.ts` 的 `CAPABILITY_IDS`，两边手改；功能名在前端词典里按它取。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CapabilityId {
@@ -135,6 +141,24 @@ pub enum CapabilityId {
     Xnack,
     Xackdel,
     StreamRefPolicy,
+}
+
+impl CapabilityId {
+    /// 序列化出来的名字，错误的 `args.capability` 用它。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CapabilityId::ExpireConditions => "expireConditions",
+            CapabilityId::SetKeepTtl => "setKeepTtl",
+            CapabilityId::Scripting => "scripting",
+            CapabilityId::XtrimMinId => "xtrimMinId",
+            CapabilityId::HashFieldTtl => "hashFieldTtl",
+            CapabilityId::HashSetEx => "hashSetEx",
+            CapabilityId::Xautoclaim => "xautoclaim",
+            CapabilityId::Xnack => "xnack",
+            CapabilityId::Xackdel => "xackdel",
+            CapabilityId::StreamRefPolicy => "streamRefPolicy",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -151,8 +175,105 @@ pub struct Capability {
     pub state: CapabilityState,
     /// 按登记项的「未知时」策略折算后的结论。前端只认它，不再自己决定 unknown 算什么。
     pub usable: bool,
-    /// 界面原样显示。判断依据只有后端知道，所以文案也由后端生成。
-    pub reason: String,
+    /// 结论的依据。判断只在后端，前端按 `kind` 措辞（unknown 时再按 `usable` 接上策略）。
+    pub reason: CapabilityReason,
+}
+
+/// 能力结论的依据。句子在前端词典（`capabilities`），功能名按 `CapabilityId` 取。
+/// `server` 是「Valkey 8.1.10」这类标签，不翻译；`compat_version` 只在兼容声明与真实版本不同时有。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum CapabilityReason {
+    /// 命令级判据：`COMMAND INFO` 里有这条命令。
+    CommandListed { command: &'static str },
+    /// 参数级判据：该实现、该版本支持（`since` 是 `Always` 或版本够）。
+    Available {
+        server: String,
+        compat_version: Option<String>,
+    },
+    /// 参数级判据：版本低于 `since` 里登记的。`min` 是「7.0」。
+    NeedsVersion {
+        server: String,
+        compat_version: Option<String>,
+        flavor: &'static str,
+        min: String,
+    },
+    /// 命令不存在或已被 `rename-command` 改名。
+    CommandMissing { command: &'static str },
+    /// 读不到服务端版本（`INFO` 被 ACL 或 `rename-command` 拒绝）。
+    VersionUnreadable,
+    /// 该实现没在 `since` 里登记。
+    FlavorUnregistered {
+        server: String,
+        compat_version: Option<String>,
+    },
+    /// `COMMAND` 被 ACL 拒绝。
+    ProbeDenied,
+    /// `COMMAND INFO` 因为别的原因拿不到。
+    ProbeUnavailable,
+    /// 受保护的命令被服务端以「不认识」拒绝，本会话内降为不支持。
+    RejectedAtRuntime,
+}
+
+impl CapabilityReason {
+    /// 平铺成 `redis.capability_unsupported` 的 args：字段同序列化出来的样子，空的不写。
+    pub fn error_args(&self) -> ErrorArgs {
+        let mut args = ErrorArgs::new();
+        let mut put = |name: &str, value: &str| {
+            args.insert(name.to_string(), ErrorArg::from(value));
+        };
+        let kind = match self {
+            CapabilityReason::CommandListed { .. } => "commandListed",
+            CapabilityReason::Available { .. } => "available",
+            CapabilityReason::NeedsVersion { .. } => "needsVersion",
+            CapabilityReason::CommandMissing { .. } => "commandMissing",
+            CapabilityReason::VersionUnreadable => "versionUnreadable",
+            CapabilityReason::FlavorUnregistered { .. } => "flavorUnregistered",
+            CapabilityReason::ProbeDenied => "probeDenied",
+            CapabilityReason::ProbeUnavailable => "probeUnavailable",
+            CapabilityReason::RejectedAtRuntime => "rejectedAtRuntime",
+        };
+        put("kind", kind);
+        match self {
+            CapabilityReason::CommandListed { command }
+            | CapabilityReason::CommandMissing { command } => put("command", command),
+            CapabilityReason::Available {
+                server,
+                compat_version,
+            }
+            | CapabilityReason::FlavorUnregistered {
+                server,
+                compat_version,
+            } => {
+                put("server", server);
+                if let Some(compat) = compat_version {
+                    put("compatVersion", compat);
+                }
+            }
+            CapabilityReason::NeedsVersion {
+                server,
+                compat_version,
+                flavor,
+                min,
+            } => {
+                put("server", server);
+                if let Some(compat) = compat_version {
+                    put("compatVersion", compat);
+                }
+                put("flavor", flavor);
+                put("min", min);
+            }
+            CapabilityReason::VersionUnreadable
+            | CapabilityReason::ProbeDenied
+            | CapabilityReason::ProbeUnavailable
+            | CapabilityReason::RejectedAtRuntime => {}
+        }
+        args
+    }
 }
 
 pub type Capabilities = BTreeMap<CapabilityId, Capability>;
@@ -182,10 +303,9 @@ enum WhenUnknown {
     Allow,
 }
 
+/// 功能名不在这里：它是界面文案，在前端词典里按 `CapabilityId` 取（`capabilities.label`）。
 struct Entry {
     id: CapabilityId,
-    /// 出现在 `reason` 里的功能名。
-    label: &'static str,
     criterion: Criterion,
     when_unknown: WhenUnknown,
 }
@@ -196,7 +316,6 @@ const REGISTRY: &[Entry] = &[
     // 未知时禁用：挡住的代价只是少一个选项。
     Entry {
         id: CapabilityId::ExpireConditions,
-        label: "条件设置",
         criterion: Criterion::Argument {
             command: "EXPIRE",
             since: &[
@@ -210,7 +329,6 @@ const REGISTRY: &[Entry] = &[
     // 而服务端真不支持时 SET 会报语法错误，不会静默清掉 TTL。
     Entry {
         id: CapabilityId::SetKeepTtl,
-        label: "保存时保留过期时间（KEEPTTL）",
         criterion: Criterion::Argument {
             command: "SET",
             since: &[
@@ -224,7 +342,6 @@ const REGISTRY: &[Entry] = &[
     // 未知时允许：这些是基础路径，被拒时 EVAL 会大声报错。
     Entry {
         id: CapabilityId::Scripting,
-        label: "Lua 脚本",
         criterion: Criterion::Command("EVAL"),
         when_unknown: WhenUnknown::Allow,
     },
@@ -232,7 +349,6 @@ const REGISTRY: &[Entry] = &[
     // 对整条 XTRIM 报语法错误，不会把阈值当成别的东西静默删错（并且会触发运行时降级）。
     Entry {
         id: CapabilityId::XtrimMinId,
-        label: "按 ID 裁剪（XTRIM MINID）",
         criterion: Criterion::Argument {
             command: "XTRIM",
             since: &[
@@ -251,7 +367,6 @@ const REGISTRY: &[Entry] = &[
     // 保存路径不看 usable 而看 state —— unknown 的服务端上字段可能真有 TTL，不能当成没有。
     Entry {
         id: CapabilityId::HashFieldTtl,
-        label: "Hash 字段过期时间",
         criterion: Criterion::Argument {
             command: "HPERSIST",
             since: &[
@@ -266,7 +381,6 @@ const REGISTRY: &[Entry] = &[
     // Dragonfly 实测支持 KEEPTTL，但最低版本不知道，不填 since（得 unknown → 照常尝试）。
     Entry {
         id: CapabilityId::HashSetEx,
-        label: "保存 Hash 字段时保留过期时间（HSETEX）",
         criterion: Criterion::Argument {
             command: "HSETEX",
             since: &[
@@ -280,7 +394,6 @@ const REGISTRY: &[Entry] = &[
     // 未知时允许：不认的服务端对整条命令报 unknown command，不会认领错东西（并且会触发运行时降级）。
     Entry {
         id: CapabilityId::Xautoclaim,
-        label: "批量认领闲置消息（XAUTOCLAIM）",
         criterion: Criterion::Command("XAUTOCLAIM"),
         when_unknown: WhenUnknown::Allow,
     },
@@ -288,7 +401,6 @@ const REGISTRY: &[Entry] = &[
     // 未知时允许：理由同上，不认的服务端报 unknown command。
     Entry {
         id: CapabilityId::Xnack,
-        label: "释放待确认消息（XNACK）",
         criterion: Criterion::Command("XNACK"),
         when_unknown: WhenUnknown::Allow,
     },
@@ -297,7 +409,6 @@ const REGISTRY: &[Entry] = &[
     // 这个预期要靠能力守住；挡住的代价只是少一个入口。
     Entry {
         id: CapabilityId::Xackdel,
-        label: "确认并删除（XACKDEL）",
         criterion: Criterion::Command("XACKDEL"),
         when_unknown: WhenUnknown::Disable,
     },
@@ -307,7 +418,6 @@ const REGISTRY: &[Entry] = &[
     // XTRIM 里策略是参数，被拒的样子是 syntax error，那里用 `guard_argument`。
     Entry {
         id: CapabilityId::StreamRefPolicy,
-        label: "按引用策略删除与裁剪（KEEPREF / DELREF / ACKED）",
         criterion: Criterion::Command("XDELEX"),
         when_unknown: WhenUnknown::Disable,
     },
@@ -383,52 +493,61 @@ pub fn evaluate(identity: &ServerIdentity, probe: &CommandProbe) -> Capabilities
 }
 
 fn evaluate_entry(entry: &Entry, identity: &ServerIdentity, probe: &CommandProbe) -> Capability {
-    let label = entry.label;
     match entry.criterion {
         Criterion::Command(command) => match probe.has(command) {
-            Some(true) => supported(format!("服务端提供 `{command}`，{label}可用")),
-            Some(false) => missing(command, label),
-            None => unknown(entry, probe_unavailable(probe, label)),
+            Some(true) => supported(CapabilityReason::CommandListed { command }),
+            Some(false) => missing(command),
+            None => unknown(entry, probe_unavailable(probe)),
         },
         Criterion::Argument { command, since } => {
             // COMMAND INFO 只能把结论往「不支持」推：命令被改名了，参数再新也发不出去。
             // 它拿不到时不改变结论 —— 参数级能力本质上是「某版本起」，判据是版本号。
             if probe.has(command) == Some(false) {
-                return missing(command, label);
+                return missing(command);
             }
             let Some(version) = identity.version_number() else {
-                return unknown(
-                    entry,
-                    format!(
-                        "读不到服务端版本（INFO 可能被 ACL 或 rename-command 拒绝），{label}是否可用无法确认"
-                    ),
-                );
+                return unknown(entry, CapabilityReason::VersionUnreadable);
             };
             let server = identity.label();
+            let compat_version = identity.compat_note();
             match since
                 .iter()
                 .find(|(flavor, _)| *flavor == identity.flavor)
                 .map(|(_, since)| *since)
             {
-                None => unknown(entry, format!("{server}，{label}是否可用无法确认")),
-                Some(Since::Always) => supported(format!("{server}，{label}可用")),
+                None => unknown(
+                    entry,
+                    CapabilityReason::FlavorUnregistered {
+                        server,
+                        compat_version,
+                    },
+                ),
+                Some(Since::Always) => supported(CapabilityReason::Available {
+                    server,
+                    compat_version,
+                }),
                 Some(Since::Version(major, minor)) if version >= (major, minor) => {
-                    supported(format!("{server}，{label}可用"))
+                    supported(CapabilityReason::Available {
+                        server,
+                        compat_version,
+                    })
                 }
                 Some(Since::Version(major, minor)) => Capability {
                     state: CapabilityState::Unsupported,
                     usable: false,
-                    reason: format!(
-                        "{server}，{label}需要 {} {major}.{minor} 及以上",
-                        identity.flavor.display()
-                    ),
+                    reason: CapabilityReason::NeedsVersion {
+                        server,
+                        compat_version,
+                        flavor: identity.flavor.display(),
+                        min: format!("{major}.{minor}"),
+                    },
                 },
             }
         }
     }
 }
 
-fn supported(reason: String) -> Capability {
+fn supported(reason: CapabilityReason) -> Capability {
     Capability {
         state: CapabilityState::Supported,
         usable: true,
@@ -436,32 +555,27 @@ fn supported(reason: String) -> Capability {
     }
 }
 
-fn missing(command: &str, label: &str) -> Capability {
+fn missing(command: &'static str) -> Capability {
     Capability {
         state: CapabilityState::Unsupported,
         usable: false,
-        reason: format!("`{command}` 不存在或已被改名，{label}不可用"),
+        reason: CapabilityReason::CommandMissing { command },
     }
 }
 
-fn unknown(entry: &Entry, why: String) -> Capability {
-    let usable = entry.when_unknown == WhenUnknown::Allow;
-    let policy = if usable {
-        "，照常尝试，服务端不支持时会报错"
-    } else {
-        "，按不支持处理"
-    };
+/// 未知时的策略落在 `usable` 上；前端按它在句子后面接上「照常尝试」或「按不支持处理」。
+fn unknown(entry: &Entry, reason: CapabilityReason) -> Capability {
     Capability {
         state: CapabilityState::Unknown,
-        usable,
-        reason: format!("{why}{policy}"),
+        usable: entry.when_unknown == WhenUnknown::Allow,
+        reason,
     }
 }
 
-fn probe_unavailable(probe: &CommandProbe, label: &str) -> String {
+fn probe_unavailable(probe: &CommandProbe) -> CapabilityReason {
     match probe {
-        CommandProbe::Denied => format!("`COMMAND` 被 ACL 拒绝，{label}是否可用无法确认"),
-        _ => format!("`COMMAND INFO` 不可用，{label}是否可用无法确认"),
+        CommandProbe::Denied => CapabilityReason::ProbeDenied,
+        _ => CapabilityReason::ProbeUnavailable,
     }
 }
 
@@ -505,11 +619,10 @@ fn degrade(
     id: CapabilityId,
     detail: String,
 ) -> AppError {
-    let label = entry(id).label;
     let capability = Capability {
         state: CapabilityState::Unsupported,
         usable: false,
-        reason: format!("{label}被服务端拒绝（命令或参数不被识别），本会话内按不支持处理"),
+        reason: CapabilityReason::RejectedAtRuntime,
     };
     runtime.set_capability(id, capability.clone());
     if let Some(sink) = state.capability_sink.get() {
@@ -519,8 +632,10 @@ fn degrade(
             capability,
         });
     }
+    // 没有 reason：前端说「本次操作没有执行」，detail 是服务端原话
     AppError::CapabilityUnsupported {
-        message: format!("{label}不被服务端支持，本次操作没有执行"),
+        capability: id,
+        reason: None,
         detail: Some(detail),
     }
 }
@@ -532,7 +647,8 @@ pub fn require(runtime: &RedisSessionRuntime, id: CapabilityId) -> AppResult<()>
         return Ok(());
     }
     Err(AppError::CapabilityUnsupported {
-        message: capability.reason,
+        capability: id,
+        reason: Some(capability.reason),
         detail: None,
     })
 }
@@ -603,15 +719,15 @@ mod tests {
         assert_eq!(redis.flavor, ServerFlavor::Redis);
         assert_eq!(redis.version.as_deref(), Some("7.2.4"));
         assert_eq!(redis.label(), "Redis 7.2.4");
+        assert_eq!(redis.compat_note(), None);
 
         let valkey = ServerIdentity::parse(VALKEY_8);
         assert_eq!(valkey.flavor, ServerFlavor::Valkey);
         assert_eq!(valkey.version.as_deref(), Some("8.1.10"));
         assert_eq!(valkey.compat_version.as_deref(), Some("7.2.4"));
-        assert_eq!(
-            valkey.label(),
-            "Valkey 8.1.10（兼容声明 redis_version 7.2.4）"
-        );
+        // 标签只写实现自己的版本；兼容声明另给，由前端措辞
+        assert_eq!(valkey.label(), "Valkey 8.1.10");
+        assert_eq!(valkey.compat_note().as_deref(), Some("7.2.4"));
 
         let dragonfly = ServerIdentity::parse(DRAGONFLY);
         assert_eq!(dragonfly.flavor, ServerFlavor::Dragonfly);
@@ -621,6 +737,8 @@ mod tests {
         assert_eq!(keydb.flavor, ServerFlavor::Keydb);
         assert_eq!(keydb.version.as_deref(), Some("6.3.4"));
         assert_eq!(keydb.label(), "KeyDB 6.3.4");
+        // KeyDB 的版本就是 redis_version，没有另外的兼容声明可说
+        assert_eq!(keydb.compat_note(), None);
     }
 
     #[test]
@@ -653,7 +771,10 @@ mod tests {
         assert_eq!(cap.state, CapabilityState::Supported);
         assert_eq!(
             cap.reason,
-            "Valkey 8.1.10（兼容声明 redis_version 7.2.4），条件设置可用"
+            CapabilityReason::Available {
+                server: "Valkey 8.1.10".into(),
+                compat_version: Some("7.2.4".into()),
+            }
         );
     }
 
@@ -663,7 +784,15 @@ mod tests {
         let expire = capability(&redis6, &all_listed(), CapabilityId::ExpireConditions);
         assert_eq!(expire.state, CapabilityState::Unsupported);
         assert!(!expire.usable);
-        assert_eq!(expire.reason, "Redis 6.2.14，条件设置需要 Redis 7.0 及以上");
+        assert_eq!(
+            expire.reason,
+            CapabilityReason::NeedsVersion {
+                server: "Redis 6.2.14".into(),
+                compat_version: None,
+                flavor: "Redis",
+                min: "7.0".into(),
+            }
+        );
         let keep = capability(&redis6, &all_listed(), CapabilityId::SetKeepTtl);
         assert_eq!(keep.state, CapabilityState::Supported);
 
@@ -681,7 +810,12 @@ mod tests {
         assert!(!trim.usable);
         assert_eq!(
             trim.reason,
-            "Redis 6.0.20，按 ID 裁剪（XTRIM MINID）需要 Redis 6.2 及以上"
+            CapabilityReason::NeedsVersion {
+                server: "Redis 6.0.20".into(),
+                compat_version: None,
+                flavor: "Redis",
+                min: "6.2".into(),
+            }
         );
 
         let redis6 = ServerIdentity::parse(REDIS_6);
@@ -730,16 +864,20 @@ mod tests {
             (CommandProbe::Unavailable, Unknown, Unknown),
         ] {
             let claim = capability(&redis7, &probe, CapabilityId::Xautoclaim);
-            assert_eq!(claim.state, autoclaim, "{probe:?}: {}", claim.reason);
+            assert_eq!(claim.state, autoclaim, "{probe:?}: {:?}", claim.reason);
             let release = capability(&redis7, &probe, CapabilityId::Xnack);
-            assert_eq!(release.state, nack, "{probe:?}: {}", release.reason);
+            assert_eq!(release.state, nack, "{probe:?}: {:?}", release.reason);
             // 未知时都允许：不认的服务端只会对整条命令报 unknown command
             assert_eq!(claim.usable, autoclaim != Unsupported);
             assert_eq!(release.usable, nack != Unsupported);
         }
         assert_eq!(
             capability(&redis7, &without(&["XNACK"]), CapabilityId::Xnack).reason,
-            "`XNACK` 不存在或已被改名，释放待确认消息（XNACK）不可用"
+            CapabilityReason::CommandMissing { command: "XNACK" }
+        );
+        assert_eq!(
+            capability(&redis7, &all_listed(), CapabilityId::Xnack).reason,
+            CapabilityReason::CommandListed { command: "XNACK" }
         );
         assert!(looks_unsupported(
             CapabilityId::Xnack,
@@ -773,14 +911,13 @@ mod tests {
         ] {
             for id in [CapabilityId::Xackdel, CapabilityId::StreamRefPolicy] {
                 let cap = capability(&redis7, &probe, id);
-                assert_eq!(cap.state, expected, "{id:?} {probe:?}: {}", cap.reason);
+                assert_eq!(cap.state, expected, "{id:?} {probe:?}: {:?}", cap.reason);
                 assert_eq!(cap.usable, expected == Supported, "{id:?} {probe:?}");
             }
         }
-        assert_eq!(
-            capability(&redis7, &CommandProbe::Denied, CapabilityId::Xackdel).reason,
-            "`COMMAND` 被 ACL 拒绝，确认并删除（XACKDEL）是否可用无法确认，按不支持处理"
-        );
+        let denied = capability(&redis7, &CommandProbe::Denied, CapabilityId::Xackdel);
+        assert_eq!(denied.reason, CapabilityReason::ProbeDenied);
+        assert!(!denied.usable, "xackdel 未知时禁用");
         assert_eq!(
             capability(
                 &redis7,
@@ -788,7 +925,7 @@ mod tests {
                 CapabilityId::StreamRefPolicy
             )
             .reason,
-            "`XDELEX` 不存在或已被改名，按引用策略删除与裁剪（KEEPREF / DELREF / ACKED）不可用"
+            CapabilityReason::CommandMissing { command: "XDELEX" }
         );
         // XDELEX 本身被拒只认 unknown command；XTRIM 里的策略参数被拒是 syntax error，走参数级的口径
         assert!(!looks_unsupported(
@@ -822,16 +959,21 @@ mod tests {
         for (info, field_ttl, set_ex) in cases {
             let identity = ServerIdentity::parse(info);
             let ttl = capability(&identity, &all_listed(), CapabilityId::HashFieldTtl);
-            assert_eq!(ttl.state, field_ttl, "{info}: {}", ttl.reason);
+            assert_eq!(ttl.state, field_ttl, "{info}: {:?}", ttl.reason);
             let ex = capability(&identity, &all_listed(), CapabilityId::HashSetEx);
-            assert_eq!(ex.state, set_ex, "{info}: {}", ex.reason);
+            assert_eq!(ex.state, set_ex, "{info}: {:?}", ex.reason);
         }
 
         let redis74 = ServerIdentity::parse(REDIS_74);
         let ex = capability(&redis74, &all_listed(), CapabilityId::HashSetEx);
         assert_eq!(
             ex.reason,
-            "Redis 7.4.10，保存 Hash 字段时保留过期时间（HSETEX）需要 Redis 8.0 及以上"
+            CapabilityReason::NeedsVersion {
+                server: "Redis 7.4.10".into(),
+                compat_version: None,
+                flavor: "Redis",
+                min: "8.0".into(),
+            }
         );
         // 没登记的实现：字段 TTL 未知时禁用，HSETEX 未知时照常尝试
         let keydb = ServerIdentity::parse(KEYDB);
@@ -848,7 +990,9 @@ mod tests {
         assert_eq!(ttl.state, CapabilityState::Unsupported);
         assert_eq!(
             ttl.reason,
-            "`HPERSIST` 不存在或已被改名，Hash 字段过期时间不可用"
+            CapabilityReason::CommandMissing {
+                command: "HPERSIST"
+            }
         );
         let ex = capability(&dragonfly, &probe, CapabilityId::HashSetEx);
         assert_eq!(ex.state, CapabilityState::Unknown);
@@ -864,7 +1008,10 @@ mod tests {
         assert!(!expire.usable, "expireConditions 未知时禁用");
         assert_eq!(
             expire.reason,
-            "KeyDB 6.3.4，条件设置是否可用无法确认，按不支持处理"
+            CapabilityReason::FlavorUnregistered {
+                server: "KeyDB 6.3.4".into(),
+                compat_version: None,
+            }
         );
 
         let keep = capability(&keydb, &all_listed(), CapabilityId::SetKeepTtl);
@@ -880,7 +1027,7 @@ mod tests {
             CapabilityId::ExpireConditions,
         );
         assert_eq!(cap.state, CapabilityState::Unknown);
-        assert!(cap.reason.starts_with("读不到服务端版本"));
+        assert_eq!(cap.reason, CapabilityReason::VersionUnreadable);
     }
 
     #[test]
@@ -931,7 +1078,10 @@ mod tests {
         let redis7 = ServerIdentity::parse(REDIS_7);
         let scripting = capability(&redis7, &probe, CapabilityId::Scripting);
         assert_eq!(scripting.state, CapabilityState::Unsupported);
-        assert_eq!(scripting.reason, "`EVAL` 不存在或已被改名，Lua 脚本不可用");
+        assert_eq!(
+            scripting.reason,
+            CapabilityReason::CommandMissing { command: "EVAL" }
+        );
     }
 
     #[test]
@@ -958,7 +1108,7 @@ mod tests {
         assert_eq!(trim.state, CapabilityState::Unsupported);
         assert_eq!(
             trim.reason,
-            "`XTRIM` 不存在或已被改名，按 ID 裁剪（XTRIM MINID）不可用"
+            CapabilityReason::CommandMissing { command: "XTRIM" }
         );
     }
 
@@ -979,10 +1129,7 @@ mod tests {
         let scripting = capability(&redis7, &probe, CapabilityId::Scripting);
         assert_eq!(scripting.state, CapabilityState::Unknown);
         assert!(scripting.usable, "scripting 未知时允许");
-        assert_eq!(
-            scripting.reason,
-            "`COMMAND` 被 ACL 拒绝，Lua 脚本是否可用无法确认，照常尝试，服务端不支持时会报错"
-        );
+        assert_eq!(scripting.reason, CapabilityReason::ProbeDenied);
         // 参数级能力的判据是版本号，COMMAND 被拒不改变结论
         let expire = capability(&redis7, &probe, CapabilityId::ExpireConditions);
         assert_eq!(expire.state, CapabilityState::Supported);
@@ -998,6 +1145,62 @@ mod tests {
         assert_eq!(
             CommandProbe::parse(&names, Some(&short)),
             CommandProbe::Unavailable
+        );
+    }
+
+    /// 前端按 `kind` 出句子：序列化的形状就是 `ipc.ts` 的 `CapabilityReason`。
+    #[test]
+    fn reasons_serialize_as_tagged_objects_and_flatten_into_error_args() {
+        let reason = CapabilityReason::NeedsVersion {
+            server: "Valkey 8.1.10".into(),
+            compat_version: Some("7.2.4".into()),
+            flavor: "Valkey",
+            min: "9.0".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&reason).unwrap(),
+            serde_json::json!({
+                "kind": "needsVersion",
+                "server": "Valkey 8.1.10",
+                "compatVersion": "7.2.4",
+                "flavor": "Valkey",
+                "min": "9.0"
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(CapabilityReason::ProbeDenied).unwrap(),
+            serde_json::json!({ "kind": "probeDenied" })
+        );
+
+        let payload = AppError::CapabilityUnsupported {
+            capability: CapabilityId::HashFieldTtl,
+            reason: Some(CapabilityReason::Available {
+                server: "Redis 7.2.4".into(),
+                compat_version: None,
+            }),
+            detail: None,
+        }
+        .payload();
+        assert_eq!(payload.code, "redis.capability_unsupported");
+        assert_eq!(
+            serde_json::to_value(&payload.args).unwrap(),
+            serde_json::json!({
+                "capability": "hashFieldTtl",
+                "kind": "available",
+                "server": "Redis 7.2.4"
+            })
+        );
+
+        // 运行时降级：只有 capability，detail 是服务端原话
+        let degraded = AppError::CapabilityUnsupported {
+            capability: CapabilityId::Xnack,
+            reason: None,
+            detail: Some("ERR unknown command 'XNACK'".into()),
+        }
+        .payload();
+        assert_eq!(
+            serde_json::to_value(&degraded.args).unwrap(),
+            serde_json::json!({ "capability": "xnack" })
         );
     }
 

@@ -102,6 +102,16 @@ fn fault<T: std::fmt::Debug>(result: AppResult<T>) -> AppErrorPayload {
     result.expect_err("expected an error").payload()
 }
 
+/// `require` 拒绝时的 args：能力 id 加上它的理由，前端据此说出和置灰时同一句话。
+fn refused_args(
+    capability: CapabilityId,
+    reason: &tsubasa_redis_manager_lib::services::capabilities::CapabilityReason,
+) -> tsubasa_redis_manager_lib::error::ErrorArgs {
+    let mut args = reason.error_args();
+    args.insert("capability".into(), capability.as_str().into());
+    args
+}
+
 fn query(start: &str, count: usize) -> StreamPendingQuery {
     StreamPendingQuery {
         start: start.into(),
@@ -1605,7 +1615,7 @@ async fn force_capability(state: &AppState, conn: &str, id: CapabilityId, to: Ca
         Capability {
             state: to,
             usable: true,
-            reason: "forced by test".into(),
+            reason: tsubasa_redis_manager_lib::services::capabilities::CapabilityReason::RejectedAtRuntime,
         },
     );
 }
@@ -1800,7 +1810,10 @@ async fn autoclaim_is_refused_on_redis_5_and_a_wrong_guess_degrades() {
     let refused =
         fault(stream_autoclaim(&state, conn, &key, &group, &b64(b"bob"), 0, "0-0", 10).await);
     assert_eq!(refused.code, "redis.capability_unsupported");
-    assert_eq!(refused.message, capability.reason);
+    assert_eq!(
+        refused.args,
+        refused_args(CapabilityId::Xautoclaim, &capability.reason)
+    );
 
     force_capability(
         &state,
@@ -2071,7 +2084,10 @@ async fn nack_is_refused_without_xnack_and_a_wrong_guess_degrades() {
         .await,
     );
     assert_eq!(refused.code, "redis.capability_unsupported");
-    assert_eq!(refused.message, capability.reason);
+    assert_eq!(
+        refused.args,
+        refused_args(CapabilityId::Xnack, &capability.reason)
+    );
 
     force_capability(&state, conn, CapabilityId::Xnack, CapabilityState::Unknown).await;
     let rejected = fault(
@@ -2559,9 +2575,15 @@ async fn ref_policies_are_refused_on_redis_7_and_a_wrong_guess_degrades() {
     let refused =
         fault(stream_ack_delete(&state, conn, &key, &g1, &one, StreamRefPolicy::KeepRef).await);
     assert_eq!(refused.code, "redis.capability_unsupported");
-    assert_eq!(refused.message, ackdel.reason);
+    assert_eq!(
+        refused.args,
+        refused_args(CapabilityId::Xackdel, &ackdel.reason)
+    );
     let refused = fault(stream_delete_ex(&state, conn, &key, &one, StreamRefPolicy::KeepRef).await);
-    assert_eq!(refused.message, policy.reason);
+    assert_eq!(
+        refused.args,
+        refused_args(CapabilityId::StreamRefPolicy, &policy.reason)
+    );
     let refused = fault(
         stream_trim(
             &state,
@@ -2575,7 +2597,10 @@ async fn ref_policies_are_refused_on_redis_7_and_a_wrong_guess_degrades() {
         .await,
     );
     assert_eq!(refused.code, "redis.capability_unsupported");
-    assert_eq!(refused.message, policy.reason);
+    assert_eq!(
+        refused.args,
+        refused_args(CapabilityId::StreamRefPolicy, &policy.reason)
+    );
     assert_eq!(xlen(&state, conn, &key).await, 6);
 
     force_capability(

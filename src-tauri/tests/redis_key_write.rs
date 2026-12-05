@@ -264,7 +264,7 @@ async fn creation_races_and_validation_do_not_overwrite_or_leave_partial_keys() 
             assert_eq!(integer(&state, &a, &format!("EXISTS {invalid}")).await?, 0);
         }
         let error = create_key(&state, &a, &invalid, string(b""), KeyExpiry::Absolute { milliseconds: 1 }).await.unwrap_err();
-        assert_eq!(error.payload().code, "redis.key_invalid_expiry");
+        assert_eq!(error.payload().code, "redis.key_expiry_in_past");
         assert_eq!(integer(&state, &a, &format!("EXISTS {invalid}")).await?, 0);
         let error = clone_key(&state, &a, &b, &key, &key, KeyExpiry::Preserve).await.unwrap_err();
         assert_eq!(error.payload().code, "redis.key_invalid_target");

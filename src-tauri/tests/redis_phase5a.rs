@@ -275,7 +275,7 @@ async fn batch_ttl_nx_refuses_to_overwrite_an_existing_expiry() {
         close_connection(&state, &opened.connection_id)
             .await
             .expect("connection should close");
-        eprintln!("skipping: {}", conditions.reason);
+        eprintln!("skipping: {:?}", conditions.reason);
         return;
     }
 

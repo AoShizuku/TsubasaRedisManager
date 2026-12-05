@@ -1,6 +1,6 @@
 # 服务端能力
 
-覆盖：`src-tauri/src/services/capabilities.rs`、`src-tauri/src/services/connection.rs`（`probe_server`）、`src-tauri/src/state.rs`（`RedisSessionRuntime.capabilities`、`capability_sink`）、`src-tauri/src/error.rs`（`PermissionDenied`、`CapabilityUnsupported`、`AppError::classify`）、`src-tauri/src/services/values.rs`（`set_string_value`、`get_hash_entries`、`set_hash_field`、`set_hash_field_ttl`、`rename_hash_field`、`stream_trim`、`get_stream_pending`、`stream_autoclaim`、`stream_nack`、`stream_ack_delete`、`stream_delete_ex`）、`src/lib/capabilities.ts`、`src/stores/sessions.ts`（`applyCapabilityChange`）、`src/api/events.ts`（`onCapabilityChange`）、`src-tauri/tests/redis_capabilities.rs`、`src-tauri/tests/redis_hash_save.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_stream_groups.rs`
+覆盖：`src-tauri/src/services/capabilities.rs`、`src-tauri/src/services/connection.rs`（`probe_server`）、`src-tauri/src/state.rs`（`RedisSessionRuntime.capabilities`、`capability_sink`）、`src-tauri/src/error.rs`（`PermissionDenied`、`CapabilityUnsupported`、`AppError::classify`）、`src-tauri/src/services/values.rs`（`set_string_value`、`get_hash_entries`、`set_hash_field`、`set_hash_field_ttl`、`rename_hash_field`、`stream_trim`、`get_stream_pending`、`stream_autoclaim`、`stream_nack`、`stream_ack_delete`、`stream_delete_ex`）、`src/lib/capabilities.ts`、`src/i18n/*/capabilities.ts`、`src/stores/sessions.ts`（`applyCapabilityChange`）、`src/api/events.ts`（`onCapabilityChange`）、`src-tauri/tests/redis_capabilities.rs`、`src-tauri/tests/redis_hash_save.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_stream_groups.rs`
 
 一条规矩：**能力不足要在界面上说，不要等用户点下去才报错。** 要说得出，就得先知道服务端会什么。
 这里定的是：能力从哪里来、几种状态、未知时怎么办、权限算不算能力。
@@ -40,13 +40,14 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
 它本来就是 Redis 6 的分支，能力结论一致。Redis Stack 不是独立 flavor：它是 Redis 加模块，
 模块能力走命令级判据。
 
-界面展示一律写实现自己的名字和版本（「Valkey 8.1.1」），不写 `redis_version`。后端生成的文案用
-`ServerIdentity::label`，兼容声明与真实版本不同时附在括号里。
+界面展示一律写实现自己的名字和版本（「Valkey 8.1.1」），不写 `redis_version`。原因里的服务端标签是
+`ServerIdentity::label`（不翻译）；兼容声明与真实版本不同时，`compat_note` 另给出 `redis_version`，
+由前端措辞后附在括号里（「Valkey 8.1.10（兼容声明 redis_version 7.2.4）」）。
 
 ## 注册表
 
-`services/capabilities.rs` 的 `REGISTRY` 是一张**静态**表，每一项声明判据、文案里的功能名、
-未知时的策略。现有的项与它们的用户以 `REGISTRY` 为准。判据两种：
+`services/capabilities.rs` 的 `REGISTRY` 是一张**静态**表，每一项声明判据与未知时的策略。
+功能名是界面文案，在前端词典里按 `CapabilityId` 取（`capabilities.label`）。现有的项与它们的用户以 `REGISTRY` 为准。判据两种：
 
 - **`Command(name)`**：`COMMAND INFO` 里存在即支持。
 - **`Argument { command, since }`**：命令存在，且该实现的版本不低于 `since` 里给它登记的值。
@@ -67,8 +68,26 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
 - `state`：`supported` / `unsupported` / `unknown`。
 - `usable`：按该项「未知时」策略折算后的结论。**界面只认它。** unknown 算能用还是不能用每一项不同，
   策略只写在后端注册表一处；前端再判一遍就是第二份实现。
-- `reason`：后端生成，界面原样显示。判断依据只有后端知道——前端自己拼「该服务端是 Redis x」在
-  Valkey 上就是错的。
+- `reason`：结论的依据，结构化的 `CapabilityReason`。**判断只在后端，前端只负责措辞**——前端自己拼
+  「该服务端是 Redis x」在 Valkey 上就是错的。
+
+`CapabilityReason` 按 `kind` 区分（Rust 与 `ipc.ts` 各一份，两边手改）：
+
+| `kind` | 字段 | 何时 | 状态 |
+|---|---|---|---|
+| `commandListed` | `command` | 命令级判据，`COMMAND INFO` 里有 | supported |
+| `available` | `server`、`compatVersion` | 参数级判据，版本够或该实现恒支持 | supported |
+| `needsVersion` | `server`、`compatVersion`、`flavor`、`min` | 参数级判据，版本不够；`min` 是「7.0」 | unsupported |
+| `commandMissing` | `command` | 命令不存在或已被改名 | unsupported |
+| `versionUnreadable` | — | 读不到服务端版本 | unknown |
+| `flavorUnregistered` | `server`、`compatVersion` | 该实现没在 `since` 里登记 | unknown |
+| `probeDenied` | — | `COMMAND` 被 ACL 拒绝 | unknown |
+| `probeUnavailable` | — | `COMMAND INFO` 因为别的原因拿不到 | unknown |
+| `rejectedAtRuntime` | — | 运行时降级 | unsupported |
+
+前端的句子由 `lib/capabilities.ts` 的 `capabilityReasonText` 出：功能名按 `CapabilityId` 取，原因按 `kind` 措辞，
+unknown 的四种再按 `usable` 接上「照常尝试，服务端不支持时会报错」或「按不支持处理」——策略后缀不进数据，
+它就是 `usable`。界面上不出现「能力」一词。
 
 **未知时的策略**判据只有一条：**不支持时会不会静默做错事。** 会，就禁用或走降级路径；只会大声报错，
 就可以允许。不一刀切置灰：一律禁用会把认不出的兼容实现上的基础功能整个挡死。
@@ -96,9 +115,9 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
   `COMMAND INFO c1 … cN`，名单是注册表引用到的命令（`probed_commands`），静态、有限，
   回复体积有上界。回复里是 nil 的命令记为不存在。
 - **探测失败绝不让连接失败。** `INFO` / `COMMAND` 会被 ACL 或 `rename-command` 拒掉，那不是连不上的理由；
-  拿不到的部分落成 unknown，交给各项的未知时策略。`COMMAND` 被 ACL 拒绝与其他原因拿不到在 `reason`
-  里分开说。
-- **`rename-command` 改名的命令查回 nil**，记为 unsupported，`reason` 写「不存在或已被改名」。
+  拿不到的部分落成 unknown，交给各项的未知时策略。`COMMAND` 被 ACL 拒绝与其他原因拿不到是两种 `reason`
+  （`probeDenied` / `probeUnavailable`）。
+- **`rename-command` 改名的命令查回 nil**，记为 unsupported，`reason` 是 `commandMissing`（「不存在或已被改名」）。
   按原名发不出去，这个结论对功能路径是对的。
 - **会话级，不跨会话缓存。** 能力表放在 `RedisSessionRuntime.capabilities`。切 DB 等于新会话，会多探测一次；
   换来的是服务端升级、改完配置作废会话之后不会读到陈旧能力。
@@ -109,8 +128,9 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
 
 ## 功能入口守卫
 
-前端按 `usable` 置灰并显示 `reason`；后端在入口用 `capabilities::require` 守同一条规则——
-前端漏了一处，后端也不会把一个服务端不认的东西发出去。
+前端按 `usable` 置灰并显示 `reason` 的句子；后端在入口用 `capabilities::require` 守同一条规则——
+前端漏了一处，后端也不会把一个服务端不认的东西发出去。`require` 拒绝时报 `redis.capability_unsupported`，
+`args` 是 `capability` 加上平铺的 `reason`，前端说出的就是置灰时那句话。
 
 **「显示 `reason`」是写在看得见的地方**：置灰的控件旁边或下面一行原样写出它，悬停提示只是补充。禁用的控件收不到悬停
 （要包一层外壳才挂得上 `title`），而且悬停要用户先想到去试；看不出为什么灰，用户只会以为是坏了。对话框里的选项写在选项下面
@@ -145,7 +165,9 @@ KeyDB 在 `INFO server` 里唯一的特有字段是 `features`。没有这一行
 
 降级路径必须是脚本：分两条发会在 `SET` 与 `PEXPIRE` 之间留下永久 key 的窗口，同
 `DELETE_LIST_ITEM_SCRIPT` 不拆成 `LSET` + `LREM` 的理由。如果 `scripting` 也不可用，明确拒绝保存并说明原因——
-**绝不退回裸 `SET` 悄悄清掉 TTL。**
+**绝不退回裸 `SET` 悄悄清掉 TTL。** 拒绝是 `redis.string_keep_ttl_unavailable`，`cause` 是 `scripting` 的能力错误
+（它为什么不可用），前端接在句子后面。Hash 的三种拒绝同理：`redis.hash_keep_ttl_unavailable`（保存）、
+`redis.hash_rename_unavailable`（改名）、`redis.hash_ttl_write_unavailable`（新增字段带过期时间）。
 
 ## Hash 保存
 
@@ -165,7 +187,7 @@ Redis 7.4 / Valkey 9 起 Hash 字段可以各有 TTL，覆盖字段值的 `HSET`
 判 `hashFieldTtl` 的 **`state` 而不是 `usable`**：它未知时禁用，可未知的服务端上字段可能真有 TTL，
 只有确定不支持时裸 `HSET` 才不会清掉什么。路径的选择是纯函数（`hash_save_path`、`hash_rename_path`），有单元测试。
 `HashViewer` 不预先置灰编辑按钮：拒不拒绝取决于 `hashFieldTtl` 的 `state`，而界面只认 `usable`，在前端再判一遍就是
-第二份实现；被拒时界面原样显示后端的文案。
+第二份实现；被拒时界面显示后端给的那个错误。
 
 **判据是 `HPERSIST` 而不是 `HEXPIRE`**：Dragonfly 有 `HEXPIRE`、`HTTL`、`HPEXPIRETIME`、`HSETEX`，却没有
 `HPERSIST`、`HPEXPIRE`、`HPTTL`、`HPEXPIREAT`，按 `HEXPIRE` 判会把整套字段 TTL 操作误判为可用。代价是 Dragonfly 上
@@ -195,9 +217,10 @@ Redis 7.4 / Valkey 9 起 Hash 字段可以各有 TTL，覆盖字段值的 `HSET`
 受能力保护的命令如果被服务端以「不认识」拒绝，说明建连时的判断错了（判据写错、集群节点不一致、
 兼容实现谎报）。`capabilities::guard` 包住这些命令的结果：
 
-1. 本次操作按失败报告（`redis.capability_unsupported`），文案说明是能力问题而不是数据问题；
-2. 会话内把该项降为 unsupported，经 `state.capability_sink` 推到 `redis://capability-change`，
-   前端 `applyCapabilityChange` 更新会话，界面随之置灰或换路径。
+1. 本次操作按失败报告（`redis.capability_unsupported`，`args` 只有 `capability`，`detail` 是服务端原话），
+   句子说明是服务端不支持、本次没有执行，而不是数据问题；
+2. 会话内把该项降为 unsupported（`reason` 是 `rejectedAtRuntime`），经 `state.capability_sink` 推到
+   `redis://capability-change`，前端 `applyCapabilityChange` 更新会话，界面随之置灰或换路径。
 
 **不自动重试，也不自动切换到降级路径重做一遍**——用户点的是保存，换一种方式悄悄执行不是他确认过的东西。
 下一次操作才按降级后的状态走（STRING 保存因此改走脚本；Hash 保存在 `hashSetEx` 被否定后同样改走脚本）。
@@ -216,8 +239,8 @@ Redis 7.4 / Valkey 9 起 Hash 字段可以各有 TTL，覆盖字段值的 `HSET`
 
 ## 权限错误
 
-权限拒绝映射成 `AppError::PermissionDenied`（`redis.permission_denied`），文案「当前用户无权执行 `EXPIRE`」，
-原始回复放在 `detail`。和「不支持」分开说，因为两者的处理人不同：不支持是换服务端或升级，
+权限拒绝映射成 `AppError::PermissionDenied`（`redis.permission_denied`，`args.command` 是被拒的命令），
+前端说「当前用户无权执行 `EXPIRE`」，原始回复放在 `detail`。和「不支持」分开说，因为两者的处理人不同：不支持是换服务端或升级，
 没权限是找管理员改 ACL。
 
 权限没有便宜可靠的预检手段（`ACL DRYRUN`、`ACL GETUSER` 本身要管理权限），所以只在执行时报。
@@ -226,13 +249,14 @@ Redis 7.4 / Valkey 9 起 Hash 字段可以各有 TTL，覆盖字段值的 `HSET`
 
 - 直接调用：`NOPERM`，正文里有命令名；
 - 脚本内，Redis 7 / Valkey：`ACL failure in script`，正文里是**脚本调用的**命令名，不是 `EVAL`；
-- 脚本内，Redis 6：没有命令名。此时不点名（「当前用户无权执行脚本里调用的命令」），不能错点成 `EVAL`。
+- 脚本内，Redis 6：没有命令名。此时 `args` 里没有 `command`，不点名（「当前用户无权执行脚本里调用的命令」），
+  不能错点成 `EVAL`。
 
 ## 新增一项能力
 
 1. `CapabilityId` 加一个变体，`ipc.ts` 的 `CAPABILITY_IDS` 同步；
-2. `REGISTRY` 加一项：判据、功能名、未知时策略（按「会不会静默做错事」定）；`Argument` 的 `since`
-   只填有把握的 flavor；
+2. `REGISTRY` 加一项：判据、未知时策略（按「会不会静默做错事」定）；`Argument` 的 `since`
+   只填有把握的 flavor。功能名进两份词典的 `capabilities.label`（少一项 vue-tsc 报错）；
 3. 在功能入口 `require`、在受保护的命令上 `guard`，界面按 `usable` 置灰；
 4. `tests/redis_capabilities.rs` 补该项在矩阵上的结论。e2e 矩阵（Redis 5 / 6 / 7 / 8 / 集群、Valkey 8 / 9、
    KeyDB、Dragonfly）由 `scripts/dev/e2e.ps1` 起。

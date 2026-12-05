@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::SshOptions;
 use russh::client::{self, Config as SshClientConfig, Handler};
 use russh::keys::{load_secret_key, PrivateKeyWithHashAlg};
@@ -51,9 +51,7 @@ pub fn choose_auth_method(options: &SshOptions) -> AppResult<SshAuthMethod> {
         });
     }
 
-    Err(AppError::RedisSshFailed(
-        "SSH password or private key is required".into(),
-    ))
+    Err(AppError::coded(ErrorCode::ConfigSshAuthRequired).into())
 }
 
 pub async fn open_tunnel(options: &SshOptions, target: SshTarget) -> AppResult<SshTunnel> {
@@ -74,74 +72,53 @@ pub async fn open_tunnel(options: &SshOptions, target: SshTarget) -> AppResult<S
     )
     .await
     .map_err(|_| {
-        AppError::RedisSshFailed(format!(
-            "SSH connect to {ssh_host}:{ssh_port} timed out after {} seconds",
-            duration.as_secs()
-        ))
+        AppError::coded(ErrorCode::SshConnectTimeout)
+            .arg("host", &ssh_host)
+            .arg("port", ssh_port)
+            .arg("seconds", duration.as_secs())
     })?
     .map_err(|e| {
-        AppError::RedisSshFailed(format!("SSH connect to {ssh_host}:{ssh_port} failed: {e}"))
+        AppError::coded(ErrorCode::SshConnectFailed)
+            .arg("host", &ssh_host)
+            .arg("port", ssh_port)
+            .detail(e.to_string())
     })?;
 
     let authenticated = match auth_method {
         SshAuthMethod::Password(password) => {
             timeout(duration, session.authenticate_password(username, password))
                 .await
-                .map_err(|_| {
-                    AppError::RedisSshFailed(format!(
-                        "SSH password authentication timed out after {} seconds",
-                        duration.as_secs()
-                    ))
-                })?
-                .map_err(|e| {
-                    AppError::RedisSshFailed(format!("SSH password authentication failed: {e}"))
-                })?
+                .map_err(|_| auth_timeout("password", duration))?
+                .map_err(|e| auth_failed("password", e))?
         }
         SshAuthMethod::PrivateKey { path, passphrase } => {
             let key = load_secret_key(&path, passphrase.as_deref()).map_err(|e| {
-                AppError::RedisSshFailed(format!(
-                    "SSH private key could not be loaded from {path}: {e}"
-                ))
+                AppError::coded(ErrorCode::SshKeyUnreadable)
+                    .arg("path", &path)
+                    .detail(e.to_string())
             })?;
+            // 协商签名算法是公钥认证的第一步，失败按公钥认证失败说
             let rsa_hash = timeout(duration, session.best_supported_rsa_hash())
                 .await
-                .map_err(|_| {
-                    AppError::RedisSshFailed(format!(
-                        "SSH public key negotiation timed out after {} seconds",
-                        duration.as_secs()
-                    ))
-                })?
-                .map_err(|e| {
-                    AppError::RedisSshFailed(format!("SSH public key negotiation failed: {e}"))
-                })?
+                .map_err(|_| auth_timeout("publicKey", duration))?
+                .map_err(|e| auth_failed("publicKey", e))?
                 .flatten();
             let key = PrivateKeyWithHashAlg::new(Arc::new(key), rsa_hash);
             timeout(duration, session.authenticate_publickey(username, key))
                 .await
-                .map_err(|_| {
-                    AppError::RedisSshFailed(format!(
-                        "SSH public key authentication timed out after {} seconds",
-                        duration.as_secs()
-                    ))
-                })?
-                .map_err(|e| {
-                    AppError::RedisSshFailed(format!("SSH public key authentication failed: {e}"))
-                })?
+                .map_err(|_| auth_timeout("publicKey", duration))?
+                .map_err(|e| auth_failed("publicKey", e))?
         }
     };
 
     if !authenticated.success() {
-        return Err(AppError::RedisSshFailed(
-            "SSH authentication was rejected by the server".into(),
-        ));
+        return Err(AppError::coded(ErrorCode::SshAuthRejected).into());
     }
 
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .await
-        .map_err(|e| AppError::RedisSshFailed(format!("SSH local listener failed: {e}")))?;
-    let local_addr = listener
-        .local_addr()
-        .map_err(|e| AppError::RedisSshFailed(format!("SSH local listener address failed: {e}")))?;
+        .map_err(listener_failed)?;
+    let local_addr = listener.local_addr().map_err(listener_failed)?;
     let local_host = local_addr.ip().to_string();
     let local_port = local_addr.port();
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
@@ -187,6 +164,27 @@ pub async fn open_tunnel(options: &SshOptions, target: SshTarget) -> AppResult<S
         shutdown: Some(shutdown_tx),
         task,
     })
+}
+
+/// `method` 是 `password` / `publicKey`，前端按它选句子。
+fn auth_timeout(method: &str, duration: Duration) -> AppError {
+    AppError::coded(ErrorCode::SshAuthTimeout)
+        .arg("method", method)
+        .arg("seconds", duration.as_secs())
+        .into()
+}
+
+fn auth_failed(method: &str, error: impl std::fmt::Display) -> AppError {
+    AppError::coded(ErrorCode::SshAuthFailed)
+        .arg("method", method)
+        .detail(error.to_string())
+        .into()
+}
+
+fn listener_failed(error: std::io::Error) -> AppError {
+    AppError::coded(ErrorCode::SshListenerFailed)
+        .detail(error.to_string())
+        .into()
 }
 
 #[derive(Clone, Copy)]

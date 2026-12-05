@@ -1,4 +1,4 @@
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, ErrorCode};
 use redis::FromRedisValue;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,10 +10,9 @@ pub struct SentinelMaster {
 pub fn parse_master_addr(value: redis::Value) -> AppResult<SentinelMaster> {
     let items: Vec<String> = Vec::<String>::from_redis_value(value)
         .map_err(|e| AppError::RedisSentinelFailed(e.to_string()))?;
+    // 主节点名填错时 Sentinel 回 nil：这是用户能改的，单独说
     if items.len() != 2 {
-        return Err(AppError::RedisSentinelFailed(
-            "Sentinel master address was not returned".into(),
-        ));
+        return Err(AppError::coded(ErrorCode::SentinelMasterNotReturned).into());
     }
     let port = items[1].parse::<u16>().map_err(|e| {
         AppError::RedisSentinelFailed(format!("Invalid Sentinel master port {}: {e}", items[1]))
@@ -57,9 +56,10 @@ mod tests {
     }
 
     #[test]
-    fn rejects_nil_with_sentinel_failed_payload_code() {
+    fn rejects_nil_as_an_unknown_master() {
+        // 主节点名不对时 `SENTINEL get-master-addr-by-name` 回 nil
         let err = parse_master_addr(redis::Value::Nil).unwrap_err();
 
-        assert_eq!(err.payload().code, "redis.sentinel_failed");
+        assert_eq!(err.payload().code, "sentinel.master_not_returned");
     }
 }

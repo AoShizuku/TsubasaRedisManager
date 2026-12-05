@@ -3,7 +3,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::error::{AppError, AppResult, CliRejection};
+use crate::error::{AppError, AppResult, CliRejection, ErrorCode};
 use crate::models::{
     CommandResult, ConnectionConfig, ConnectionOpened, KeyEntry, KeyListResult, KeyMeta, SshOptions,
 };
@@ -252,9 +252,7 @@ async fn build_cluster_ssh_executor(
     let cluster_nodes = query_cluster_nodes(&mut seed_executor).await?;
     let masters = cluster::tunnel_targets_for_masters(&cluster_nodes)?;
     if masters.is_empty() {
-        return Err(AppError::RedisClusterFailed(
-            "No healthy Redis Cluster masters found for SSH fan-out".into(),
-        ));
+        return Err(AppError::coded(ErrorCode::ClusterNoHealthyMasters).into());
     }
 
     let ssh_options = require_ssh_options(config)?;
@@ -792,9 +790,6 @@ pub struct DedicatedRedisClient {
     pub resources: Vec<SessionResource>,
 }
 
-const DEDICATED_TLS_SERVERNAME_OVERRIDE_UNSUPPORTED: &str =
-    "Dedicated streaming tasks do not support TLS servername overrides";
-
 pub async fn open_dedicated_client(config: &ConnectionConfig) -> AppResult<DedicatedRedisClient> {
     reject_dedicated_tls_servername_override(config)?;
 
@@ -806,9 +801,7 @@ pub async fn open_dedicated_client(config: &ConnectionConfig) -> AppResult<Dedic
             | ConnectionMode::ClusterSsh
             | ConnectionMode::ClusterTlsOverSsh
     ) {
-        return Err(AppError::TaskInvalidRequest(
-            "Dedicated streaming tasks are not supported for Redis Cluster sessions".into(),
-        ));
+        return Err(AppError::coded(ErrorCode::DedicatedClusterUnsupported).into());
     }
     reject_dedicated_tls_servername_for_target_rewrite(config, &plan.mode)?;
 
@@ -875,9 +868,7 @@ pub async fn open_dedicated_client(config: &ConnectionConfig) -> AppResult<Dedic
 
 fn reject_dedicated_tls_servername_override(config: &ConnectionConfig) -> AppResult<()> {
     if tls_servername_resolver(config).is_some() {
-        return Err(AppError::TaskInvalidRequest(
-            DEDICATED_TLS_SERVERNAME_OVERRIDE_UNSUPPORTED.into(),
-        ));
+        return Err(AppError::coded(ErrorCode::DedicatedServernameUnsupported).into());
     }
 
     Ok(())
@@ -894,9 +885,7 @@ fn reject_dedicated_tls_servername_for_target_rewrite(
         .is_some();
 
     if has_servername && rewrites_dedicated_redis_target(mode) {
-        return Err(AppError::TaskInvalidRequest(
-            DEDICATED_TLS_SERVERNAME_OVERRIDE_UNSUPPORTED.into(),
-        ));
+        return Err(AppError::coded(ErrorCode::DedicatedServernameUnsupported).into());
     }
 
     Ok(())
@@ -1293,11 +1282,7 @@ mod tests {
             .unwrap_err()
             .payload();
 
-        assert_eq!(payload.code, "redis.task_invalid_request");
-        assert_eq!(
-            payload.detail.as_deref(),
-            Some("Dedicated streaming tasks do not support TLS servername overrides")
-        );
+        assert_eq!(payload.code, "redis.dedicated_servername_unsupported");
     }
 
     #[tokio::test]
@@ -1365,11 +1350,7 @@ mod tests {
             Err(err) => err.payload(),
         };
 
-        assert_eq!(payload.code, "redis.task_invalid_request");
-        assert_eq!(
-            payload.detail.as_deref(),
-            Some("Dedicated streaming tasks do not support TLS servername overrides")
-        );
+        assert_eq!(payload.code, "redis.dedicated_servername_unsupported");
     }
 
     #[tokio::test]
@@ -1400,11 +1381,7 @@ mod tests {
             Err(err) => err.payload(),
         };
 
-        assert_eq!(payload.code, "redis.task_invalid_request");
-        assert_eq!(
-            payload.detail.as_deref(),
-            Some("Dedicated streaming tasks do not support TLS servername overrides")
-        );
+        assert_eq!(payload.code, "redis.dedicated_servername_unsupported");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, ErrorCode};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -161,19 +161,14 @@ fn effective_max_output_bytes(value: Option<usize>) -> usize {
 fn prepare_invocation(options: &FormatterRunOptions) -> AppResult<PreparedInvocation> {
     let command = options.command.trim().to_string();
     if command.is_empty() {
-        return Err(formatter_error(
-            "formatter.command_missing",
-            "Formatter command is missing",
-            Some("command"),
-        ));
+        return Err(formatter_error(ErrorCode::FormatterCommandMissing, None));
     }
     if options.allow_shell != Some(true)
         && command.split_whitespace().count() > 1
         && !Path::new(&command).is_file()
     {
         return Err(formatter_error(
-            "formatter.command_missing",
-            "Formatter command must be an executable path when shell execution is disabled",
+            ErrorCode::FormatterCommandNotPath,
             Some(&command),
         ));
     }
@@ -181,11 +176,7 @@ fn prepare_invocation(options: &FormatterRunOptions) -> AppResult<PreparedInvoca
     let value = base64::engine::general_purpose::STANDARD
         .decode(&options.value_base64)
         .map_err(|error| {
-            formatter_error(
-                "formatter.template_invalid",
-                "Formatter value is not valid base64",
-                Some(&error.to_string()),
-            )
+            formatter_error(ErrorCode::FormatterInvalidValue, Some(&error.to_string()))
         })?;
     let value_text = String::from_utf8_lossy(&value).to_string();
     let hex = encode_hex(&value);
@@ -193,18 +184,10 @@ fn prepare_invocation(options: &FormatterRunOptions) -> AppResult<PreparedInvoca
     let mut hex_file = None;
     let hex_file_path = if params.contains("{HEX_FILE}") {
         let mut file = NamedTempFile::new().map_err(|error| {
-            formatter_error(
-                "formatter.io_failed",
-                "Formatter temporary file could not be created",
-                Some(&error.to_string()),
-            )
+            formatter_error(ErrorCode::FormatterIoFailed, Some(&error.to_string()))
         })?;
         file.write_all(hex.as_bytes()).map_err(|error| {
-            formatter_error(
-                "formatter.io_failed",
-                "Formatter temporary file could not be written",
-                Some(&error.to_string()),
-            )
+            formatter_error(ErrorCode::FormatterIoFailed, Some(&error.to_string()))
         })?;
         let path = file.path().to_string_lossy().to_string();
         hex_file = Some(file);
@@ -225,8 +208,7 @@ fn prepare_invocation(options: &FormatterRunOptions) -> AppResult<PreparedInvoca
 
     let arg_templates = shell_words::split(params).map_err(|error| {
         formatter_error(
-            "formatter.template_invalid",
-            "Formatter params template could not be parsed",
+            ErrorCode::FormatterTemplateInvalid,
             Some(&error.to_string()),
         )
     })?;
@@ -268,26 +250,16 @@ async fn execute_prepared(
         .kill_on_drop(true);
 
     let mut child = command.spawn().map_err(|error| {
-        formatter_error(
-            "formatter.spawn_failed",
-            "Formatter command could not be started",
-            Some(&error.to_string()),
-        )
+        formatter_error(ErrorCode::FormatterSpawnFailed, Some(&error.to_string()))
     })?;
-    let stdout = child.stdout.take().ok_or_else(|| {
-        formatter_error(
-            "formatter.io_failed",
-            "Formatter stdout pipe could not be captured",
-            None,
-        )
-    })?;
-    let stderr = child.stderr.take().ok_or_else(|| {
-        formatter_error(
-            "formatter.io_failed",
-            "Formatter stderr pipe could not be captured",
-            None,
-        )
-    })?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| formatter_error(ErrorCode::FormatterIoFailed, None))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| formatter_error(ErrorCode::FormatterIoFailed, None))?;
     let budget = Arc::new(Mutex::new(max_output_bytes));
     let stdout_output = Arc::new(Mutex::new(CapturedOutput::default()));
     let stderr_output = Arc::new(Mutex::new(CapturedOutput::default()));
@@ -301,11 +273,7 @@ async fn execute_prepared(
     let (mut status_code, mut timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
         Ok(result) => {
             let status = result.map_err(|error| {
-                formatter_error(
-                    "formatter.io_failed",
-                    "Formatter command could not be waited on",
-                    Some(&error.to_string()),
-                )
+                formatter_error(ErrorCode::FormatterIoFailed, Some(&error.to_string()))
             })?;
             (status.code(), false)
         }
@@ -378,8 +346,7 @@ fn resolve_system_shell() -> AppResult<PathBuf> {
     }
 
     Err(formatter_error(
-        "formatter.command_missing",
-        "System command shell could not be found",
+        ErrorCode::FormatterShellNotFound,
         Some("cmd.exe"),
     ))
 }
@@ -410,13 +377,8 @@ fn windows_system_directory() -> Option<PathBuf> {
 
 #[cfg(not(windows))]
 fn resolve_system_shell() -> AppResult<PathBuf> {
-    canonical_file("/bin/sh").ok_or_else(|| {
-        formatter_error(
-            "formatter.command_missing",
-            "System command shell could not be found",
-            Some("/bin/sh"),
-        )
-    })
+    canonical_file("/bin/sh")
+        .ok_or_else(|| formatter_error(ErrorCode::FormatterShellNotFound, Some("/bin/sh")))
 }
 
 fn resolve_executable(command: &str) -> AppResult<PathBuf> {
@@ -425,30 +387,16 @@ fn resolve_executable(command: &str) -> AppResult<PathBuf> {
         return Err(rejected_batch_file_error(command));
     }
     if path.is_absolute() || contains_path_separator(command) {
-        return canonical_formatter_executable(path).ok_or_else(|| {
-            formatter_error(
-                "formatter.command_missing",
-                "Formatter executable could not be found",
-                Some(command),
-            )
-        });
+        return canonical_formatter_executable(path)
+            .ok_or_else(|| formatter_error(ErrorCode::FormatterExecutableNotFound, Some(command)));
     }
 
-    find_executable_in_path(command).ok_or_else(|| {
-        formatter_error(
-            "formatter.command_missing",
-            "Formatter executable could not be found in PATH",
-            Some(command),
-        )
-    })
+    find_executable_in_path(command)
+        .ok_or_else(|| formatter_error(ErrorCode::FormatterExecutableNotFound, Some(command)))
 }
 
 fn rejected_batch_file_error(command: &str) -> AppError {
-    formatter_error(
-        "formatter.command_missing",
-        "Windows batch files require raw shell execution",
-        Some(command),
-    )
+    formatter_error(ErrorCode::FormatterBatchNeedsShell, Some(command))
 }
 
 fn contains_path_separator(command: &str) -> bool {
@@ -574,15 +522,13 @@ fn resolve_working_dir(working_dir: Option<&str>) -> AppResult<PathBuf> {
 
     let resolved = Path::new(working_dir).canonicalize().map_err(|error| {
         formatter_error(
-            "formatter.working_dir_invalid",
-            "Formatter working directory is invalid",
+            ErrorCode::FormatterWorkingDirInvalid,
             Some(&error.to_string()),
         )
     })?;
     if !resolved.is_dir() {
         return Err(formatter_error(
-            "formatter.working_dir_invalid",
-            "Formatter working directory is not a directory",
+            ErrorCode::FormatterWorkingDirInvalid,
             Some(working_dir),
         ));
     }
@@ -655,20 +601,8 @@ fn map_captured_output_join(
     result: Result<io::Result<()>, tokio::task::JoinError>,
 ) -> AppResult<()> {
     result
-        .map_err(|error| {
-            formatter_error(
-                "formatter.io_failed",
-                "Formatter output task could not be joined",
-                Some(&error.to_string()),
-            )
-        })?
-        .map_err(|error| {
-            formatter_error(
-                "formatter.io_failed",
-                "Formatter output could not be read",
-                Some(&error.to_string()),
-            )
-        })
+        .map_err(|error| formatter_error(ErrorCode::FormatterIoFailed, Some(&error.to_string())))?
+        .map_err(|error| formatter_error(ErrorCode::FormatterIoFailed, Some(&error.to_string())))
 }
 
 fn render_template(input: &str, replacements: &[(&str, &str)]) -> String {
@@ -703,11 +637,12 @@ fn encode_hex(bytes: &[u8]) -> String {
     hex
 }
 
-pub fn formatter_error(code: &str, message: &str, detail: Option<&str>) -> AppError {
-    AppError::FormatterFailed {
-        code: code.into(),
-        message: message.into(),
-        detail: detail.map(str::to_string),
+/// 格式化器的失败（`formatter.*`）。detail 是系统调用的原文或出问题的命令、路径，不翻译。
+pub fn formatter_error(code: ErrorCode, detail: Option<&str>) -> AppError {
+    let error = AppError::coded(code);
+    match detail {
+        Some(detail) => error.detail(detail).into(),
+        None => error.into(),
     }
 }
 
@@ -863,7 +798,7 @@ mod tests {
 
         assert!(matches!(
             err,
-            AppError::FormatterFailed { ref code, .. } if code == "formatter.template_invalid"
+            ref error if error.code() == ErrorCode::FormatterInvalidValue
         ));
     }
 
@@ -935,7 +870,7 @@ mod tests {
 
         assert!(matches!(
             err,
-            AppError::FormatterFailed { ref code, .. } if code == "formatter.template_invalid"
+            ref error if error.code() == ErrorCode::FormatterTemplateInvalid
         ));
     }
 
@@ -1296,7 +1231,7 @@ mod tests {
         let err = result.expect_err("cmd should not resolve");
         assert!(matches!(
             err,
-            AppError::FormatterFailed { ref code, .. } if code == "formatter.command_missing"
+            ref error if error.code() == ErrorCode::FormatterExecutableNotFound
         ));
     }
 
@@ -1360,7 +1295,7 @@ mod tests {
 
         assert!(matches!(
             err,
-            AppError::FormatterFailed { ref code, .. } if code == "formatter.command_missing"
+            ref error if error.code() == ErrorCode::FormatterBatchNeedsShell
         ));
     }
 
@@ -1384,7 +1319,7 @@ mod tests {
 
         assert!(matches!(
             err,
-            AppError::FormatterFailed { ref code, .. } if code == "formatter.command_missing"
+            ref error if error.code() == ErrorCode::FormatterExecutableNotFound
         ));
     }
 
@@ -1416,7 +1351,7 @@ mod tests {
 
         assert!(matches!(
             err,
-            AppError::FormatterFailed { ref code, .. } if code == "formatter.spawn_failed"
+            ref error if error.code() == ErrorCode::FormatterSpawnFailed
         ));
     }
 
@@ -1445,7 +1380,7 @@ mod tests {
 
         assert!(matches!(
             err,
-            AppError::FormatterFailed { ref code, .. } if code == "formatter.working_dir_invalid"
+            ref error if error.code() == ErrorCode::FormatterWorkingDirInvalid
         ));
     }
 
@@ -1657,7 +1592,7 @@ mod tests {
 
         assert!(matches!(
             err,
-            AppError::FormatterFailed { ref code, .. } if code == "formatter.command_missing"
+            ref error if error.code() == ErrorCode::FormatterCommandNotPath
         ));
     }
 }

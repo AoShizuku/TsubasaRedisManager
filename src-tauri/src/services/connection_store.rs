@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{
     ConnectionConfig, ConnectionEditDraft, ConnectionMigrationResult, ConnectionSaveDraft,
     ConnectionStoreSentinelDraft, ConnectionStoreSshDraft, ConnectionSummary, SentinelOptions,
@@ -71,7 +71,7 @@ pub fn get_connection(
     let store = read_store(path.as_ref())?;
     let config = store.connections.get(key).ok_or_else(|| {
         connection_store_error(
-            "connection_store.not_found",
+            ErrorCode::ConnectionStoreNotFound,
             format!("connection key: {key}"),
         )
     })?;
@@ -172,7 +172,7 @@ pub fn resolve_connection_config(
     let store = read_store(path.as_ref())?;
     let config = store.connections.get(key).ok_or_else(|| {
         connection_store_error(
-            "connection_store.not_found",
+            ErrorCode::ConnectionStoreNotFound,
             format!("connection key: {key}"),
         )
     })?;
@@ -278,27 +278,31 @@ fn read_store(path: &Path) -> AppResult<StoredConnections> {
         return Ok(StoredConnections::default());
     }
 
-    let raw = fs::read_to_string(path)
-        .map_err(|err| connection_store_error("connection_store.load_failed", err.to_string()))?;
+    let raw = fs::read_to_string(path).map_err(|err| {
+        connection_store_error(ErrorCode::ConnectionStoreLoadFailed, err.to_string())
+    })?;
     if raw.trim().is_empty() {
         return Ok(StoredConnections::default());
     }
 
-    serde_json::from_str(&raw)
-        .map_err(|err| connection_store_error("connection_store.load_failed", err.to_string()))
+    serde_json::from_str(&raw).map_err(|err| {
+        connection_store_error(ErrorCode::ConnectionStoreLoadFailed, err.to_string())
+    })
 }
 
 fn write_store(path: &Path, store: &StoredConnections) -> AppResult<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|err| {
-            connection_store_error("connection_store.save_failed", err.to_string())
+            connection_store_error(ErrorCode::ConnectionStoreSaveFailed, err.to_string())
         })?;
     }
 
-    let raw = serde_json::to_string_pretty(store)
-        .map_err(|err| connection_store_error("connection_store.save_failed", err.to_string()))?;
-    fs::write(path, raw)
-        .map_err(|err| connection_store_error("connection_store.save_failed", err.to_string()))
+    let raw = serde_json::to_string_pretty(store).map_err(|err| {
+        connection_store_error(ErrorCode::ConnectionStoreSaveFailed, err.to_string())
+    })?;
+    fs::write(path, raw).map_err(|err| {
+        connection_store_error(ErrorCode::ConnectionStoreSaveFailed, err.to_string())
+    })
 }
 
 fn summaries(
@@ -584,35 +588,31 @@ fn stored_from_draft(draft: &ConnectionSaveDraft) -> StoredConnectionConfig {
 }
 
 fn validate_draft(draft: &ConnectionSaveDraft, target_secrets: &SecretSnapshot) -> AppResult<()> {
+    // 与打开连接时的校验（`config::build_connection_plan`）同一组 code
+    let invalid = |code: ErrorCode| Err(AppError::coded(code).into());
     if draft.host.trim().is_empty() {
-        return Err(invalid_config("Connection host is required"));
+        return invalid(ErrorCode::ConfigHostRequired);
     }
     if draft.cluster.unwrap_or(false) && draft.sentinel_options.is_some() {
-        return Err(invalid_config(
-            "Redis Cluster connections cannot use Sentinel options",
-        ));
+        return invalid(ErrorCode::ConfigClusterWithSentinel);
     }
     if let Some(ssh) = &draft.ssh_options {
         if ssh.host.trim().is_empty() || ssh.username.trim().is_empty() {
-            return Err(invalid_config("SSH host and username are required"));
+            return invalid(ErrorCode::ConfigSshHostRequired);
         }
         if non_blank(target_secrets.ssh_password.as_deref()).is_none()
             && non_blank(ssh.privatekey.as_deref()).is_none()
         {
-            return Err(invalid_config("SSH password or private key is required"));
+            return invalid(ErrorCode::ConfigSshAuthRequired);
         }
     }
     if let Some(sentinel) = &draft.sentinel_options {
         if sentinel.master_name.trim().is_empty() {
-            return Err(invalid_config("Sentinel master name is required"));
+            return invalid(ErrorCode::ConfigSentinelMasterRequired);
         }
     }
 
     Ok(())
-}
-
-fn invalid_config(detail: &str) -> crate::error::AppError {
-    connection_store_error("connection_store.invalid_config", detail.to_string())
 }
 
 fn legacy_items(payload: Value) -> Vec<(Option<usize>, Option<String>, Value)> {
@@ -694,7 +694,7 @@ mod tests {
         ) -> AppResult<()> {
             if self.fail_set_field == Some(field) {
                 return Err(connection_store_error(
-                    "connection_store.secret_write_failed",
+                    ErrorCode::ConnectionStoreSecretWriteFailed,
                     format!("forced failure for {}", field.as_str()),
                 ));
             }
@@ -709,7 +709,7 @@ mod tests {
         fn delete_secret(&self, connection_key: &str, field: SecretField) -> AppResult<()> {
             if self.fail_delete_field == Some(field) {
                 return Err(connection_store_error(
-                    "connection_store.secret_delete_failed",
+                    ErrorCode::ConnectionStoreSecretDeleteFailed,
                     format!("forced failure for {}", field.as_str()),
                 ));
             }
@@ -1028,7 +1028,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_save_config_uses_invalid_config_code_and_does_not_write_secret() {
+    fn invalid_save_config_names_the_problem_and_does_not_write_secret() {
         let path = temp_store_path();
         let secrets = MemoryCredentialStore::default();
         let mut invalid = draft(Some("conn-1"));
@@ -1036,7 +1036,7 @@ mod tests {
 
         let err = save_connection(path.path(), &secrets, invalid).unwrap_err();
 
-        assert_eq!(err.payload().code, "connection_store.invalid_config");
+        assert_eq!(err.payload().code, "config.host_required");
         assert_eq!(
             secrets
                 .get_secret("conn-1", SecretField::RedisAuth)
@@ -1057,7 +1057,7 @@ mod tests {
 
         let err = save_connection(path.path(), &secrets, invalid).unwrap_err();
 
-        assert_eq!(err.payload().code, "connection_store.invalid_config");
+        assert_eq!(err.payload().code, "config.ssh_auth_required");
     }
 
     #[test]

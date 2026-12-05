@@ -1,5 +1,5 @@
 //! 单 Key 克隆：有界后台传输、独占连接、目标时钟校准与不可取消的提交阶段。
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{
     ClonePhase, CloneTaskSnapshot, ConnectionConfig, TaskEventItem, TaskStarted, TaskStatus,
 };
@@ -97,7 +97,7 @@ impl Run {
 
     async fn cancellable<T>(&self, future: impl Future<Output = AppResult<T>>) -> AppResult<T> {
         tokio::select! {
-            result = tokio::time::timeout(STAGE_TIMEOUT, future) => result.map_err(|_| fault("read_timeout", "读取或准备阶段超时，目标尚未写入"))?,
+            result = tokio::time::timeout(STAGE_TIMEOUT, future) => result.map_err(|_| fault(ErrorCode::KeyReadTimeout))?,
             _ = async { loop {
                 if self.cancel.load(Ordering::SeqCst) { break; }
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -136,7 +136,7 @@ impl Run {
                 TRANSFER_SLOT
                     .acquire()
                     .await
-                    .map_err(|_| fault("unavailable", "传输队列已关闭"))
+                    .map_err(|_| fault(ErrorCode::KeyUnavailable))
             })
             .await?;
         self.report(
@@ -170,10 +170,7 @@ impl Run {
             .await?;
         if matches!(probe.first(), Some(redis::Value::Array(values)) if matches!(values.first(), Some(redis::Value::Nil)))
         {
-            return Err(fault(
-                "unsupported",
-                "目标服务器不支持 RESTORE，无法原样克隆",
-            ));
+            return Err(fault(ErrorCode::KeyUnsupported));
         }
         let mut clock = redis::cmd("EVAL");
         clock.arg("if redis.call('EXISTS', KEYS[1]) ~= 0 then return redis.error_reply('KEY_EXISTS') end return redis.call('TIME')").arg(1).arg(&self.target_key);
@@ -255,12 +252,7 @@ impl Run {
         })
         .await;
         match result {
-            Err(_) => {
-                return Err(fault(
-                    "outcome_unknown",
-                    "目标写入响应超时，结果待确认；请检查目标 Key",
-                ))
-            }
+            Err(_) => return Err(fault(ErrorCode::KeyOutcomeUnknown)),
             Ok(Err(error)) => return Err(restore_error(error)),
             Ok(Ok(_)) => {}
         }
@@ -274,26 +266,20 @@ fn translated_deadline(target_clock: i64, before_source: Duration, ttl: i64) -> 
     match ttl {
         -1 => Ok(0),
         0.. => Ok(target_clock + before_source.as_millis() as i64 + ttl),
-        _ => Err(fault("source_missing", "源 Key 已不存在")),
+        _ => Err(fault(ErrorCode::KeySourceMissing)),
     }
 }
 
 fn restore_error(error: redis::RedisError) -> AppError {
     if error.is_io_error() || error.is_timeout() || error.is_connection_dropped() {
-        return fault(
-            "outcome_unknown",
-            "目标写入连接中断或超时，结果待确认；请检查目标 Key",
-        );
+        return fault(ErrorCode::KeyOutcomeInterrupted);
     }
     let message = error.to_string();
     if message.contains("DUMP payload")
         || message.contains("Bad data format")
         || message.contains("module data")
     {
-        return fault(
-            "incompatible",
-            "目标无法恢复该序列化格式，请检查 Redis 版本或所需模块；未进行有损转换",
-        );
+        return fault(ErrorCode::KeyIncompatible);
     }
     map_error(AppError::from_redis("EVAL", &error))
 }
@@ -325,7 +311,7 @@ async fn prepare(
         && source.config.db.unwrap_or(0) == target.config.db.unwrap_or(0)
         && source_key == target_key
     {
-        return Err(fault("invalid_target", "源 Key 与目标 Key 相同"));
+        return Err(fault(ErrorCode::KeyInvalidTarget));
     }
     Ok(Run {
         state: state.clone(),
@@ -418,7 +404,10 @@ pub async fn start_clone_task(
                 let payload = error.payload();
                 let phase = if matches!(error, AppError::TaskCancelled(_)) {
                     ClonePhase::Cancelled
-                } else if payload.code == "redis.key_outcome_unknown" {
+                } else if matches!(
+                    error.code(),
+                    ErrorCode::KeyOutcomeUnknown | ErrorCode::KeyOutcomeInterrupted
+                ) {
                     ClonePhase::Uncertain
                 } else {
                     ClonePhase::Failed
@@ -504,9 +493,10 @@ mod tests {
             std::io::ErrorKind::TimedOut,
             "test response lost",
         ));
+        // 连接中断与响应超时各有一句话，克隆阶段都判「结果待确认」（`start_clone_task`）
         assert_eq!(
-            restore_error(error).payload().code,
-            "redis.key_outcome_unknown"
+            restore_error(error).code(),
+            ErrorCode::KeyOutcomeInterrupted
         );
     }
 }

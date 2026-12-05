@@ -1,6 +1,6 @@
 # 会话
 
-覆盖：`src-tauri/src/services/connection.rs`、`src-tauri/src/services/readonly.rs`、`src-tauri/src/services/cli.rs`（`session_state_guard`、`blocking_wait`）、`src-tauri/src/state.rs`、`src-tauri/src/services/cluster.rs`（超时）、`src/stores/sessions.ts`、`src/components/dialogs/ConnectionDialog.vue`
+覆盖：`src-tauri/src/services/connection.rs`、`src-tauri/src/services/readonly.rs`、`src-tauri/src/services/cli.rs`（`session_state_guard`、`blocking_wait`）、`src-tauri/src/error.rs`（`CliRejection`）、`src-tauri/src/state.rs`、`src-tauri/src/services/cluster.rs`（超时）、`src/stores/sessions.ts`、`src/components/dialogs/ConnectionDialog.vue`
 
 会话是后端在 `redis_open_connection` / `redis_open_stored_connection` 时建立的运行态
 （`state::RedisSession`）。**db、只读、凭据、SSH 隧道都在打开那一刻定死**，会话上存的是
@@ -20,7 +20,7 @@
 CLI 与功能路径共用会话的 executor——一条多路复用连接。凡是改「这条连接的状态」的命令，都会波及
 同一会话上的标签页与任务，而侧栏看起来一切正常。所以 `connection::execute_cli` 在碰会话之前就按
 `cli::session_state_guard` 拒绝这些命令，回 `AppError::CliCommandRejected`（`redis.cli_command_rejected`），
-文案说明后果与去处：
+前端的句子说明后果与去处：
 
 | 命令 | 放行的后果（e2e 实测） | 去处 |
 |---|---|---|
@@ -42,6 +42,11 @@ CLI 与功能路径共用会话的 executor——一条多路复用连接。凡�
 - **不支持 CLI 事务**：没有「CLI 里缓冲、EXEC 时原子提交」。需要原子执行就写成脚本。
 
 每一条的理由写在 `cli::SessionStateRule` 旁。
+
+拒绝是**规则加参数**，句子在前端词典：`args` 是 `command`（给人看的命令写法，大写，如 `CLIENT REPLY OFF`）、
+`rule`（`CliRejection::rule`：上表的九条 `dbSwitch` / `transaction` / `pubSub` / `monitor` / `replication` / `quit` /
+`clientReply` / `protocol` / `auth`，加下一节的 `unboundedBlock` / `sessionWait`）与 `limitSecs`（只有后两种有，是上限）。
+`detail` 留空：句子里已经有命令名。句子不提「CLI」，因为命令导入的失败摘要也用它（[tasks](tasks.md)「导入命令文件」）。
 
 ### 阻塞命令走专用连接
 

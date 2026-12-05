@@ -1,4 +1,4 @@
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::ConnectionConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,37 +31,27 @@ pub fn build_connection_plan(config: &ConnectionConfig) -> AppResult<ConnectionP
     let ssh = config.ssh_options.is_some();
 
     if cluster && sentinel {
-        return Err(AppError::ConnectionConfigInvalid(
-            "Cluster and Sentinel cannot be enabled together".into(),
-        ));
+        return Err(AppError::coded(ErrorCode::ConfigClusterWithSentinel).into());
     }
 
     if config.host.trim().is_empty() {
-        return Err(AppError::ConnectionConfigInvalid(
-            "Redis host is required".into(),
-        ));
+        return Err(AppError::coded(ErrorCode::ConfigHostRequired).into());
     }
 
     if let Some(sentinel_options) = &config.sentinel_options {
         if sentinel_options.master_name.trim().is_empty() {
-            return Err(AppError::ConnectionConfigInvalid(
-                "Sentinel master name is required".into(),
-            ));
+            return Err(AppError::coded(ErrorCode::ConfigSentinelMasterRequired).into());
         }
     }
 
     if let Some(ssh_options) = &config.ssh_options {
         if ssh_options.host.trim().is_empty() || ssh_options.username.trim().is_empty() {
-            return Err(AppError::ConnectionConfigInvalid(
-                "SSH host and username are required".into(),
-            ));
+            return Err(AppError::coded(ErrorCode::ConfigSshHostRequired).into());
         }
 
         if is_blank(ssh_options.password.as_deref()) && is_blank(ssh_options.privatekey.as_deref())
         {
-            return Err(AppError::ConnectionConfigInvalid(
-                "SSH password or private key is required".into(),
-            ));
+            return Err(AppError::coded(ErrorCode::ConfigSshAuthRequired).into());
         }
     }
 
@@ -276,7 +266,7 @@ mod tests {
 
         let err = build_connection_plan(&config).unwrap_err();
 
-        assert_eq!(err.payload().code, "redis.connection_config_invalid");
+        assert_eq!(err.payload().code, "config.cluster_with_sentinel");
     }
 
     #[test]
@@ -290,7 +280,7 @@ mod tests {
 
         let err = build_connection_plan(&config).unwrap_err();
 
-        assert_eq!(err.payload().code, "redis.connection_config_invalid");
+        assert_eq!(err.payload().code, "config.ssh_auth_required");
     }
 
     #[test]
@@ -300,11 +290,7 @@ mod tests {
 
         let err = build_connection_plan(&config).unwrap_err();
 
-        assert_eq!(err.payload().code, "redis.connection_config_invalid");
-        assert_eq!(
-            err.payload().detail.as_deref(),
-            Some("Redis host is required")
-        );
+        assert_eq!(err.payload().code, "config.host_required");
     }
 
     #[test]
@@ -317,11 +303,7 @@ mod tests {
 
         let err = build_connection_plan(&config).unwrap_err();
 
-        assert_eq!(err.payload().code, "redis.connection_config_invalid");
-        assert_eq!(
-            err.payload().detail.as_deref(),
-            Some("Sentinel master name is required")
-        );
+        assert_eq!(err.payload().code, "config.sentinel_master_required");
     }
 
     #[test]
@@ -335,11 +317,7 @@ mod tests {
 
         let err = build_connection_plan(&config).unwrap_err();
 
-        assert_eq!(err.payload().code, "redis.connection_config_invalid");
-        assert_eq!(
-            err.payload().detail.as_deref(),
-            Some("SSH host and username are required")
-        );
+        assert_eq!(err.payload().code, "config.ssh_host_required");
     }
 
     #[test]

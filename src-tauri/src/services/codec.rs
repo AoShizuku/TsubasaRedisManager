@@ -1,4 +1,4 @@
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::RedisText;
 use crate::services::redis_values;
 use base64::Engine;
@@ -96,21 +96,18 @@ pub fn codec_support_matrix() -> BTreeMap<CodecName, CodecConclusion> {
     ])
 }
 
-pub fn codec_error(code: &str, message: &str, detail: impl Into<Option<String>>) -> AppError {
-    AppError::CodecFailed {
-        code: code.into(),
-        message: message.into(),
-        detail: detail.into(),
+/// 编解码的失败（`codec.*`）。detail 是库的原文或输入的大小，不翻译。
+pub fn codec_error(code: ErrorCode, detail: impl Into<Option<String>>) -> AppError {
+    let error = AppError::coded(code);
+    match detail.into() {
+        Some(detail) => error.detail(detail).into(),
+        None => error.into(),
     }
 }
 
 pub fn decode(options: CodecDecodeOptions) -> AppResult<CodecDecodeResult> {
     if !is_rust_compression_codec(options.codec) {
-        return Err(codec_error(
-            "codec.unsupported",
-            "Codec is not supported by Rust",
-            None,
-        ));
+        return Err(codec_error(ErrorCode::CodecUnsupported, None));
     }
 
     let input = decode_base64(&options.input_base64)?;
@@ -131,11 +128,7 @@ pub fn decode(options: CodecDecodeOptions) -> AppResult<CodecDecodeResult> {
 
 pub fn encode(options: CodecEncodeOptions) -> AppResult<CodecEncodeResult> {
     if !is_rust_compression_codec(options.codec) {
-        return Err(codec_error(
-            "codec.unsupported",
-            "Codec is not supported by Rust",
-            None,
-        ));
+        return Err(codec_error(ErrorCode::CodecUnsupported, None));
     }
 
     let input = decode_base64(&options.input_base64)?;
@@ -148,13 +141,7 @@ pub fn encode(options: CodecEncodeOptions) -> AppResult<CodecEncodeResult> {
         CodecName::Brotli => encode_brotli(input),
         _ => unreachable!("unsupported codecs are rejected before payload validation"),
     }
-    .map_err(|error| {
-        codec_error(
-            "codec.encode_failed",
-            "Codec encode failed",
-            Some(error.to_string()),
-        )
-    })?;
+    .map_err(|error| codec_error(ErrorCode::CodecEncodeFailed, Some(error.to_string())))?;
 
     Ok(CodecEncodeResult {
         output_base64: base64::engine::general_purpose::STANDARD.encode(output),
@@ -185,13 +172,7 @@ fn is_rust_compression_codec(codec: CodecName) -> bool {
 fn decode_base64(input: &str) -> AppResult<Vec<u8>> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(input)
-        .map_err(|error| {
-            codec_error(
-                "codec.decode_failed",
-                "Codec payload is not valid base64",
-                Some(error.to_string()),
-            )
-        })?;
+        .map_err(|error| codec_error(ErrorCode::CodecDecodeFailed, Some(error.to_string())))?;
     if bytes.len() > MAX_CODEC_PAYLOAD_BYTES {
         return Err(payload_too_large_error(bytes.len()));
     }
@@ -199,23 +180,15 @@ fn decode_base64(input: &str) -> AppResult<Vec<u8>> {
 }
 
 fn payload_too_large_error(size: usize) -> AppError {
-    codec_error(
-        "codec.payload_too_large",
-        "Codec payload is too large",
-        Some(size.to_string()),
-    )
+    codec_error(ErrorCode::CodecPayloadTooLarge, Some(size.to_string()))
 }
 
 fn read_limited<R: Read>(reader: R) -> AppResult<Vec<u8>> {
     let mut reader = reader.take((MAX_CODEC_PAYLOAD_BYTES + 1) as u64);
     let mut output = Vec::new();
-    reader.read_to_end(&mut output).map_err(|error| {
-        codec_error(
-            "codec.decode_failed",
-            "Codec decode failed",
-            Some(error.to_string()),
-        )
-    })?;
+    reader
+        .read_to_end(&mut output)
+        .map_err(|error| codec_error(ErrorCode::CodecDecodeFailed, Some(error.to_string())))?;
     if output.len() > MAX_CODEC_PAYLOAD_BYTES {
         return Err(payload_too_large_error(output.len()));
     }
@@ -310,7 +283,7 @@ mod tests {
     fn assert_codec_error(error: AppError, expected_code: &str) {
         assert!(matches!(
             error,
-            AppError::CodecFailed { ref code, .. } if code == expected_code
+            ref error if error.code().as_str() == expected_code
         ));
     }
 

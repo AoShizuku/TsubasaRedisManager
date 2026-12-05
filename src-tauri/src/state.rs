@@ -4,7 +4,8 @@ use tokio::sync::Mutex;
 
 use crate::models::{ConnectionConfig, TaskStatus};
 use crate::services::capabilities::{
-    Capabilities, Capability, CapabilityChangeEvent, CapabilityId, CapabilityState,
+    Capabilities, Capability, CapabilityChangeEvent, CapabilityId, CapabilityReason,
+    CapabilityState,
 };
 use crate::services::config::ConnectionMode;
 use crate::services::executor::RedisExecutor;
@@ -34,7 +35,7 @@ impl RedisSessionRuntime {
             .unwrap_or(Capability {
                 state: CapabilityState::Unknown,
                 usable: true,
-                reason: String::new(),
+                reason: CapabilityReason::ProbeUnavailable,
             })
     }
 

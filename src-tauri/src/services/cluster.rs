@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::ConnectionConfig;
 use crate::services::tls;
 
@@ -167,9 +167,9 @@ pub(crate) async fn open_cluster_connection_with_timeout(
         builder = builder.async_dns_resolver(resolver);
     }
 
-    let client = builder.build().map_err(|err| {
-        AppError::RedisClusterFailed(format!("Failed to build Redis Cluster client: {err}"))
-    })?;
+    let client = builder
+        .build()
+        .map_err(|err| AppError::RedisClusterFailed(err.to_string()))?;
     client
         .get_async_connection()
         .await
@@ -194,18 +194,18 @@ fn parse_cluster_address(address: &str) -> AppResult<ClusterNode> {
     let address = address.split('@').next().unwrap_or(address);
 
     if let Some(rest) = address.strip_prefix('[') {
-        let (host, port) = rest.split_once("]:").ok_or_else(|| {
-            AppError::RedisClusterFailed(format!("Invalid Redis Cluster node address: {address}"))
-        })?;
+        let (host, port) = rest
+            .split_once("]:")
+            .ok_or_else(|| invalid_node_address(address))?;
         return Ok(ClusterNode {
             host: host.to_string(),
             port: parse_port(port, address)?,
         });
     }
 
-    let (host, port) = address.rsplit_once(':').ok_or_else(|| {
-        AppError::RedisClusterFailed(format!("Invalid Redis Cluster node address: {address}"))
-    })?;
+    let (host, port) = address
+        .rsplit_once(':')
+        .ok_or_else(|| invalid_node_address(address))?;
     Ok(ClusterNode {
         host: host.to_string(),
         port: parse_port(port, address)?,
@@ -213,21 +213,31 @@ fn parse_cluster_address(address: &str) -> AppResult<ClusterNode> {
 }
 
 fn parse_port(port: &str, address: &str) -> AppResult<u16> {
-    port.parse::<u16>().map_err(|_| {
-        AppError::RedisClusterFailed(format!("Invalid Redis Cluster node address: {address}"))
-    })
+    port.parse::<u16>()
+        .map_err(|_| invalid_node_address(address))
+}
+
+fn invalid_node_address(address: &str) -> AppError {
+    AppError::coded(ErrorCode::ClusterInvalidNodeAddress)
+        .arg("address", address)
+        .into()
 }
 
 fn non_empty_after_trim(value: Option<&str>) -> Option<&str> {
     value.filter(|value| !value.trim().is_empty())
 }
 
+/// 建集群客户端途中的失败一律说成集群连接失败；已经说清是哪一步的（TLS 文件、配置）原样保留。
 fn cluster_error(err: AppError) -> AppError {
-    AppError::RedisClusterFailed(
-        err.payload()
-            .detail
-            .unwrap_or_else(|| "Redis Cluster connection failed".into()),
-    )
+    match err {
+        AppError::Coded(_) => err,
+        other => AppError::RedisClusterFailed(
+            other
+                .payload()
+                .detail
+                .unwrap_or_else(|| "Redis Cluster connection failed".into()),
+        ),
+    }
 }
 
 #[cfg(test)]

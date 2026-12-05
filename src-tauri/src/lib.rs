@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod error;
+pub mod error_codes;
 pub mod models;
 pub mod services;
 pub mod state;

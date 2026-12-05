@@ -1,6 +1,6 @@
 # IPC 契约
 
-覆盖：`src-tauri/src/commands/`、`src-tauri/src/services/values.rs`、`src-tauri/src/services/redis_values.rs`、`src-tauri/src/models.rs`、`src-tauri/src/error.rs`（`StreamFailed`、`InvalidKey`）、`src-tauri/tests/redis_binary_keys.rs`（单 key 命令、元信息的槽位）、`src-tauri/tests/redis_stream_write.rs`、`src-tauri/tests/redis_stream_groups.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_bitmap.rs`、`src/api/`、`src/types/ipc.ts`、`src/lib/redisText.ts`
+覆盖：`src-tauri/src/commands/`、`src-tauri/src/services/values.rs`、`src-tauri/src/services/redis_values.rs`、`src-tauri/src/models.rs`、`src-tauri/src/error.rs`（`AppErrorPayload`、`CodedError`、`InvalidKey`）、`src-tauri/src/error_codes.rs`、`src-tauri/tests/redis_binary_keys.rs`（单 key 命令、元信息的槽位）、`src-tauri/tests/redis_stream_write.rs`、`src-tauri/tests/redis_stream_groups.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_bitmap.rs`、`src/api/`、`src/types/ipc.ts`、`src/lib/redisText.ts`
 
 前端与 Rust 之间的边界是一组**按类型划分的语义化命令**：前端说「取这个 hash 的下一页」，
 不说「发一条 `HSCAN`」。边界画在这里，是因为反过来的形状——前端拼命令、后端透传——
@@ -153,7 +153,8 @@ Stream 字段（`streamField`）的三条规矩，都在 `values::stream_field_v
 
 - **按下标定位，不按字段名。** 一条 entry 里字段允许重名（`XADD k * a 1 a 2` 合法，新建 key 时也不去重），
   按名字定位取到的是第一个同名字段。entry 写入后不可改，字段位置是稳定的。
-- **字段名只用来校验**，按原始字节比较：该位置的字段名对不上就报错，不返回别的字段的值。ID 不会被复用，
+- **字段名只用来校验**，按原始字节比较：该位置的字段名对不上就报错（`redis.stream_field_mismatch`；这个位置上已经没有字段是
+  `redis.stream_field_missing`），不返回别的字段的值。ID 不会被复用，
   但 key 被删掉再用显式 ID 重建（测试数据常见）后，同一个 `id + index` 会指向另一条内容。
 - **条目不存在时报错，不回空值。** `hashField` 取到 nil 回空值，这条路在这里不成立：空值在抽屉里看起来
   就是「这个字段是空串」，而条目其实已被 `XDEL` / `XTRIM` 删掉了。
@@ -170,6 +171,39 @@ ID 只收完整的 `<ms>-<seq>`：`-` / `+` 这类区间端点会取到别的条
 `streamField`（字段级选中见 [frontend/stream-viewer](../frontend/stream-viewer.md)「字段级选中」）。`string` 变体后端
 可用，但目前没有前端调用方（`StringViewer` 的截断横幅不提供重取），见 [backlog](../backlog.md)
 「截断的 STRING 解不了码」。
+
+## 错误
+
+`AppError` 序列化后就是 `AppErrorPayload`，Tauri 把它作为 reject 值抛给前端，`src/api/invoke.ts` 包成 `AppFault`。
+**后端不生成给人看的句子**：它给 code 与参数，句子在前端词典里（`src/i18n/*/errors.ts`），见
+[frontend/i18n](../frontend/i18n.md)。
+
+| 字段 | 含义 |
+|---|---|
+| `code` | 稳定标识，前端按它取句子、按它分支 |
+| `message` | 英文兜底：前端认不出这个 code 时才显示（`frontend.unexpected` 之类前端自己造的错误也走这条），日志里也用它 |
+| `args` | 填进句子的命名参数，值是字符串或整数，键是 camelCase |
+| `detail` | 外部原文，不翻译 |
+| `cause` | 引起这个错误的错误（Stream 中途失败的那一块、挡住写法的能力），同样是 `AppErrorPayload` |
+| `recoverable` | 恒为 `true` |
+
+- **code 收在一处**：`error_codes.rs` 的 `ErrorCode`，每个 code 带一句英文兜底（`fallback`）。`ipc.ts` 的
+  `ErrorArgsByCode` 手工镜像这张表并登记每个 code 的 args 形状（`ErrorCode` 是它的键）；中英词典的 `errors`
+  按它约束，少一条、参数对不上 vue-tsc 都报错。Rust 测试 `every_code_is_mirrored_in_ipc_ts` 检查每个 code
+  都登记过。新增 code 是三处一起改：`error_codes.rs`、`ipc.ts`、两份词典。
+- **已有的 code 不改名。** 前端按其中一些分支（`redis.key_exists`、`redis.stream_*` 与 `_partial` 后缀、
+  `redis.capability_unsupported`、`redis.readonly_write_rejected`、`redis.connection_not_found`），改名不会编译出错，
+  只会悄悄走错分支。
+- **`detail` 只放外部原文**：服务端回复、redis-rs、ssh、rustls、文件系统的错误。我们自己判出、用户能触发的原因
+  （配置校验、地址解析、导入行格式、TTL 校验）各自是一个 code 加 `args`，不写进 `detail`。前端自己的 bug 才会触发的
+  内部校验（「批量删除没有 key 也没有模式」之类）仍是通用 code（`redis.task_invalid_request`、`redis.invalid_command`）
+  加英文的开发者说明。
+- **`cause` 不拼进 `detail`**：中途失败的原错误、挡住写法的能力错误整个嵌进来，`AppFault` 把它按同样的规则渲染成
+  一句话放进 `detail`。一个错误里两种来源的 `detail` 不会同时出现。
+- 构造 Rust 侧的这类错误用 `AppError::coded(ErrorCode::X).arg(…).detail(…)`；有专门变体的（`PermissionDenied`、
+  `CapabilityUnsupported`、`CliCommandRejected`）在 `payload()` 里平铺成 `args`。
+- `AppFault.message` 与 `text`（句子 + `common.withDetail` + `detail`）**在构造时**按当前语言定型：已经弹出的错误、
+  记在状态里的错误保持产生时的语言。
 
 ## Hash 字段 TTL
 
@@ -247,21 +281,24 @@ HASH 字段 TTL 段，e2e 是 `tests/redis_hash_field_ttl.rs`。
 
 ### 错误
 
-认得出的失败走 `AppError::StreamFailed`，code 前缀 `redis.stream_`，`message` 是中文，服务端的英文原话不透出；
-认不出的照常走 `RedisCommandFailed`，权限拒绝照常是 `PermissionDenied`。各 code 与文案以 `values.rs` 里
-`stream_fault` 的调用为准。需要知道的语义：
+认得出的失败是 code 前缀 `redis.stream_` 的错误（见「错误」），句子在前端词典，服务端的英文原话不透出；
+认不出的照常走 `RedisCommandFailed`，权限拒绝照常是 `PermissionDenied`。各 code 与参数以 `error_codes.rs` 为准。
+需要知道的语义：
 
 - **`id_too_small` 的判据是 `last-generated-id`**，不是表里能看到的最大 ID：被删掉的条目也推高过它。
   文案必须说清这一点，否则用户会对着「明明比最大的那条大」的 ID 想不通。`0-0` 在新版本上单独报 `id_zero`，
   在 Redis 5 上服务端归到「不大于栈顶」那一句，得到的是 `id_too_small`；前端两种都原样显示。
-- **`delete_partial`**：已经有块删成功之后才失败。只报「已确认」的条数——失败那一块可能已经在服务端执行（超时、断线）；
-  `XDEL` 重复执行无害。**第一块就失败时原样返回原错误**：权限、类型错误各自的 code 不能被它吞掉。超时、断线时
-  这一块仍可能已在服务端执行，前端照样整体重读；重复执行有害的 `XNACK` 另把这一点写进 `message`，见「Stream 恢复」。
+- **`delete_partial`**：已经有块删成功之后才失败。`args` 只报「已确认」的条数——失败那一块可能已经在服务端执行
+  （超时、断线）；原错误进 `cause`。`XDEL` 重复执行无害。**第一块就失败时原样返回原错误**：权限、类型错误各自的 code
+  不能被它吞掉。超时、断线时这一块仍可能已在服务端执行，前端照样整体重读；重复执行有害的 `XNACK` 另报一个 code
+  把这一点说出来，见「Stream 恢复」。
   回复形状不对同样按中途失败报：命令已经执行了，只是说不清结果。`ack_partial` / `claim_partial` / `nack_partial` /
   `ack_delete_partial` / `delete_ex_partial` / `autoclaim_partial` 同理（后者按轮而不是按块，见「Stream 恢复」）。
-- **`entry_missing` / `field_mismatch`** 是字段重取的两种对不上，见「完整值重取」。
+- **`entry_missing` / `field_missing` / `field_mismatch`** 是字段重取的三种对不上，见「完整值重取」。
 - 格式类（`invalid_id`、`invalid_fields`、`invalid_threshold`、`too_large`、`too_many_ids`）在拼命令时就拒绝，
-  什么都不发。前端有同样的格式校验（`lib/streamWrite.ts`），后端这一道不能省。
+  什么都不发。前端有同样的格式校验（`lib/streamWrite.ts`），后端这一道不能省。同一个 code 说的是不同的东西时
+  由 `args` 区分：`invalid_id` 的 `form`（追加的 ID、条目 ID、组位置、认领起点）、`too_many_ids` 的 `operation`、
+  `invalid_threshold` 的 `strategy`、`invalid_count` 的 `what`，词典按它们各出一整句。
 
 e2e：`tests/redis_stream_write.rs`，凡是两个版本都该成立的在 Redis 7 与 Redis 5 上各跑一次。
 
@@ -403,9 +440,11 @@ e2e：`tests/redis_stream_groups.rs`，在 Redis 7 与 Redis 5 上各跑一次�
 - **`XNACK` 的 ID 校验、上限、分块与中途失败同 `XACK`**（`stream_id_chunks` / `send_stream_chunks`），每一块自带
   `IDS n`，重复的 ID 先去掉（同一条命令里写几次就释放几次，`silent` 每次都减一，e2e 实测）。不发 `RETRYCOUNT` / `FORCE`：
   文档标明是内部参数。中途失败报 `redis.stream_nack_partial`；**重复释放不是无害的**——`silent` 每次都把投递次数再减一，
-  所以文案提示重新加载后只勾没释放的。**第一块（或唯一一块）超时、断线**时同样可能已经释放了：`message` 换成说明这一点的
-  中文（`unknown_nack_fault`），**`code` 保留原错误的**（通常是 `redis.command_failed`），原话进 `detail`；其它错误
-  （`NOGROUP`、权限、类型）照原样。判据是 redis-rs 的 `is_io_error` / `is_timeout` / `is_connection_dropped`（`outcome_unknown`）。
+  所以文案提示重新加载后只勾没释放的。**第一块（或唯一一块）超时、断线**时同样可能已经释放了：报
+  `redis.stream_nack_outcome_unknown`（`unknown_nack_fault`），原错误进 `cause`。它不是中途失败（不带 `_partial`，
+  一条都没确认），也不在前端「写之前就被拒」的名单里，所以前端的处理与原错误（通常是 `redis.command_failed`）相同：
+  整体重读。其它错误（`NOGROUP`、权限、类型）照原样。判据是 redis-rs 的 `is_io_error` / `is_timeout` /
+  `is_connection_dropped`（`outcome_unknown`）。
 
 实测的 `XNACK` 行为（Redis 8.12）：
 

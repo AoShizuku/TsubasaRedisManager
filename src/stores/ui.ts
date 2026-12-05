@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { toFault } from '@/api/invoke'
+import { t } from '@/i18n'
 import type { KeyScope } from '@/lib/keyScope'
 import type { KeyId } from '@/lib/redisKey'
 
@@ -139,7 +140,7 @@ export const useUiStore = defineStore('ui', () => {
   /** 统一的错误落地口：把 AppFault 的 code/detail 一并带给用户。 */
   function notifyError(error: unknown, prefix?: string) {
     const fault = toFault(error)
-    notify('danger', prefix ? `${prefix}：${fault.message}` : fault.message, fault.detail)
+    notify('danger', prefix ? t.common.withDetail(prefix, fault.message) : fault.message, fault.detail)
     return fault
   }
 

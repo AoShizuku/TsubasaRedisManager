@@ -1,4 +1,4 @@
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{
     KeyEntry, TaskEventItem, TaskProgressEvent, TaskStatus, TaskStatusSnapshot, TtlCondition,
     TtlMode,
@@ -3027,9 +3027,7 @@ pub async fn cancel_task(state: &AppState, task_id: &str) -> AppResult<TaskStatu
         && matches!(record.status, TaskStatus::Started | TaskStatus::Progress)
     {
         if record.committing {
-            return Err(AppError::TaskInvalidRequest(
-                "目标写入已开始，需等待服务器确认结果".into(),
-            ));
+            return Err(AppError::coded(ErrorCode::CloneCommitting).into());
         }
         record.cancel.store(true, Ordering::SeqCst);
         record.message = Some("正在取消克隆，目标尚未写入".into());
@@ -3378,15 +3376,13 @@ struct KeyDumpCsvRow {
 fn parse_key_dump_csv_line(line: &str) -> AppResult<KeyDumpCsvRow> {
     let parts = line.trim_end_matches('\r').split(',').collect::<Vec<_>>();
     if parts.len() != 3 {
-        return Err(AppError::TaskInvalidRequest(
-            "Invalid key dump CSV column count".into(),
-        ));
+        return Err(AppError::coded(ErrorCode::ImportCsvColumnCount).into());
     }
-    let key = decode_hex(parts[0], "Invalid hex key in CSV line")?;
-    let payload = decode_hex(parts[1], "Invalid hex payload in CSV line")?;
+    let key = decode_hex(parts[0], ErrorCode::ImportCsvInvalidKey)?;
+    let payload = decode_hex(parts[1], ErrorCode::ImportCsvInvalidPayload)?;
     let ttl = parts[2]
         .parse::<i64>()
-        .map_err(|_| AppError::TaskInvalidRequest("Invalid TTL in CSV line".into()))?;
+        .map_err(|_| AppError::from(AppError::coded(ErrorCode::ImportCsvInvalidTtl)))?;
     let ttl = normalize_import_ttl_for_restore(ttl)?;
     Ok(KeyDumpCsvRow { key, payload, ttl })
 }
@@ -3412,32 +3408,31 @@ fn normalize_import_ttl_for_restore(ttl: i64) -> AppResult<i64> {
     match ttl {
         ttl if ttl >= 0 => Ok(ttl),
         -1 => Ok(0),
-        _ => Err(AppError::TaskInvalidRequest(
-            "Invalid TTL in CSV line".into(),
-        )),
+        _ => Err(AppError::coded(ErrorCode::ImportCsvInvalidTtl).into()),
     }
 }
 
-fn decode_hex(value: &str, message: &str) -> AppResult<Vec<u8>> {
+/// `invalid` 是这一列坏了时报的 code：行格式错是用户的文件出了问题，要说清是哪一列。
+fn decode_hex(value: &str, invalid: ErrorCode) -> AppResult<Vec<u8>> {
     let bytes = value.as_bytes();
     if !bytes.len().is_multiple_of(2) {
-        return Err(AppError::TaskInvalidRequest(message.into()));
+        return Err(AppError::coded(invalid).into());
     }
     let mut decoded = Vec::with_capacity(bytes.len() / 2);
     for [high, low] in bytes.as_chunks::<2>().0 {
-        let high = decode_hex_nibble(*high, message)?;
-        let low = decode_hex_nibble(*low, message)?;
+        let high = decode_hex_nibble(*high, invalid)?;
+        let low = decode_hex_nibble(*low, invalid)?;
         decoded.push((high << 4) | low);
     }
     Ok(decoded)
 }
 
-fn decode_hex_nibble(value: u8, message: &str) -> AppResult<u8> {
+fn decode_hex_nibble(value: u8, invalid: ErrorCode) -> AppResult<u8> {
     match value {
         b'0'..=b'9' => Ok(value - b'0'),
         b'a'..=b'f' => Ok(value - b'a' + 10),
         b'A'..=b'F' => Ok(value - b'A' + 10),
-        _ => Err(AppError::TaskInvalidRequest(message.into())),
+        _ => Err(AppError::coded(invalid).into()),
     }
 }
 
@@ -3582,17 +3577,13 @@ fn validate_ttl_spec(spec: &TtlSpec, now_unix: i64) -> AppResult<()> {
         TtlMode::Relative => {
             // `EXPIRE key 0` 立刻删掉 key
             if require_ttl_value(spec)? <= 0 {
-                return Err(AppError::TaskInvalidRequest(
-                    "A relative TTL must be at least one second".into(),
-                ));
+                return Err(AppError::coded(ErrorCode::TtlRelativeTooShort).into());
             }
         }
         TtlMode::Absolute => {
             // `EXPIREAT` 一个过去的时间戳同样是立刻删除
             if require_ttl_value(spec)? <= now_unix {
-                return Err(AppError::TaskInvalidRequest(
-                    "An absolute TTL must be in the future".into(),
-                ));
+                return Err(AppError::coded(ErrorCode::TtlAbsoluteInPast).into());
             }
         }
     }
@@ -4289,7 +4280,7 @@ mod tests {
         MonitorSetupDecision, PartFile, RestoreErrorClass, ScanProgressEstimator, TransferCounts,
         TransferTally, TtlReplyOutcome, TtlSpec, SCAN_TASK_PACING_CAP,
     };
-    use crate::error::AppError;
+    use crate::error::{AppError, ErrorCode};
     use crate::models::{
         ExportKeysTaskOptions, ImportKeysTaskOptions, KeyEntry, KeyScanTaskOptions,
         SubscriptionKind, SubscriptionTaskOptions, TaskEventItem, TaskStatus, TaskStatusSnapshot,
@@ -4357,13 +4348,18 @@ mod tests {
 
     #[test]
     fn rejects_invalid_key_dump_csv_lines_without_file_contents_in_error() {
-        let err = parse_key_dump_csv_line("not-hex,00,0").unwrap_err();
+        let payload = parse_key_dump_csv_line("not-hex,00,0")
+            .unwrap_err()
+            .payload();
 
-        assert_eq!(err.payload().code, "redis.task_invalid_request");
-        assert_eq!(
-            err.payload().detail.as_deref(),
-            Some("Invalid hex key in CSV line")
-        );
+        assert_eq!(payload.code, "import.csv_invalid_key");
+        assert!(payload.args.is_empty());
+        assert_eq!(payload.detail, None);
+
+        let columns = parse_key_dump_csv_line("00,00").unwrap_err();
+        assert_eq!(columns.code(), ErrorCode::ImportCsvColumnCount);
+        let payload = parse_key_dump_csv_line("00,zz,0").unwrap_err();
+        assert_eq!(payload.code(), ErrorCode::ImportCsvInvalidPayload);
     }
 
     fn bulk(bytes: &[u8]) -> redis::Value {
@@ -4574,22 +4570,14 @@ mod tests {
         assert_eq!(row.ttl, 0);
 
         let err = parse_key_dump_csv_line("757365723a31,00,-2").unwrap_err();
-        assert_eq!(err.payload().code, "redis.task_invalid_request");
-        assert_eq!(
-            err.payload().detail.as_deref(),
-            Some("Invalid TTL in CSV line")
-        );
+        assert_eq!(err.payload().code, "import.csv_invalid_ttl");
     }
 
     #[test]
     fn non_ascii_invalid_hex_returns_sanitized_error_without_panic() {
         let err = parse_key_dump_csv_line("中a,00,0").unwrap_err();
 
-        assert_eq!(err.payload().code, "redis.task_invalid_request");
-        assert_eq!(
-            err.payload().detail.as_deref(),
-            Some("Invalid hex key in CSV line")
-        );
+        assert_eq!(err.payload().code, "import.csv_invalid_key");
     }
 
     #[test]
@@ -5661,10 +5649,8 @@ mod tests {
         assert_eq!(
             validate_ttl_spec(&relative_spec(0), 1_700_000_000)
                 .unwrap_err()
-                .payload()
-                .detail
-                .as_deref(),
-            Some("A relative TTL must be at least one second")
+                .code(),
+            ErrorCode::TtlRelativeTooShort
         );
         assert!(validate_ttl_spec(&relative_spec(-5), 1_700_000_000).is_err());
         assert!(validate_ttl_spec(&relative_spec(1), 1_700_000_000).is_ok());
@@ -5676,12 +5662,8 @@ mod tests {
             condition: None,
         };
         assert_eq!(
-            validate_ttl_spec(&past, 1_700_000_000)
-                .unwrap_err()
-                .payload()
-                .detail
-                .as_deref(),
-            Some("An absolute TTL must be in the future")
+            validate_ttl_spec(&past, 1_700_000_000).unwrap_err().code(),
+            ErrorCode::TtlAbsoluteInPast
         );
 
         let now_exactly = TtlSpec {

@@ -1,4 +1,4 @@
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::SslOptions;
 use redis::{ClientTlsConfig, TlsCertificates};
 use std::fs;
@@ -22,18 +22,14 @@ pub fn read_tls_certificates(options: &SslOptions) -> AppResult<Option<TlsCertif
     }
 
     if key_path.is_some() != cert_path.is_some() {
-        return Err(AppError::RedisTlsFailed(
-            "TLS client certificate and key must be configured together".into(),
-        ));
+        return Err(AppError::coded(ErrorCode::ConfigTlsKeyPair).into());
     }
 
-    let root_cert = ca_path
-        .map(|path| read_tls_file("CA certificate", path))
-        .transpose()?;
+    let root_cert = ca_path.map(|path| read_tls_file("ca", path)).transpose()?;
     let client_tls = match (cert_path, key_path) {
         (Some(cert_path), Some(key_path)) => Some(ClientTlsConfig {
-            client_cert: read_tls_file("client certificate", cert_path)?,
-            client_key: read_tls_file("client key", key_path)?,
+            client_cert: read_tls_file("cert", cert_path)?,
+            client_key: read_tls_file("key", key_path)?,
         }),
         _ => None,
     };
@@ -48,9 +44,14 @@ fn non_blank_path(value: Option<&str>) -> Option<&str> {
     value.filter(|value| !value.trim().is_empty())
 }
 
-fn read_tls_file(label: &str, path: &str) -> AppResult<Vec<u8>> {
+/// `file` 是 `ca` / `cert` / `key`，前端按它说是哪一个文件。
+fn read_tls_file(file: &str, path: &str) -> AppResult<Vec<u8>> {
     fs::read(path).map_err(|err| {
-        AppError::RedisTlsFailed(format!("Failed to read TLS {label} file '{path}': {err}"))
+        AppError::coded(ErrorCode::TlsFileUnreadable)
+            .arg("file", file)
+            .arg("path", path)
+            .detail(err.to_string())
+            .into()
     })
 }
 
@@ -130,11 +131,7 @@ mod tests {
             Err(err) => err,
         };
 
-        assert!(matches!(
-            err,
-            crate::error::AppError::RedisTlsFailed(detail)
-                if detail == "TLS client certificate and key must be configured together"
-        ));
+        assert_eq!(err.code(), crate::error::ErrorCode::ConfigTlsKeyPair);
     }
 
     #[test]
@@ -154,11 +151,16 @@ mod tests {
             Err(err) => err,
         };
 
+        let payload = err.payload();
+        assert_eq!(payload.code, "tls.file_unreadable");
+        assert_eq!(
+            payload.args.get("file"),
+            Some(&crate::error::ErrorArg::from("ca"))
+        );
         assert!(matches!(
-            err,
-            crate::error::AppError::RedisTlsFailed(detail)
-                if detail.contains("missing-ca.crt")
-                    && detail.contains("Failed to read TLS CA certificate file")
+            payload.args.get("path"),
+            Some(crate::error::ErrorArg::Text(path)) if path.contains("missing-ca.crt")
         ));
+        assert!(payload.detail.is_some(), "the OS error stays in detail");
     }
 }

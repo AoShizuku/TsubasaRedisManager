@@ -1,11 +1,38 @@
 # 任务
 
-覆盖：`src-tauri/src/services/task.rs`（批量删除、批量 TTL、试算；位图计数：`start_bitcount_task`、`count_bits_in_chunks`；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`start_import_keys_task`、`import_keys_from_file`、`classify_restore_error`、`start_import_commands_task`、`import_commands_from_file`、`TransferCounts`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`ImportKeysTaskOptions`、`TaskEventItem::Key`、`TaskEventItem::BitCount`、`estimated_progress`）、`src-tauri/tests/redis_import_export.rs`、`src-tauri/tests/redis_bitmap.rs`、`src-tauri/tests/redis_binary_keys.rs`、`src/components/shell/StatusBar.vue`（`TASK_TYPE_LABEL`、近似进度）
+覆盖：`src-tauri/src/services/task.rs`（批量删除、批量 TTL、试算；位图计数：`start_bitcount_task`、`count_bits_in_chunks`；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`start_import_keys_task`、`import_keys_from_file`、`classify_restore_error`、`start_import_commands_task`、`import_commands_from_file`、`TransferCounts`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`ImportKeysTaskOptions`、`TaskEventItem::Key`、`TaskEventItem::BitCount`、`estimated_progress`、`TaskNotice`、`TaskFailure`、`FailureReason`）、`src/api/notices.ts`、`src-tauri/tests/redis_import_export.rs`、`src-tauri/tests/redis_bitmap.rs`、`src-tauri/tests/redis_binary_keys.rs`、`src/components/shell/StatusBar.vue`（`TASK_TYPE_LABEL`、近似进度）
 
 长耗时、可取消、带进度的操作是**任务**：`redis_start_*` 注册一个任务、立即返回 `task_id`，
 之后的进度与结局都走 `redis://task-progress` 事件，快照是 `TaskStatusSnapshot`。
 界面上的批量对话框见 [frontend/batch](../frontend/batch.md)，导入导出对话框见 [frontend/import-export](../frontend/import-export.md)，
 集群下怎么发见 [cluster](cluster.md)。
+
+## 完成摘要与失败原因
+
+快照与事件上那句给人看的话是结构化的 `notice`（`TaskNotice`），句子由前端按 `kind` 出（`src/i18n/*/tasks.ts`）；
+`message` 是它的英文兜底（`TaskNotice::fallback`）。`src/api/` 把快照与事件交给调用方之前，按 `notice` 把 `message`
+换成当前语言的句子（`api/notices.ts`），所以前端各处读到的 `message` 就是要显示的那句话。
+
+| `kind` | 何时 | 字段 |
+|---|---|---|
+| `failed` | 任务失败 | `error`：那个错误，**只带句子**（`sentence_only`：去掉 `detail` 与 `cause`） |
+| `matched` | 试算完成 | `keys` |
+| `ttlApplied` | 批量 TTL 有未变更或失败 | `succeeded`、`unchanged`、`failed` |
+| `exported` / `importedKeys` | 导出 / 导入 Key 有已跳过或失败 | `succeeded`、`skipped`、`failed`、`firstFailure` |
+| `importedCommands` | 导入命令文件有失败 | `failed`、`firstFailure` |
+| `bitCountIncomplete` | 位图计数有块失败 | `failed`、`chunks`、`firstFailure` |
+| `clone` | 克隆的进展 | `phase`、`bytes`、`error`，同 `CloneTaskSnapshot`，见 [key-write](key-write.md)「克隆的阶段」 |
+| `cloneCancelling` | 取消克隆已获准，传输还没停 | — |
+
+全部成功、没有要补充的时候 `notice` 为空。`firstFailure`（`TaskFailure`）是第一条失败的位置（导入的 `line`、
+位图计数的 `bytes` 区间）与原因（`FailureReason`）：
+
+- `raw`：外部原文——服务端的回复（错误码加正文，与 redis-cli 里看到的一样）或连接层的错误，取第一行、截断，不翻译；
+- `error`：我们自己判出的错误（导入的行格式错 `import.csv_*`、CLI 拦截、命令无效），是一个 `AppErrorPayload`，
+  命令文件里的只带句子，不回显命令原文；
+- `skippedInTransaction`：命令文件里所在的事务块（`MULTI`）被拦下，这一行没有执行。
+
+进度事件的 `notice` 随快照：完成摘要与失败原因先落进任务记录，再由事件带出去（`progress_event`）。
 
 ## 任务不是命令
 
@@ -36,7 +63,7 @@
 | `processed - succeeded - failed` | **未变更**，前端自己算 |
 
 不这么分的话，勾了 100 个看到「成功 87」会让人以为漏了 13 个，然后去翻日志找一个不存在的 bug。
-所以完成摘要（`batch_ttl_completed_message`）与前端 toast 都把「未变更」写出来。
+所以完成摘要（`batch_ttl_completed_notice`）与前端 toast 都把「未变更」写出来。
 
 单条被拒（ACL、`rename-command`）记一次 `failed`，不中止任务：pipeline 开着 `ignore_errors`，
 那一格读成 `None`；读不出的格子宁可算失败，也不把没设上的算成设上了（`ttl_reply_outcome`）。
@@ -55,7 +82,8 @@
 按模式导出时 key 在 SCAN 与 `DUMP` 之间过期是常态，记失败会让用户去查一个不存在的问题；
 用户要的是「导出现在还在的 key」，这件事已经做到了。导入同理：没开覆盖，已存在的 key 原样留着正是用户选的。
 与批量删除不报差值不同，这里**必须说出来**：导出的数字是文件里的行数，100 个只写了 87 行，不说就是「漏了 13 个」。
-完成摘要（`transfer_completed_message`）写出已跳过与失败的个数，有失败时附第一条原因；全部成功时为空。
+完成摘要（`export_completed_notice`、`import_completed_notice`）写出已跳过与失败的个数，有失败时附第一条原因；
+全部成功时为空。
 前端照批量 TTL 的做法自己算 `processed - succeeded - failed`，状态栏只显示 `processed`，不受影响。
 
 ### 批量删除：只报 succeeded
@@ -66,7 +94,7 @@
 - `processed - succeeded` 是「扫到时还在、发 `DEL` 时已经不在了」（自然过期，或者别人先删了）。
   **这个差值不报。** 它与批量 TTL 的「未变更」不同：那里差值代表条件没命中，用户可能要改条件重来；
   这里那些 key 现在确实不在库里，用户想做的事已经做到了。界面不显示 `processed`，说了反而凭空造出
-  一个要去查的疑问。真跑的完成摘要因此为空（`batch_delete_completed_message`）。
+  一个要去查的疑问。真跑的完成摘要因此为空（`batch_delete_completed_notice`）。
 
 ### 扫描任务：只报命中数
 
@@ -104,8 +132,8 @@ e2e：`tests/redis_phase3a.rs` 的 `search_keys_task_page_loop_annotates_types_a
   所以 `total` 是总块数（其他按计数报进度的任务恒为空）。没有错误码的失败（断线、超时）直接判任务失败，
   同导入的 `classify_restore_error`。
 - **结果不加字段**：`TaskEventItem::BitCount { ones, bytes }` 只在完成事件里出现，不往 `TaskStatusSnapshot` 加
-  「1 的个数」——那会污染所有任务。有块失败时 `ones` 只是下界，完成摘要（`bitcount_completed_message`）写出
-  失败块数与第一条原因，前端标「计数不完整」。
+  「1 的个数」——那会污染所有任务。有块失败时 `ones` 只是下界，完成摘要（`bitcount_completed_notice`）写出
+  失败块数与第一条原因（带块的字节区间），前端标「计数不完整」。
 - **分块不是原子的**：计数期间别人的写入可能只计入一部分，前端在结果旁如实标注「分块计数」。值被写短了，
   越界的块回 0，不算失败。
 
@@ -116,7 +144,7 @@ e2e：`tests/redis_bitmap.rs` 的 `chunked_bitcount_adds_up_to_the_whole_value`�
 
 试算 = **同一个任务、同一份参数**，只是 `dryRun: true`：走完全相同的模式解析、扫描、分块路径，
 只在最后一步不发写命令（`delete_chunk_for_connection` / `apply_ttl_for_connection` 开头的 `dry_run` 分支），
-`processed` 照常累加命中数，`succeeded` 保持 0，完成摘要是「Matched N keys」。
+`processed` 照常累加命中数，`succeeded` 保持 0，完成摘要是命中数（`matched`）。
 
 用另一条扫描路径去数（比如 `search_keys` 任务）是错的：那是另一套扫描路径，口径会有细微差别，
 而试算的**全部价值**就在于「试算出来的数字就是真会改的数字」。后端成本是一个 `if`。
@@ -210,7 +238,7 @@ pipeline 开着 `ignore_errors`：某个 key 的 `DUMP` 被 ACL 拒掉只记这�
 
 - **取消或失败删掉 `.part`。** 取消的导出不留文件；目标路径上原有的文件在改名之前一直原样不动。
 - 改名之前最后查一次取消（`export_commit_decision`）。取消晚于这一刻到达时以完成为准：文件已经落地，
-  状态要对得上磁盘（`mark_task_completed_with_message`，与批量删除同一规则）。
+  状态要对得上磁盘（`mark_task_completed_with_notice`，与批量删除同一规则）。
 
 e2e：`tests/redis_import_export.rs` 的 `pattern_and_explicit_export_dumps_bytes_and_ttls_verbatim`、
 `a_cancelled_export_leaves_no_file_and_keeps_the_old_target`，集群路由见
@@ -232,7 +260,7 @@ e2e：`tests/redis_import_export.rs` 的 `pattern_and_explicit_export_dumps_byte
 - **逐行读**（`BufReader`），不把整个文件读进内存。空行跳过、不计数。
 - **单行失败不中止**：行格式错、服务端拒绝（payload 版本或校验和不对、ACL）记这一行失败，接着导下一行。
   完成摘要带第一条失败的行号与**服务端原文**（`import_failure_summary`、`redis_error_reason`），
-  例如 `line 3: ERR DUMP payload version or checksum are wrong`——跨版本导入（高版本导出、低版本导入）
+  例如第 3 行的 `ERR DUMP payload version or checksum are wrong`——跨版本导入（高版本导出、低版本导入）
   最常见的就是这一句，换成「RESTORE failed」用户就无从下手。原文取服务端的错误码加正文，
   不用 redis-rs 的 `Display`（它把 `ERR` 写成 `ResponseError:`）。
 - **没有错误码的失败中止任务**（`classify_restore_error`）：断线、超时之后每一行都会一样失败，
@@ -255,8 +283,8 @@ e2e：`tests/redis_import_export.rs` 的 `export_then_import_restores_bytes_type
 - **`MULTI` 被拒时整块不执行**：它之后到 `EXEC` / `DISCARD` 为止的行都计为失败、不发出去
   （`command_import_skipped_in_transaction_summary`）。逐条照跑就把事务拆成了非原子的写入，比整块失败更糟；
   没有 `EXEC` 的话一直到文件末尾，与服务端对未闭合事务的处理一致。
-- 完成摘要（`command_import_completed_message`）带失败条数与第一条失败的行号和原因；原因只取错误的
-  `message`，不回显命令原文（`command_import_failure_summary`）——命令行里可能有口令。
+- 完成摘要（`command_import_completed_notice`）带失败条数与第一条失败的行号和原因；原因只取错误的句子
+  （code 与 args），不带 detail、不回显命令原文（`command_import_failure_summary`）——命令行里可能有口令。
 - 只读会话上拒绝启动。
 
 e2e：`tests/redis_import_export.rs` 的 `command_import_rejects_select_and_keeps_every_command_in_the_session_db`

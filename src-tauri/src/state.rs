@@ -74,7 +74,8 @@ pub struct TaskRecord {
     /// 扫描类任务的近似进度（0..=1，`models::TaskStatusSnapshot` 的同名字段）。
     /// 只有 `run_scan_task` 写它，其余任务恒为 `None`。
     pub estimated_progress: Option<f64>,
-    pub message: Option<String>,
+    /// 快照上那句话（完成摘要、失败原因、克隆进展）；英文兜底由它生成。
+    pub notice: Option<crate::models::TaskNotice>,
     pub cancel: Arc<AtomicBool>,
     /// 暂停标志，与 `cancel` 同一模式（注册表持有、任务循环轮询）。
     ///

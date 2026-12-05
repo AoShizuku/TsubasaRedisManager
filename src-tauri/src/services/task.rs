@@ -1,7 +1,7 @@
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{
-    KeyEntry, TaskEventItem, TaskProgressEvent, TaskStatus, TaskStatusSnapshot, TtlCondition,
-    TtlMode,
+    FailureReason, KeyEntry, TaskEventItem, TaskFailure, TaskNotice, TaskProgressEvent, TaskStatus,
+    TaskStatusSnapshot, TtlCondition, TtlMode,
 };
 use crate::services::capabilities::{self, CapabilityId};
 use crate::services::executor::{PipelineTarget, RedisExecutor};
@@ -95,12 +95,21 @@ fn command_import_line_action(line: &str) -> CommandImportLineAction {
     }
 }
 
-fn command_import_failure_summary(line_number: u64, error: &AppError) -> String {
-    format!("line {line_number}: {}", error.payload().message)
+/// 命令文件里失败的那一行：行号 + 错误的句子。不带 detail，不回显命令原文。
+fn command_import_failure_summary(line_number: u64, error: &AppError) -> TaskFailure {
+    line_failure(line_number, own_error_reason(error))
 }
 
-fn command_import_skipped_in_transaction_summary(line_number: u64) -> String {
-    format!("line {line_number}: 所在的事务块（MULTI）已被拦下，这一行没有执行")
+fn command_import_skipped_in_transaction_summary(line_number: u64) -> TaskFailure {
+    line_failure(line_number, FailureReason::SkippedInTransaction)
+}
+
+fn line_failure(line_number: u64, reason: FailureReason) -> TaskFailure {
+    TaskFailure {
+        line: Some(line_number),
+        bytes: None,
+        reason,
+    }
 }
 
 /// 被拦下的是 `MULTI` 本身（`WATCH` 被拒不开事务块）。
@@ -120,19 +129,14 @@ fn closes_transaction(command_line: &str) -> bool {
         })
 }
 
-fn command_import_completed_message(
+fn command_import_completed_notice(
     failed: u64,
-    first_failure_summary: Option<&str>,
-) -> Option<String> {
-    if failed == 0 {
-        return None;
-    }
-    let mut message = format!("Imported commands with {failed} failed commands");
-    if let Some(summary) = first_failure_summary.filter(|summary| !summary.is_empty()) {
-        message.push_str(": ");
-        message.push_str(summary);
-    }
-    Some(message)
+    first_failure: Option<TaskFailure>,
+) -> Option<TaskNotice> {
+    (failed > 0).then_some(TaskNotice::ImportedCommands {
+        failed,
+        first_failure,
+    })
 }
 
 pub async fn require_connection_name(state: &AppState, connection_id: &str) -> AppResult<String> {
@@ -207,7 +211,7 @@ pub async fn start_memory_analysis_task(
     .await;
     let task_id = snapshot.task_id.clone();
     let cancel = task_cancel_token(state, &task_id).await?;
-    emit_task_event(&app, progress_event(&snapshot, vec![], None));
+    emit_task_event(&app, progress_event(&snapshot, vec![]));
 
     let state = state.clone_for_task();
     let pattern = normalize_scan_pattern(options.pattern);
@@ -272,7 +276,7 @@ pub async fn start_batch_delete_task(
     .await;
     let task_id = snapshot.task_id.clone();
     let cancel = task_cancel_token(state, &task_id).await?;
-    emit_task_event(&app, progress_event(&snapshot, vec![], None));
+    emit_task_event(&app, progress_event(&snapshot, vec![]));
 
     let state = state.clone_for_task();
     let task_id_for_task = task_id.clone();
@@ -347,7 +351,7 @@ pub async fn start_batch_ttl_task(
     .await;
     let task_id = snapshot.task_id.clone();
     let cancel = task_cancel_token(state, &task_id).await?;
-    emit_task_event(&app, progress_event(&snapshot, vec![], None));
+    emit_task_event(&app, progress_event(&snapshot, vec![]));
 
     let state = state.clone_for_task();
     let task_id_for_task = task_id.clone();
@@ -401,7 +405,6 @@ pub async fn start_import_keys_task(
             vec![TaskEventItem::File {
                 path: file_path.clone(),
             }],
-            None,
         ),
     );
     let state = state.clone_for_task();
@@ -445,7 +448,6 @@ pub async fn start_import_commands_task(
             vec![TaskEventItem::File {
                 path: file_path.clone(),
             }],
-            None,
         ),
     );
     let state = state.clone_for_task();
@@ -499,7 +501,6 @@ pub async fn start_export_keys_task(
             vec![TaskEventItem::File {
                 path: options.output_path.clone(),
             }],
-            None,
         ),
     );
     let state = state.clone_for_task();
@@ -540,7 +541,7 @@ pub async fn start_monitor_task(
     .await;
     let task_id = snapshot.task_id.clone();
     let cancel = task_cancel_token(state, &task_id).await?;
-    emit_task_event(&app, progress_event(&snapshot, vec![], None));
+    emit_task_event(&app, progress_event(&snapshot, vec![]));
 
     let state = state.clone_for_task();
     let task_id_for_task = task_id.clone();
@@ -573,7 +574,7 @@ pub async fn start_subscription_task(
     .await;
     let task_id = snapshot.task_id.clone();
     let cancel = task_cancel_token(state, &task_id).await?;
-    emit_task_event(&app, progress_event(&snapshot, vec![], None));
+    emit_task_event(&app, progress_event(&snapshot, vec![]));
 
     let state = state.clone_for_task();
     let task_id_for_task = task_id.clone();
@@ -602,7 +603,7 @@ async fn start_scan_task(
     let task_id = snapshot.task_id.clone();
     let cancel = task_cancel_token(state, &task_id).await?;
     let paused = task_pause_flag(state, &task_id).await?;
-    emit_task_event(&app, progress_event(&snapshot, vec![], None));
+    emit_task_event(&app, progress_event(&snapshot, vec![]));
 
     let state = state.clone_for_task();
     let pattern = normalize_scan_pattern(options.pattern);
@@ -663,7 +664,7 @@ async fn run_scan_task(run: ScanRun) {
     loop {
         if cancel.load(Ordering::SeqCst) {
             if let Ok(snapshot) = cancel_task(&state, &task_id).await {
-                emit_task_event(&app, progress_event(&snapshot, vec![], None));
+                emit_task_event(&app, progress_event(&snapshot, vec![]));
             }
             return;
         }
@@ -674,7 +675,7 @@ async fn run_scan_task(run: ScanRun) {
         wait_while_paused(&paused, &cancel).await;
         if cancel.load(Ordering::SeqCst) {
             if let Ok(snapshot) = cancel_task(&state, &task_id).await {
-                emit_task_event(&app, progress_event(&snapshot, vec![], None));
+                emit_task_event(&app, progress_event(&snapshot, vec![]));
             }
             return;
         }
@@ -683,7 +684,7 @@ async fn run_scan_task(run: ScanRun) {
             Ok(runtime) => runtime,
             Err(_) => {
                 if let Ok(event) =
-                    mark_task_failed_event(&state, &task_id, "Connection is closed".into()).await
+                    mark_task_failed_event(&state, &task_id, &connection_closed()).await
                 {
                     emit_task_event(&app, event);
                 }
@@ -714,7 +715,7 @@ async fn run_scan_task(run: ScanRun) {
 
         if cancel.load(Ordering::SeqCst) {
             if let Ok(snapshot) = cancel_task(&state, &task_id).await {
-                emit_task_event(&app, progress_event(&snapshot, vec![], None));
+                emit_task_event(&app, progress_event(&snapshot, vec![]));
             }
             return;
         }
@@ -722,9 +723,7 @@ async fn run_scan_task(run: ScanRun) {
         let (next_cursor, entries) = match page {
             Ok(page) => page,
             Err(error) => {
-                if let Ok(event) =
-                    mark_task_failed_event(&state, &task_id, error.payload().message).await
-                {
+                if let Ok(event) = mark_task_failed_event(&state, &task_id, &error).await {
                     emit_task_event(&app, event);
                 }
                 return;
@@ -761,7 +760,7 @@ async fn run_scan_task(run: ScanRun) {
             // 游标归零 = 最后一页：立刻完成，不再 pacing。
             None => {
                 if let Ok(snapshot) = mark_task_completed(&state, &task_id).await {
-                    emit_task_event(&app, progress_event(&snapshot, vec![], None));
+                    emit_task_event(&app, progress_event(&snapshot, vec![]));
                 }
                 return;
             }
@@ -1124,7 +1123,6 @@ async fn run_monitor_task(
                                 progress_event(
                                     &snapshot,
                                     vec![],
-                                    Some("Monitor connection closed".into()),
                                 ),
                             );
                         }
@@ -1277,7 +1275,6 @@ async fn run_subscription_task(
                                 progress_event(
                                     &snapshot,
                                     vec![],
-                                    Some("Subscription connection closed".into()),
                                 ),
                             );
                         }
@@ -1539,8 +1536,7 @@ async fn run_batch_delete_task(run: BatchDeleteRun) {
                 Err(error) => {
                     if is_connection_not_found(&error) {
                         emit_connection_closed(&app, &state, &task_id).await;
-                    } else if let Ok(event) =
-                        mark_task_failed_event(&state, &task_id, error.payload().message).await
+                    } else if let Ok(event) = mark_task_failed_event(&state, &task_id, &error).await
                     {
                         emit_task_event(&app, event);
                     }
@@ -1612,10 +1608,9 @@ async fn run_batch_delete_task(run: BatchDeleteRun) {
         }
     }
 
-    let message = batch_delete_completed_message(progress, dry_run);
-    if let Ok(snapshot) = mark_batch_delete_completed(&state, &task_id, message).await {
-        let message = snapshot.message.clone();
-        emit_task_event(&app, progress_event(&snapshot, vec![], message));
+    let notice = batch_delete_completed_notice(progress, dry_run);
+    if let Ok(snapshot) = mark_batch_delete_completed(&state, &task_id, notice).await {
+        emit_task_event(&app, progress_event(&snapshot, vec![]));
     }
 }
 
@@ -1730,10 +1725,9 @@ async fn run_batch_ttl_task(run: BatchTtlRun) {
         }
     }
 
-    let message = batch_ttl_completed_message(progress, dry_run);
-    if let Ok(snapshot) = mark_batch_ttl_completed(&state, &task_id, message).await {
-        let message = snapshot.message.clone();
-        emit_task_event(&app, progress_event(&snapshot, vec![], message));
+    let notice = batch_ttl_completed_notice(progress, dry_run);
+    if let Ok(snapshot) = mark_batch_ttl_completed(&state, &task_id, notice).await {
+        emit_task_event(&app, progress_event(&snapshot, vec![]));
     }
 }
 
@@ -1878,14 +1872,14 @@ async fn run_import_keys_task(
         },
     )
     .await;
-    let message = match &end {
+    let notice = match &end {
         TransferEnd::Completed {
             counts,
             first_failure,
-        } => import_completed_message(*counts, first_failure.as_deref()),
+        } => import_completed_notice(*counts, first_failure.clone()),
         _ => None,
     };
-    finish_transfer_task(&app, &state, &task_id, end, message, file_path).await;
+    finish_transfer_task(&app, &state, &task_id, end, notice, file_path).await;
 }
 
 /// 一行 `RESTORE` 的结局。
@@ -1925,7 +1919,7 @@ async fn restore_row(
     connection_id: &str,
     row: &KeyDumpCsvRow,
     replace: bool,
-) -> AppResult<Result<RestoreOutcome, String>> {
+) -> AppResult<Result<RestoreOutcome, FailureReason>> {
     let runtime = connection::writable_runtime(state, connection_id, "RESTORE").await?;
     let mut executor = runtime.executor.lock().await;
     let mut command = redis::cmd("RESTORE");
@@ -1937,15 +1931,15 @@ async fn restore_row(
         Ok(_) => Ok(Ok(RestoreOutcome::Restored)),
         Err(error) => match classify_restore_error(error.code(), replace) {
             RestoreErrorClass::AlreadyExists => Ok(Ok(RestoreOutcome::AlreadyExists)),
-            RestoreErrorClass::Row => Ok(Err(redis_error_reason("RESTORE", &error))),
+            RestoreErrorClass::Row => Ok(Err(redis_error_reason(&error))),
             RestoreErrorClass::Fatal => Err(AppError::from_redis("RESTORE", &error)),
         },
     }
 }
 
 /// 导入一行失败的摘要：行号 + 原因，与 `command_import_failure_summary` 同一个形状。
-fn import_failure_summary(line_number: u64, reason: &str) -> String {
-    format!("line {line_number}: {reason}")
+fn import_failure_summary(line_number: u64, reason: FailureReason) -> TaskFailure {
+    line_failure(line_number, reason)
 }
 
 /// 导入的主体：逐行读（`BufReader`，不把整个文件读进内存），一行一条 `RESTORE`。
@@ -1984,13 +1978,14 @@ pub async fn import_keys_from_file(
             continue;
         }
         match parse_key_dump_csv_line(&line) {
-            Err(error) => tally
-                .fail(|| import_failure_summary(line_number, &sanitized_task_error_detail(&error))),
+            Err(error) => {
+                tally.fail(|| import_failure_summary(line_number, own_error_reason(&error)))
+            }
             Ok(row) => match restore_row(state, connection_id, &row, replace).await {
                 Err(error) => return TransferEnd::Failed(error),
                 Ok(Ok(RestoreOutcome::Restored)) => tally.succeed(),
                 Ok(Ok(RestoreOutcome::AlreadyExists)) => tally.skip(),
-                Ok(Err(reason)) => tally.fail(|| import_failure_summary(line_number, &reason)),
+                Ok(Err(reason)) => tally.fail(|| import_failure_summary(line_number, reason)),
             },
         }
         progress.report(tally.counts).await;
@@ -2001,9 +1996,18 @@ pub async fn import_keys_from_file(
     }
 }
 
-/// 导入完成的摘要。全部成功时不带。
-fn import_completed_message(counts: TransferCounts, first_failure: Option<&str>) -> Option<String> {
-    transfer_completed_message("Imported", "already exist", counts, first_failure)
+/// 导入完成的摘要：有跳过（不覆盖、目标已存在）或失败时才带。
+fn import_completed_notice(
+    counts: TransferCounts,
+    first_failure: Option<TaskFailure>,
+) -> Option<TaskNotice> {
+    let skipped = counts.skipped();
+    (skipped > 0 || counts.failed > 0).then(|| TaskNotice::ImportedKeys {
+        succeeded: counts.succeeded,
+        skipped,
+        failed: counts.failed,
+        first_failure: first_failure.filter(|_| counts.failed > 0),
+    })
 }
 
 async fn run_import_commands_task(
@@ -2026,14 +2030,14 @@ async fn run_import_commands_task(
         },
     )
     .await;
-    let message = match &end {
+    let notice = match &end {
         TransferEnd::Completed {
             counts,
             first_failure,
-        } => command_import_completed_message(counts.failed, first_failure.as_deref()),
+        } => command_import_completed_notice(counts.failed, first_failure.clone()),
         _ => None,
     };
-    finish_transfer_task(&app, &state, &task_id, end, message, file_path).await;
+    finish_transfer_task(&app, &state, &task_id, end, notice, file_path).await;
 }
 
 /// 命令文件导入的主体：逐行读，每个非空行走一次 `execute_cli`（与 CLI 标签页同一条执行路径，
@@ -2041,8 +2045,8 @@ async fn run_import_commands_task(
 ///
 /// 单行失败记一次失败、接着执行下一行，摘要里第一条失败带行号；`MULTI` 被拦下时它到
 /// `EXEC` / `DISCARD` 为止的整块都计为失败、不执行。命令文件没有「已跳过」，
-/// `processed` 恒等于 `succeeded + failed`。失败原因只取错误的 `message`，不回显命令原文
-/// （`command_import_failure_summary`）。
+/// `processed` 恒等于 `succeeded + failed`。失败原因只取错误的句子（code 与 args），不带 detail，
+/// 不回显命令原文（`command_import_failure_summary`）。
 ///
 /// 与任务外壳分开、`pub`，理由同 `export_keys_to_file`：e2e 没有 `AppHandle`。
 pub async fn import_commands_from_file(
@@ -2121,14 +2125,14 @@ async fn run_export_keys_task(
         },
     )
     .await;
-    let message = match &end {
+    let notice = match &end {
         TransferEnd::Completed {
             counts,
             first_failure,
-        } => export_completed_message(*counts, first_failure.as_deref()),
+        } => export_completed_notice(*counts, first_failure.clone()),
         _ => None,
     };
-    finish_transfer_task(&app, &state, &task_id, end, message, output_path).await;
+    finish_transfer_task(&app, &state, &task_id, end, notice, output_path).await;
 }
 
 /// 导出 / 导入的进度出口。任务里是 `TaskProgressReporter`（发 `redis://task-progress`）；
@@ -2187,7 +2191,7 @@ impl TransferCounts {
 #[derive(Default, Debug)]
 struct TransferTally {
     counts: TransferCounts,
-    first_failure: Option<String>,
+    first_failure: Option<TaskFailure>,
 }
 
 impl TransferTally {
@@ -2201,7 +2205,7 @@ impl TransferTally {
         self.counts.processed += 1;
     }
 
-    fn fail(&mut self, summary: impl FnOnce() -> String) {
+    fn fail(&mut self, summary: impl FnOnce() -> TaskFailure) {
         self.counts.processed += 1;
         self.counts.failed += 1;
         if self.first_failure.is_none() {
@@ -2216,7 +2220,7 @@ impl TransferTally {
 pub enum TransferEnd {
     Completed {
         counts: TransferCounts,
-        first_failure: Option<String>,
+        first_failure: Option<TaskFailure>,
     },
     Cancelled(TransferCounts),
     Failed(AppError),
@@ -2227,13 +2231,13 @@ async fn finish_transfer_task(
     state: &AppState,
     task_id: &str,
     end: TransferEnd,
-    message: Option<String>,
+    notice: Option<TaskNotice>,
     path: String,
 ) {
     match end {
         TransferEnd::Cancelled(_) => {
             if let Ok(snapshot) = cancel_task(state, task_id).await {
-                emit_task_event(app, progress_event(&snapshot, vec![], None));
+                emit_task_event(app, progress_event(&snapshot, vec![]));
             }
         }
         TransferEnd::Failed(error) => {
@@ -2244,11 +2248,10 @@ async fn finish_transfer_task(
             }
         }
         TransferEnd::Completed { .. } => {
-            if let Ok(snapshot) = mark_task_completed_with_message(state, task_id, message).await {
-                let message = snapshot.message.clone();
+            if let Ok(snapshot) = mark_task_completed_with_notice(state, task_id, notice).await {
                 emit_task_event(
                     app,
-                    progress_event(&snapshot, vec![TaskEventItem::File { path }], message),
+                    progress_event(&snapshot, vec![TaskEventItem::File { path }]),
                 );
             }
         }
@@ -2279,7 +2282,7 @@ pub enum KeyDump {
     /// 扫到时还在、`DUMP` 时已经不在了（过期或被删）。
     Missing,
     /// 那一格是服务端错误（ACL、`rename-command`）或读不出来，带原因。
-    Failed(String),
+    Failed(FailureReason),
 }
 
 /// 把一个 key 的 `DUMP` / `PTTL` 两格读成结局。
@@ -2288,24 +2291,24 @@ pub enum KeyDump {
 /// 所以逐格判，一个 key 的失败不连累同批的别的 key。
 fn key_dump_from_replies(dump: Option<&redis::Value>, pttl: Option<&redis::Value>) -> KeyDump {
     match (dump, pttl) {
-        (Some(redis::Value::ServerError(error)), _) => KeyDump::Failed(server_error_summary(error)),
-        (_, Some(redis::Value::ServerError(error))) => KeyDump::Failed(server_error_summary(error)),
+        (Some(redis::Value::ServerError(error)), _) => KeyDump::Failed(server_error_reason(error)),
+        (_, Some(redis::Value::ServerError(error))) => KeyDump::Failed(server_error_reason(error)),
         // `DUMP` 回 nil 或 `PTTL` 回 -2：key 在扫描与导出之间没了。两条命令之间
         // 也可能有别的客户端插进来，任一格说不在就是不在。
         (Some(redis::Value::Nil), _) | (_, Some(redis::Value::Int(-2))) => KeyDump::Missing,
         (Some(_), Some(_)) => {
             let Some(payload) = redis_values::optional_bytes(dump) else {
-                return KeyDump::Failed("Unexpected DUMP reply".into());
+                return KeyDump::Failed(unexpected_reply("DUMP"));
             };
             let Some(ttl) = redis_values::optional_value::<i64>(pttl) else {
-                return KeyDump::Failed("Unexpected PTTL reply".into());
+                return KeyDump::Failed(unexpected_reply("PTTL"));
             };
             match normalize_export_ttl_for_csv(ttl) {
                 Ok(ttl) => KeyDump::Dumped { payload, ttl },
-                Err(error) => KeyDump::Failed(sanitized_task_error_detail(&error)),
+                Err(error) => KeyDump::Failed(own_error_reason(&error)),
             }
         }
-        _ => KeyDump::Failed("Missing reply".into()),
+        _ => KeyDump::Failed(unexpected_reply("DUMP")),
     }
 }
 
@@ -2575,44 +2578,30 @@ async fn export_chunk<K: AsRef<[u8]>>(
             // 按模式导出时 key 在 SCAN 与 DUMP 之间过期是常态，记失败会吓人：
             // 用户想要的是「导出现在还在的 key」，这件事已经做到了。
             KeyDump::Missing => tally.skip(),
-            KeyDump::Failed(reason) => tally.fail(|| reason),
+            KeyDump::Failed(reason) => tally.fail(|| TaskFailure {
+                line: None,
+                bytes: None,
+                reason,
+            }),
         }
     }
     Ok(())
 }
 
-/// 导出完成的摘要。全部成功时不带。
-fn export_completed_message(counts: TransferCounts, first_failure: Option<&str>) -> Option<String> {
-    transfer_completed_message("Exported", "no longer exist", counts, first_failure)
-}
-
-/// 导出 / 导入完成的摘要。**「已跳过」必须说出来**：导出 100 个看到「成功 87」，
-/// 会让人以为漏了 13 个 —— 与批量 TTL 的「未变更」同一个理由
-/// （`batch_ttl_completed_message`，`doc/backend/tasks.md`「导出与导入：已跳过是第三态」）。
-/// 全部成功时不带。
-fn transfer_completed_message(
-    verb: &str,
-    skipped_because: &str,
+/// 导出完成的摘要：有跳过（key 已经不在了）或失败时才带。**「已跳过」必须说出来**：导出 100 个看到
+/// 「成功 87」，会让人以为漏了 13 个 —— 与批量 TTL 的「未变更」同一个理由
+/// （`batch_ttl_completed_notice`，`doc/backend/tasks.md`「导出与导入：已跳过是第三态」）。
+fn export_completed_notice(
     counts: TransferCounts,
-    first_failure: Option<&str>,
-) -> Option<String> {
+    first_failure: Option<TaskFailure>,
+) -> Option<TaskNotice> {
     let skipped = counts.skipped();
-    if skipped == 0 && counts.failed == 0 {
-        return None;
-    }
-    let mut parts = Vec::new();
-    if skipped > 0 {
-        parts.push(format!("{skipped} skipped ({skipped_because})"));
-    }
-    if counts.failed > 0 {
-        parts.push(format!("{} failed", counts.failed));
-    }
-    let mut message = format!("{verb} {} keys, {}", counts.succeeded, parts.join(", "));
-    if let Some(reason) = first_failure.filter(|reason| counts.failed > 0 && !reason.is_empty()) {
-        message.push_str(": ");
-        message.push_str(reason);
-    }
-    Some(message)
+    (skipped > 0 || counts.failed > 0).then(|| TaskNotice::Exported {
+        succeeded: counts.succeeded,
+        skipped,
+        failed: counts.failed,
+        first_failure: first_failure.filter(|_| counts.failed > 0),
+    })
 }
 
 async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
@@ -2639,7 +2628,7 @@ async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
 
     if max_results == 0 {
         if let Ok(snapshot) = mark_memory_analysis_completed(&state, &task_id).await {
-            emit_task_event(&app, progress_event(&snapshot, vec![], None));
+            emit_task_event(&app, progress_event(&snapshot, vec![]));
         }
         return;
     }
@@ -2748,7 +2737,7 @@ async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
         cursor = next_cursor;
         if cursor == "0" || emitted >= max_results {
             if let Ok(snapshot) = mark_memory_analysis_completed(&state, &task_id).await {
-                emit_task_event(&app, progress_event(&snapshot, vec![], None));
+                emit_task_event(&app, progress_event(&snapshot, vec![]));
             }
             return;
         }
@@ -2786,7 +2775,7 @@ pub async fn start_bitcount_task(
     .await;
     let task_id = snapshot.task_id.clone();
     let cancel = task_cancel_token(state, &task_id).await?;
-    emit_task_event(&app, progress_event(&snapshot, vec![], None));
+    emit_task_event(&app, progress_event(&snapshot, vec![]));
 
     let state = state.clone_for_task();
     let task_id_for_task = task_id.clone();
@@ -2832,7 +2821,7 @@ async fn run_bitcount_task(
     match end {
         BitCountEnd::Cancelled(_) => {
             if let Ok(snapshot) = cancel_task(&state, &task_id).await {
-                emit_task_event(&app, progress_event(&snapshot, vec![], None));
+                emit_task_event(&app, progress_event(&snapshot, vec![]));
             }
         }
         BitCountEnd::Failed(error) => {
@@ -2848,17 +2837,11 @@ async fn run_bitcount_task(
             counts,
             first_failure,
         } => {
-            let message = bitcount_completed_message(counts, first_failure.as_deref());
-            if let Ok(snapshot) = mark_task_completed_with_message(&state, &task_id, message).await
-            {
-                let message = snapshot.message.clone();
+            let notice = bitcount_completed_notice(counts, first_failure);
+            if let Ok(snapshot) = mark_task_completed_with_notice(&state, &task_id, notice).await {
                 emit_task_event(
                     &app,
-                    progress_event(
-                        &snapshot,
-                        vec![TaskEventItem::BitCount { ones, bytes }],
-                        message,
-                    ),
+                    progress_event(&snapshot, vec![TaskEventItem::BitCount { ones, bytes }]),
                 );
             }
         }
@@ -2873,7 +2856,7 @@ pub enum BitCountEnd {
         ones: u64,
         bytes: u64,
         counts: TransferCounts,
-        first_failure: Option<String>,
+        first_failure: Option<TaskFailure>,
     },
     Cancelled(TransferCounts),
     Failed(AppError),
@@ -2923,10 +2906,11 @@ pub async fn count_bits_in_chunks(
             Err(error) if error.code().is_some() => {
                 counts.failed += 1;
                 if first_failure.is_none() {
-                    first_failure = Some(format!(
-                        "bytes {start}-{end}: {}",
-                        redis_error_reason("BITCOUNT", &error)
-                    ));
+                    first_failure = Some(TaskFailure {
+                        line: None,
+                        bytes: Some([start, end]),
+                        reason: redis_error_reason(&error),
+                    });
                 }
             }
             Err(error) => return BitCountEnd::Failed(AppError::from_redis("BITCOUNT", &error)),
@@ -2942,22 +2926,15 @@ pub async fn count_bits_in_chunks(
 }
 
 /// 有块失败时的摘要；全部成功为空。
-fn bitcount_completed_message(
+fn bitcount_completed_notice(
     counts: TransferCounts,
-    first_failure: Option<&str>,
-) -> Option<String> {
-    if counts.failed == 0 {
-        return None;
-    }
-    let mut message = format!(
-        "{} of {} chunks failed, the count is incomplete",
-        counts.failed, counts.processed
-    );
-    if let Some(reason) = first_failure.filter(|reason| !reason.is_empty()) {
-        message.push_str(": ");
-        message.push_str(reason);
-    }
-    Some(message)
+    first_failure: Option<TaskFailure>,
+) -> Option<TaskNotice> {
+    (counts.failed > 0).then_some(TaskNotice::BitCountIncomplete {
+        failed: counts.failed,
+        chunks: counts.processed,
+        first_failure,
+    })
 }
 
 /// 分块任务的进度出口：块数事先知道，所以带 `total`（`mark_task_counts` 恒写空）。
@@ -2986,7 +2963,7 @@ impl ReportProgress for ChunkProgressReporter<'_> {
             record.total = Some(self.total);
             snapshot(record)
         };
-        emit_task_event(self.app, progress_event(&snapshot, vec![], None));
+        emit_task_event(self.app, progress_event(&snapshot, vec![]));
     }
 }
 
@@ -3009,7 +2986,7 @@ pub async fn register_task(
         failed: 0,
         total: None,
         estimated_progress: None,
-        message: None,
+        notice: None,
         cancel: Arc::new(AtomicBool::new(false)),
         paused: Arc::new(AtomicBool::new(false)),
     };
@@ -3030,7 +3007,7 @@ pub async fn cancel_task(state: &AppState, task_id: &str) -> AppResult<TaskStatu
             return Err(AppError::coded(ErrorCode::CloneCommitting).into());
         }
         record.cancel.store(true, Ordering::SeqCst);
-        record.message = Some("正在取消克隆，目标尚未写入".into());
+        record.notice = Some(TaskNotice::CloneCancelling);
         return Ok(snapshot(record));
     }
     if transition_task_status(record, TaskStatus::Cancelled) {
@@ -3105,11 +3082,11 @@ pub async fn mark_task_completed(state: &AppState, task_id: &str) -> AppResult<T
     Ok(snapshot(record))
 }
 
-/// 批量删除完成。摘要只有试算才有 —— 见 `batch_delete_completed_message`。
+/// 批量删除完成。摘要只有试算才有 —— 见 `batch_delete_completed_notice`。
 async fn mark_batch_delete_completed(
     state: &AppState,
     task_id: &str,
-    message: Option<String>,
+    notice: Option<TaskNotice>,
 ) -> AppResult<TaskStatusSnapshot> {
     let mut tasks = state.tasks.lock().await;
     let record = tasks
@@ -3117,7 +3094,7 @@ async fn mark_batch_delete_completed(
         .ok_or_else(|| AppError::TaskNotFound(task_id.into()))?;
     if record.status != TaskStatus::Failed {
         record.status = TaskStatus::Completed;
-        record.message = message;
+        record.notice = notice;
     }
     Ok(snapshot(record))
 }
@@ -3139,10 +3116,10 @@ async fn mark_memory_analysis_completed(
 /// 导出 / 导入完成，带摘要。与 `mark_batch_delete_completed` 同一规则：
 /// 失败不被覆盖；取消晚于最后一批到达时以完成为准 —— 活已经干完了，
 /// 文件已经改名落地，状态得对得上磁盘。
-async fn mark_task_completed_with_message(
+async fn mark_task_completed_with_notice(
     state: &AppState,
     task_id: &str,
-    message: Option<String>,
+    notice: Option<TaskNotice>,
 ) -> AppResult<TaskStatusSnapshot> {
     let mut tasks = state.tasks.lock().await;
     let record = tasks
@@ -3150,17 +3127,17 @@ async fn mark_task_completed_with_message(
         .ok_or_else(|| AppError::TaskNotFound(task_id.into()))?;
     if record.status != TaskStatus::Failed {
         record.status = TaskStatus::Completed;
-        record.message = message;
+        record.notice = notice;
     }
     Ok(snapshot(record))
 }
 
 /// 批量 TTL 完成。和上面两个的差别是它要带一句摘要 ——
-/// 「未变更」这个第三态只能靠 message 说清楚。
+/// 「未变更」这个第三态只能靠摘要说清楚。
 async fn mark_batch_ttl_completed(
     state: &AppState,
     task_id: &str,
-    message: Option<String>,
+    notice: Option<TaskNotice>,
 ) -> AppResult<TaskStatusSnapshot> {
     let mut tasks = state.tasks.lock().await;
     let record = tasks
@@ -3168,22 +3145,25 @@ async fn mark_batch_ttl_completed(
         .ok_or_else(|| AppError::TaskNotFound(task_id.into()))?;
     if record.status != TaskStatus::Failed {
         record.status = TaskStatus::Completed;
-        record.message = message;
+        record.notice = notice;
     }
     Ok(snapshot(record))
 }
 
+/// 失败原因只带句子（`code` 与 `args`），不带 detail：命令文件导入时 detail 可能回显命令原文。
 pub async fn mark_task_failed(
     state: &AppState,
     task_id: &str,
-    message: String,
+    error: &AppError,
 ) -> AppResult<TaskStatusSnapshot> {
     let mut tasks = state.tasks.lock().await;
     let record = tasks
         .get_mut(task_id)
         .ok_or_else(|| AppError::TaskNotFound(task_id.into()))?;
     if transition_task_status(record, TaskStatus::Failed) {
-        record.message = Some(message);
+        record.notice = Some(TaskNotice::Failed {
+            error: error.payload().sentence_only(),
+        });
     }
     Ok(snapshot(record))
 }
@@ -3191,10 +3171,15 @@ pub async fn mark_task_failed(
 async fn mark_task_failed_event(
     state: &AppState,
     task_id: &str,
-    message: String,
+    error: &AppError,
 ) -> AppResult<TaskProgressEvent> {
-    let snapshot = mark_task_failed(state, task_id, message).await?;
-    Ok(progress_event(&snapshot, vec![], snapshot.message.clone()))
+    let snapshot = mark_task_failed(state, task_id, error).await?;
+    Ok(progress_event(&snapshot, vec![]))
+}
+
+/// 会话在任务中途没了（连接被关掉）。连接 id 不进句子，留空。
+fn connection_closed() -> AppError {
+    AppError::ConnectionNotFound(String::new())
 }
 
 pub async fn task_cancel_token(state: &AppState, task_id: &str) -> AppResult<TaskCancelToken> {
@@ -3233,10 +3218,10 @@ pub async fn set_task_paused(
     Ok(snapshot(record))
 }
 
+/// 事件的那句话（`message` / `notice`）随快照：完成摘要、失败原因都先落进记录，再由事件带出去。
 pub fn progress_event(
     snapshot: &TaskStatusSnapshot,
     items: Vec<TaskEventItem>,
-    message: Option<String>,
 ) -> TaskProgressEvent {
     TaskProgressEvent {
         task_id: snapshot.task_id.clone(),
@@ -3250,7 +3235,8 @@ pub fn progress_event(
         total: snapshot.total,
         estimated_progress: snapshot.estimated_progress,
         items,
-        message,
+        message: snapshot.message.clone(),
+        notice: snapshot.notice.clone(),
     }
 }
 
@@ -3269,7 +3255,7 @@ fn progress_event_for_keys(
             ttl: entry.ttl,
         })
         .collect();
-    Some(progress_event(snapshot, items, None))
+    Some(progress_event(snapshot, items))
 }
 
 fn monitor_progress_event_for_snapshot(
@@ -3279,11 +3265,7 @@ fn monitor_progress_event_for_snapshot(
     if snapshot.status != TaskStatus::Progress {
         return None;
     }
-    Some(progress_event(
-        snapshot,
-        vec![parse_monitor_line(raw)],
-        None,
-    ))
+    Some(progress_event(snapshot, vec![parse_monitor_line(raw)]))
 }
 
 fn pubsub_progress_event_for_snapshot(
@@ -3298,7 +3280,6 @@ fn pubsub_progress_event_for_snapshot(
     Some(progress_event(
         snapshot,
         vec![pubsub_event_item(channel, pattern, message)],
-        None,
     ))
 }
 
@@ -3443,18 +3424,11 @@ fn encode_hex(bytes: &[u8]) -> String {
         .collect::<String>()
 }
 
-fn sanitized_task_error_detail(error: &AppError) -> String {
-    error
-        .payload()
-        .detail
-        .unwrap_or_else(|| error.payload().message)
-}
-
 /// 进完成摘要的失败原因最多这么多个字符。服务端的错误原文通常一行，
 /// 这里只防一条异常长的回复把整条摘要撑爆。
 const TASK_FAILURE_REASON_LIMIT: usize = 200;
 
-/// 进摘要的失败原因：只取第一行、截断。
+/// 进摘要的外部原文：只取第一行、截断。
 ///
 /// 导出 / 导入的错误不回显参数：`DUMP` / `PTTL` / `RESTORE` 被拒时服务端只说原因
 /// （`BUSYKEY …`、`ERR DUMP payload version or checksum are wrong`、`NOPERM …`），
@@ -3468,9 +3442,19 @@ fn failure_reason_text(text: &str) -> String {
     }
 }
 
-/// 应用自己的错误（行格式错、TTL 不对）的原因，经 `sanitized_task_error_detail`。
-fn task_failure_reason(error: &AppError) -> String {
-    failure_reason_text(&sanitized_task_error_detail(error))
+/// 我们自己判出的错误（行格式错、TTL 不对、CLI 拦截、命令无效）进摘要：只带句子（code 与 args），
+/// 不带 detail —— 命令文件导入时 detail 可能回显命令原文。
+fn own_error_reason(error: &AppError) -> FailureReason {
+    FailureReason::Error {
+        error: error.payload().sentence_only(),
+    }
+}
+
+/// 回复形状不对：命令执行了，只是读不懂结果。说明是给开发者的，留在 detail。
+fn unexpected_reply(command: &str) -> FailureReason {
+    FailureReason::Error {
+        error: AppError::RedisCommandFailed(format!("Unexpected {command} reply")).payload(),
+    }
 }
 
 /// 服务端回复的原文：`<错误码> <正文>`，与 redis-cli 里看到的一样。
@@ -3484,16 +3468,19 @@ fn server_reply_reason(code: &str, detail: Option<&str>) -> String {
 }
 
 /// pipeline 里坏掉的那一格的原因。
-fn server_error_summary(error: &redis::ServerError) -> String {
-    server_reply_reason(error.code(), error.details())
+fn server_error_reason(error: &redis::ServerError) -> FailureReason {
+    FailureReason::Raw {
+        text: server_reply_reason(error.code(), error.details()),
+    }
 }
 
-/// 一条命令失败的原因：有服务端错误码时给原文，否则（断线、超时）给应用的说法。
-fn redis_error_reason(command: &str, error: &redis::RedisError) -> String {
-    match error.code() {
+/// 一条命令失败的原因：有服务端错误码时给回复原文，否则（断线、超时）给连接层的原文。
+fn redis_error_reason(error: &redis::RedisError) -> FailureReason {
+    let text = match error.code() {
         Some(code) => server_reply_reason(code, error.detail()),
-        None => task_failure_reason(&AppError::from_redis(command, error)),
-    }
+        None => failure_reason_text(&error.to_string()),
+    };
+    FailureReason::Raw { text }
 }
 
 /// 分块。批量删除与批量 TTL 共用，但**块大小不同** —— 见 `BATCH_TTL_CHUNK`。
@@ -3610,39 +3597,35 @@ pub(crate) fn current_unix_seconds() -> i64 {
 /// 也就不会有批量 TTL 那种"成功 87 是不是漏了 13"的困惑（`doc/backend/tasks.md`「进度口径」）。
 ///
 /// 试算反过来：命中数是它唯一的产物，必须说出来。
-fn batch_delete_completed_message(progress: BatchDeleteProgress, dry_run: bool) -> Option<String> {
-    dry_run.then(|| format!("Matched {} keys", progress.processed))
+fn batch_delete_completed_notice(
+    progress: BatchDeleteProgress,
+    dry_run: bool,
+) -> Option<TaskNotice> {
+    dry_run.then_some(TaskNotice::Matched {
+        keys: progress.processed,
+    })
 }
 
 /// 完成时的摘要。
 ///
 /// **「未变更」必须说出来**：勾了 100 个看到"成功 87"会让人以为漏了 13 个，
 /// 然后去翻日志找一个不存在的 bug。见 `doc/backend/tasks.md`「进度口径」。
-fn batch_ttl_completed_message(progress: BatchTtlProgress, dry_run: bool) -> Option<String> {
+fn batch_ttl_completed_notice(progress: BatchTtlProgress, dry_run: bool) -> Option<TaskNotice> {
     if dry_run {
-        return Some(format!("Matched {} keys", progress.processed));
+        return Some(TaskNotice::Matched {
+            keys: progress.processed,
+        });
     }
 
     let unchanged = progress
         .processed
         .saturating_sub(progress.succeeded)
         .saturating_sub(progress.failed);
-    if unchanged == 0 && progress.failed == 0 {
-        return None;
-    }
-
-    let mut parts = Vec::new();
-    if unchanged > 0 {
-        parts.push(format!("{unchanged} unchanged"));
-    }
-    if progress.failed > 0 {
-        parts.push(format!("{} failed", progress.failed));
-    }
-    Some(format!(
-        "Set {} keys, {}",
-        progress.succeeded,
-        parts.join(", ")
-    ))
+    (unchanged > 0 || progress.failed > 0).then_some(TaskNotice::TtlApplied {
+        succeeded: progress.succeeded,
+        unchanged,
+        failed: progress.failed,
+    })
 }
 
 pub fn should_include_memory_result(size: u64, min_size: Option<u64>) -> bool {
@@ -4125,7 +4108,8 @@ pub fn snapshot(record: &TaskRecord) -> TaskStatusSnapshot {
         failed: record.failed,
         total: record.total,
         estimated_progress: record.estimated_progress,
-        message: record.message.clone(),
+        message: record.notice.as_ref().map(TaskNotice::fallback),
+        notice: record.notice.clone(),
     }
 }
 
@@ -4157,7 +4141,7 @@ async fn emit_progress_counts(
             snapshot.status,
             TaskStatus::Progress | TaskStatus::Cancelled
         ) {
-            emit_task_event(app, progress_event(&snapshot, vec![], None));
+            emit_task_event(app, progress_event(&snapshot, vec![]));
         }
     }
 }
@@ -4182,7 +4166,7 @@ async fn emit_memory_progress(
             snapshot.status,
             TaskStatus::Progress | TaskStatus::Cancelled
         ) {
-            emit_task_event(app, progress_event(&snapshot, items, None));
+            emit_task_event(app, progress_event(&snapshot, items));
         }
     }
 }
@@ -4225,13 +4209,13 @@ async fn emit_cancelled_if_requested(
         return false;
     }
     if let Ok(snapshot) = cancel_task(state, task_id).await {
-        emit_task_event(app, progress_event(&snapshot, vec![], None));
+        emit_task_event(app, progress_event(&snapshot, vec![]));
     }
     true
 }
 
 async fn emit_connection_closed(app: &AppHandle, state: &AppState, task_id: &str) {
-    if let Ok(event) = mark_task_failed_event(state, task_id, "Connection is closed".into()).await {
+    if let Ok(event) = mark_task_failed_event(state, task_id, &connection_closed()).await {
         emit_task_event(app, event);
     }
 }
@@ -4247,7 +4231,7 @@ async fn failed_event_for_error(
     task_id: &str,
     error: &AppError,
 ) -> AppResult<TaskProgressEvent> {
-    mark_task_failed_event(state, task_id, error.payload().message).await
+    mark_task_failed_event(state, task_id, error).await
 }
 
 fn is_connection_not_found(error: &AppError) -> bool {
@@ -4257,28 +4241,29 @@ fn is_connection_not_found(error: &AppError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        batch_delete_chunk_size, batch_delete_completed_message, batch_patterns,
-        batch_scan_pattern, batch_task_type, batch_ttl_completed_message, build_scan_command,
-        cancel_task, chunk_keys, classify_restore_error, command_import_completed_message,
-        command_import_failure_summary, command_import_line_action, export_commit_decision,
-        export_completed_message, failed_event_for_error, format_key_dump_csv_line,
-        get_task_status, import_completed_message, import_failure_summary, key_dump_from_replies,
-        mark_batch_delete_completed, mark_batch_ttl_completed, mark_memory_analysis_completed,
-        mark_task_completed, mark_task_counts, mark_task_failed, mark_task_failed_event,
-        mark_task_progress, memory_result_item_for_error, memory_result_item_for_success,
-        monitor_progress_event_for_snapshot, monitor_setup_decision, normalize_scan_count,
-        normalize_scan_pattern, normalize_subscription_options, parse_key_dump_csv_line,
+        batch_delete_chunk_size, batch_delete_completed_notice, batch_patterns, batch_scan_pattern,
+        batch_task_type, batch_ttl_completed_notice, build_scan_command, cancel_task, chunk_keys,
+        classify_restore_error, command_import_completed_notice, command_import_failure_summary,
+        command_import_line_action, command_import_skipped_in_transaction_summary,
+        connection_closed, export_commit_decision, export_completed_notice, failed_event_for_error,
+        format_key_dump_csv_line, get_task_status, import_completed_notice, import_failure_summary,
+        key_dump_from_replies, mark_batch_delete_completed, mark_batch_ttl_completed,
+        mark_memory_analysis_completed, mark_task_completed, mark_task_counts, mark_task_failed,
+        mark_task_failed_event, mark_task_progress, memory_result_item_for_error,
+        memory_result_item_for_success, monitor_progress_event_for_snapshot,
+        monitor_setup_decision, normalize_scan_count, normalize_scan_pattern,
+        normalize_subscription_options, own_error_reason, parse_key_dump_csv_line,
         parse_monitor_line, part_path, progress_event, progress_event_for_key_record,
         progress_event_for_keys, pubsub_event_item, pubsub_progress_event_for_snapshot,
-        record_batch_delete_success, register_task, require_connection_name,
-        reversed_cursor_fraction, sanitized_task_error_detail, scan_pacing_delay, set_task_paused,
+        record_batch_delete_success, redis_error_reason, register_task, require_connection_name,
+        reversed_cursor_fraction, scan_pacing_delay, set_task_paused,
         should_honor_cancel_after_delete, should_honor_cancel_after_memory_key,
         should_include_memory_result, should_keep_waiting_while_paused,
-        subscription_stream_end_status, task_cancel_token, task_failure_reason, task_pause_flag,
-        ttl_reply_outcome, validate_ttl_spec, BatchDeleteProgress, BatchTtlProgress,
-        CommandImportLineAction, ExportCommitDecision, KeyDump, KeyProgressUpdate,
-        MonitorSetupDecision, PartFile, RestoreErrorClass, ScanProgressEstimator, TransferCounts,
-        TransferTally, TtlReplyOutcome, TtlSpec, SCAN_TASK_PACING_CAP,
+        subscription_stream_end_status, task_cancel_token, task_pause_flag, ttl_reply_outcome,
+        validate_ttl_spec, BatchDeleteProgress, BatchTtlProgress, CommandImportLineAction,
+        ExportCommitDecision, KeyDump, KeyProgressUpdate, MonitorSetupDecision, PartFile,
+        RestoreErrorClass, ScanProgressEstimator, TransferCounts, TransferTally, TtlReplyOutcome,
+        TtlSpec, SCAN_TASK_PACING_CAP,
     };
     use crate::error::{AppError, ErrorCode};
     use crate::models::{
@@ -4286,6 +4271,7 @@ mod tests {
         SubscriptionKind, SubscriptionTaskOptions, TaskEventItem, TaskStatus, TaskStatusSnapshot,
         TtlCondition, TtlMode,
     };
+    use crate::models::{FailureReason, TaskFailure, TaskNotice};
     use crate::services::redis_values::text_from_bytes;
     use crate::state::AppState;
     use std::sync::{
@@ -4311,14 +4297,19 @@ mod tests {
     }
 
     #[test]
-    fn command_import_completed_message_reports_failed_commands_without_success_message() {
-        assert_eq!(
-            command_import_completed_message(0, Some("line 7: Redis command failed")),
-            None
+    fn command_import_completed_notice_reports_failed_commands_without_success_message() {
+        let failure = command_import_failure_summary(
+            7,
+            &AppError::RedisCommandFailed("ERR unknown command".into()),
         );
         assert_eq!(
-            command_import_completed_message(3, Some("line 7: Redis command failed")).as_deref(),
-            Some("Imported commands with 3 failed commands: line 7: Redis command failed")
+            command_import_completed_notice(0, Some(failure.clone())),
+            None
+        );
+        let notice = command_import_completed_notice(3, Some(failure)).unwrap();
+        assert_eq!(
+            notice.fallback(),
+            "Imported commands with 3 failed commands: line 7: Redis command failed"
         );
     }
 
@@ -4328,9 +4319,22 @@ mod tests {
 
         let summary = command_import_failure_summary(42, &error);
 
-        assert_eq!(summary, "line 42: Redis command failed");
-        assert!(!summary.contains("SET secret-token"));
-        assert!(!summary.contains("ERR invalid syntax"));
+        assert_eq!(summary.line, Some(42));
+        let FailureReason::Error { error } = &summary.reason else {
+            panic!("expected the error's sentence, got {summary:?}");
+        };
+        assert_eq!(error.code, "redis.command_failed");
+        // 只有句子：detail 里是命令原文
+        assert_eq!(error.detail, None);
+        let serialized = serde_json::to_string(&summary).unwrap();
+        assert!(!serialized.contains("secret-token"));
+        assert!(!serialized.contains("ERR invalid syntax"));
+
+        // 所在的事务块被拦下的行单独一种原因
+        assert_eq!(
+            command_import_skipped_in_transaction_summary(9).reason,
+            FailureReason::SkippedInTransaction
+        );
     }
 
     #[test]
@@ -4420,40 +4424,73 @@ mod tests {
                 Some(&redis::Value::Int(-1)),
             ),
             // 服务端原文：错误码按线上的拼法（不是 redis-rs 的 `NoPerm:`）
-            KeyDump::Failed("NOPERM this user has no permissions to run the 'dump' command".into())
+            KeyDump::Failed(raw(
+                "NOPERM this user has no permissions to run the 'dump' command"
+            ))
         );
         assert_eq!(
             key_dump_from_replies(
                 Some(&server_error("ERR DUMP is disabled")),
                 Some(&redis::Value::Int(-1)),
             ),
-            KeyDump::Failed("ERR DUMP is disabled".into())
+            KeyDump::Failed(raw("ERR DUMP is disabled"))
         );
-        assert_eq!(
+        assert!(matches!(
             key_dump_from_replies(Some(&bulk(&[1])), Some(&redis::Value::Int(-42))),
-            KeyDump::Failed("Invalid key TTL for export".into())
-        );
+            KeyDump::Failed(FailureReason::Error { error }) if error.code == "redis.task_invalid_request"
+        ));
         // 少了一格（回包形状不对）不能当成成功
-        assert_eq!(
+        assert!(matches!(
             key_dump_from_replies(Some(&bulk(&[1])), None),
-            KeyDump::Failed("Missing reply".into())
-        );
+            KeyDump::Failed(FailureReason::Error { error }) if error.code == "redis.command_failed"
+        ));
     }
 
     #[test]
     fn failure_reason_keeps_the_first_line_and_truncates_long_replies() {
-        let error = AppError::RedisCommandFailed(
-            "ERR DUMP payload version or checksum are wrong\nsecond line".into(),
-        );
-        assert_eq!(
-            task_failure_reason(&error),
-            "ERR DUMP payload version or checksum are wrong"
+        let error = redis::RedisError::from(std::io::Error::other(
+            "ERR DUMP payload version or checksum are wrong\nsecond line",
+        ));
+        let FailureReason::Raw { text } = redis_error_reason(&error) else {
+            panic!("a connection-level error is raw text");
+        };
+        assert!(
+            text.ends_with("ERR DUMP payload version or checksum are wrong"),
+            "{text}"
         );
 
-        let long = AppError::RedisCommandFailed("错".repeat(500));
-        let reason = task_failure_reason(&long);
-        assert_eq!(reason.chars().count(), 201);
-        assert!(reason.ends_with('…'));
+        let long = redis::RedisError::from(std::io::Error::other("错".repeat(500)));
+        let FailureReason::Raw { text } = redis_error_reason(&long) else {
+            panic!("a connection-level error is raw text");
+        };
+        assert_eq!(text.chars().count(), 201);
+        assert!(text.ends_with('…'));
+
+        // 我们自己的错误只带句子
+        let own = own_error_reason(&AppError::coded(ErrorCode::ImportCsvInvalidTtl).into());
+        assert!(
+            matches!(own, FailureReason::Error { error } if error.code == "import.csv_invalid_ttl")
+        );
+    }
+
+    /// 失败快照里那个错误的 code。
+    fn failed_code(snapshot: &TaskStatusSnapshot) -> Option<&str> {
+        match &snapshot.notice {
+            Some(TaskNotice::Failed { error }) => Some(error.code.as_str()),
+            _ => None,
+        }
+    }
+
+    fn raw(text: &str) -> FailureReason {
+        FailureReason::Raw { text: text.into() }
+    }
+
+    fn at_line(line: u64, reason: FailureReason) -> TaskFailure {
+        TaskFailure {
+            line: Some(line),
+            bytes: None,
+            reason,
+        }
     }
 
     #[test]
@@ -4516,8 +4553,8 @@ mod tests {
         let mut tally = TransferTally::default();
         tally.succeed();
         tally.skip();
-        tally.fail(|| "first".into());
-        tally.fail(|| "second".into());
+        tally.fail(|| at_line(1, raw("first")));
+        tally.fail(|| at_line(2, raw("second")));
         tally.skip();
 
         assert_eq!(
@@ -4529,17 +4566,17 @@ mod tests {
             }
         );
         assert_eq!(tally.counts.skipped(), 2);
-        assert_eq!(tally.first_failure.as_deref(), Some("first"));
+        assert_eq!(tally.first_failure, Some(at_line(1, raw("first"))));
     }
 
     #[test]
-    fn export_completed_message_spells_out_skipped_and_failed_keys() {
+    fn export_completed_notice_spells_out_skipped_and_failed_keys() {
         let clean = TransferCounts {
             processed: 3,
             succeeded: 3,
             failed: 0,
         };
-        assert_eq!(export_completed_message(clean, None), None);
+        assert_eq!(export_completed_notice(clean, None), None);
 
         let vanished = TransferCounts {
             processed: 10,
@@ -4547,8 +4584,13 @@ mod tests {
             failed: 0,
         };
         assert_eq!(
-            export_completed_message(vanished, None).as_deref(),
-            Some("Exported 8 keys, 2 skipped (no longer exist)")
+            export_completed_notice(vanished, None),
+            Some(TaskNotice::Exported {
+                succeeded: 8,
+                skipped: 2,
+                failed: 0,
+                first_failure: None,
+            })
         );
 
         let mixed = TransferCounts {
@@ -4556,9 +4598,24 @@ mod tests {
             succeeded: 3,
             failed: 2,
         };
+        let first = TaskFailure {
+            line: None,
+            bytes: None,
+            reason: raw("NOPERM no dump"),
+        };
+        let notice = export_completed_notice(mixed, Some(first.clone())).unwrap();
         assert_eq!(
-            export_completed_message(mixed, Some("NoPerm: no dump")).as_deref(),
-            Some("Exported 3 keys, 1 skipped (no longer exist), 2 failed: NoPerm: no dump")
+            notice,
+            TaskNotice::Exported {
+                succeeded: 3,
+                skipped: 1,
+                failed: 2,
+                first_failure: Some(first),
+            }
+        );
+        assert_eq!(
+            notice.fallback(),
+            "Exported 3 keys, 1 skipped (no longer exist), 2 failed: NOPERM no dump"
         );
     }
 
@@ -4598,19 +4655,29 @@ mod tests {
     }
 
     #[test]
-    fn import_completed_message_reports_skipped_and_failed_rows_with_the_first_reason() {
-        let first_error = AppError::TaskInvalidRequest("Invalid TTL in CSV line".into());
-        let summary = import_failure_summary(7, &sanitized_task_error_detail(&first_error));
-        assert_eq!(summary, "line 7: Invalid TTL in CSV line");
+    fn import_completed_notice_reports_skipped_and_failed_rows_with_the_first_reason() {
+        let first_error: AppError = AppError::coded(ErrorCode::ImportCsvInvalidTtl).into();
+        let summary = import_failure_summary(7, own_error_reason(&first_error));
+        assert_eq!(summary.line, Some(7));
 
         let failed = TransferCounts {
             processed: 5,
             succeeded: 3,
             failed: 2,
         };
+        let notice = import_completed_notice(failed, Some(summary.clone())).unwrap();
         assert_eq!(
-            import_completed_message(failed, Some(&summary)).as_deref(),
-            Some("Imported 3 keys, 2 failed: line 7: Invalid TTL in CSV line")
+            notice,
+            TaskNotice::ImportedKeys {
+                succeeded: 3,
+                skipped: 0,
+                failed: 2,
+                first_failure: Some(summary.clone()),
+            }
+        );
+        assert_eq!(
+            notice.fallback(),
+            "Imported 3 keys, 2 failed: line 7: The TTL column is not valid"
         );
 
         let skipped = TransferCounts {
@@ -4619,8 +4686,8 @@ mod tests {
             failed: 0,
         };
         assert_eq!(
-            import_completed_message(skipped, None).as_deref(),
-            Some("Imported 1 keys, 3 skipped (already exist)")
+            import_completed_notice(skipped, None).map(|notice| notice.fallback()),
+            Some("Imported 1 keys, 3 skipped (already exist)".into())
         );
 
         let clean = TransferCounts {
@@ -4628,7 +4695,7 @@ mod tests {
             succeeded: 2,
             failed: 0,
         };
-        assert_eq!(import_completed_message(clean, Some(&summary)), None);
+        assert_eq!(import_completed_notice(clean, Some(summary)), None);
     }
 
     #[test]
@@ -4759,6 +4826,7 @@ mod tests {
             total: None,
             estimated_progress: None,
             message: None,
+            notice: None,
         };
 
         let event = monitor_progress_event_for_snapshot(&snapshot, raw).unwrap();
@@ -4869,6 +4937,7 @@ mod tests {
             total: None,
             estimated_progress: None,
             message: None,
+            notice: None,
         };
 
         let event =
@@ -5215,7 +5284,6 @@ mod tests {
                 key: text_from_bytes(b"user:1"),
                 size: 42,
             }],
-            Some("scanning".into()),
         );
 
         assert_eq!(snapshot.processed, 10);
@@ -5230,7 +5298,9 @@ mod tests {
         assert_eq!(event.succeeded, 8);
         assert_eq!(event.failed, 2);
         assert_eq!(event.total, None);
-        assert_eq!(event.message.as_deref(), Some("scanning"));
+        // 进度事件的那句话随快照：还没结束的任务没有
+        assert_eq!(event.message, None);
+        assert_eq!(event.notice, None);
         assert_eq!(
             event.items,
             vec![TaskEventItem::Memory {
@@ -5251,12 +5321,16 @@ mod tests {
         )
         .await;
 
-        let snapshot = mark_task_failed(&state, &started.task_id, "delete failed".into())
-            .await
-            .unwrap();
+        let snapshot = mark_task_failed(
+            &state,
+            &started.task_id,
+            &AppError::TaskFailed("delete failed".into()),
+        )
+        .await
+        .unwrap();
 
         assert_eq!(snapshot.status, TaskStatus::Failed);
-        assert_eq!(snapshot.message.as_deref(), Some("delete failed"));
+        assert_eq!(failed_code(&snapshot), Some("redis.task_failed"));
     }
 
     #[tokio::test]
@@ -5270,7 +5344,7 @@ mod tests {
         )
         .await;
 
-        let event = mark_task_failed_event(&state, &started.task_id, "Connection is closed".into())
+        let event = mark_task_failed_event(&state, &started.task_id, &connection_closed())
             .await
             .unwrap();
 
@@ -5297,6 +5371,7 @@ mod tests {
             total: None,
             estimated_progress: None,
             message: None,
+            notice: None,
         };
 
         let event = progress_event_for_keys(
@@ -5325,6 +5400,7 @@ mod tests {
             total: None,
             estimated_progress: None,
             message: None,
+            notice: None,
         };
 
         let event = progress_event_for_keys(
@@ -5441,16 +5517,20 @@ mod tests {
             "batch_delete".into(),
         )
         .await;
-        mark_task_failed(&state, &failed.task_id, "delete failed".into())
-            .await
-            .unwrap();
+        mark_task_failed(
+            &state,
+            &failed.task_id,
+            &AppError::TaskFailed("delete failed".into()),
+        )
+        .await
+        .unwrap();
         let after_failed_progress = mark_task_progress(&state, &failed.task_id, 10, 8, 2, Some(20))
             .await
             .unwrap();
         assert_eq!(after_failed_progress.status, TaskStatus::Failed);
         assert_eq!(
-            after_failed_progress.message.as_deref(),
-            Some("delete failed")
+            failed_code(&after_failed_progress),
+            Some("redis.task_failed")
         );
         assert_eq!(after_failed_progress.processed, 0);
     }
@@ -5746,20 +5826,20 @@ mod tests {
     }
 
     #[test]
-    fn batch_delete_completed_message_only_speaks_for_the_dry_run() {
+    fn batch_delete_completed_notice_only_speaks_for_the_dry_run() {
         let progress = BatchDeleteProgress {
             processed: 12_431,
             succeeded: 0,
             failed: 0,
         };
         assert_eq!(
-            batch_delete_completed_message(progress, true).as_deref(),
-            Some("Matched 12431 keys")
+            batch_delete_completed_notice(progress, true),
+            Some(TaskNotice::Matched { keys: 12_431 })
         );
 
         // 真跑靠计数说话，不必再来一句
         assert_eq!(
-            batch_delete_completed_message(
+            batch_delete_completed_notice(
                 BatchDeleteProgress {
                     processed: 12_431,
                     succeeded: 12_400,
@@ -5772,23 +5852,29 @@ mod tests {
     }
 
     #[test]
-    fn batch_ttl_completed_message_spells_out_unchanged_keys() {
+    fn batch_ttl_completed_notice_spells_out_unchanged_keys() {
         let clean = BatchTtlProgress {
             processed: 10,
             succeeded: 10,
             failed: 0,
         };
-        assert_eq!(batch_ttl_completed_message(clean, false), None);
+        assert_eq!(batch_ttl_completed_notice(clean, false), None);
 
         let mixed = BatchTtlProgress {
             processed: 100,
             succeeded: 87,
             failed: 2,
         };
+        let notice = batch_ttl_completed_notice(mixed, false).unwrap();
         assert_eq!(
-            batch_ttl_completed_message(mixed, false).as_deref(),
-            Some("Set 87 keys, 11 unchanged, 2 failed")
+            notice,
+            TaskNotice::TtlApplied {
+                succeeded: 87,
+                unchanged: 11,
+                failed: 2,
+            }
         );
+        assert_eq!(notice.fallback(), "Set 87 keys, 11 unchanged, 2 failed");
 
         let only_unchanged = BatchTtlProgress {
             processed: 5,
@@ -5796,22 +5882,21 @@ mod tests {
             failed: 0,
         };
         assert_eq!(
-            batch_ttl_completed_message(only_unchanged, false).as_deref(),
-            Some("Set 3 keys, 2 unchanged")
+            batch_ttl_completed_notice(only_unchanged, false).map(|notice| notice.fallback()),
+            Some("Set 3 keys, 2 unchanged".into())
         );
 
         // 试算只报命中数 —— 它一个 key 都没改
         assert_eq!(
-            batch_ttl_completed_message(
+            batch_ttl_completed_notice(
                 BatchTtlProgress {
                     processed: 12_431,
                     succeeded: 0,
                     failed: 0,
                 },
                 true
-            )
-            .as_deref(),
-            Some("Matched 12431 keys")
+            ),
+            Some(TaskNotice::Matched { keys: 12_431 })
         );
     }
 
@@ -5821,26 +5906,32 @@ mod tests {
         let started =
             register_task(&state, "conn-1".into(), "local".into(), "batch_ttl".into()).await;
 
-        let snapshot = mark_batch_ttl_completed(
-            &state,
-            &started.task_id,
-            Some("Set 3 keys, 1 unchanged".into()),
-        )
-        .await
-        .unwrap();
+        let summary = TaskNotice::TtlApplied {
+            succeeded: 3,
+            unchanged: 1,
+            failed: 0,
+        };
+        let snapshot = mark_batch_ttl_completed(&state, &started.task_id, Some(summary.clone()))
+            .await
+            .unwrap();
         assert_eq!(snapshot.status, TaskStatus::Completed);
+        assert_eq!(snapshot.notice, Some(summary.clone()));
         assert_eq!(snapshot.message.as_deref(), Some("Set 3 keys, 1 unchanged"));
 
         let failed =
             register_task(&state, "conn-1".into(), "local".into(), "batch_ttl".into()).await;
-        mark_task_failed(&state, &failed.task_id, "boom".into())
-            .await
-            .unwrap();
-        let snapshot = mark_batch_ttl_completed(&state, &failed.task_id, Some("Set 3 keys".into()))
+        mark_task_failed(
+            &state,
+            &failed.task_id,
+            &AppError::TaskFailed("boom".into()),
+        )
+        .await
+        .unwrap();
+        let snapshot = mark_batch_ttl_completed(&state, &failed.task_id, Some(summary))
             .await
             .unwrap();
         assert_eq!(snapshot.status, TaskStatus::Failed);
-        assert_eq!(snapshot.message.as_deref(), Some("boom"));
+        assert_eq!(failed_code(&snapshot), Some("redis.task_failed"));
     }
 
     #[test]
@@ -5932,7 +6023,7 @@ mod tests {
         let snapshot = mark_batch_delete_completed(
             &state,
             &started.task_id,
-            Some("Matched 12431 keys".into()),
+            Some(TaskNotice::Matched { keys: 12_431 }),
         )
         .await
         .unwrap();
@@ -5951,16 +6042,20 @@ mod tests {
             "batch_delete".into(),
         )
         .await;
-        mark_task_failed(&state, &started.task_id, "delete failed".into())
-            .await
-            .unwrap();
+        mark_task_failed(
+            &state,
+            &started.task_id,
+            &AppError::TaskFailed("delete failed".into()),
+        )
+        .await
+        .unwrap();
 
         let snapshot = mark_batch_delete_completed(&state, &started.task_id, None)
             .await
             .unwrap();
 
         assert_eq!(snapshot.status, TaskStatus::Failed);
-        assert_eq!(snapshot.message.as_deref(), Some("delete failed"));
+        assert_eq!(failed_code(&snapshot), Some("redis.task_failed"));
     }
 
     #[tokio::test]
@@ -5992,16 +6087,20 @@ mod tests {
             "memory_analysis".into(),
         )
         .await;
-        mark_task_failed(&state, &started.task_id, "memory failed".into())
-            .await
-            .unwrap();
+        mark_task_failed(
+            &state,
+            &started.task_id,
+            &AppError::TaskFailed("memory failed".into()),
+        )
+        .await
+        .unwrap();
 
         let snapshot = mark_memory_analysis_completed(&state, &started.task_id)
             .await
             .unwrap();
 
         assert_eq!(snapshot.status, TaskStatus::Failed);
-        assert_eq!(snapshot.message.as_deref(), Some("memory failed"));
+        assert_eq!(failed_code(&snapshot), Some("redis.task_failed"));
     }
 
     #[tokio::test]
@@ -6025,7 +6124,6 @@ mod tests {
                 key: text_from_bytes(b"user:1"),
                 size: 2048,
             }],
-            None,
         );
 
         assert_eq!(snapshot.status, TaskStatus::Cancelled);
@@ -6051,16 +6149,20 @@ mod tests {
             "memory_analysis".into(),
         )
         .await;
-        mark_task_failed(&state, &started.task_id, "memory failed".into())
-            .await
-            .unwrap();
+        mark_task_failed(
+            &state,
+            &started.task_id,
+            &AppError::TaskFailed("memory failed".into()),
+        )
+        .await
+        .unwrap();
 
         let snapshot = mark_task_counts(&state, &started.task_id, 1, 1, 0)
             .await
             .unwrap();
 
         assert_eq!(snapshot.status, TaskStatus::Failed);
-        assert_eq!(snapshot.message.as_deref(), Some("memory failed"));
+        assert_eq!(failed_code(&snapshot), Some("redis.task_failed"));
         assert_eq!(snapshot.processed, 0);
         assert_eq!(snapshot.succeeded, 0);
         assert_eq!(snapshot.failed, 0);

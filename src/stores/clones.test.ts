@@ -17,7 +17,7 @@ vi.mock('./sessions', () => ({ useSessionsStore: () => ({ sessions: mocks.sessio
 
 const detail = (phase: CloneTaskSnapshot['phase']): CloneTaskSnapshot => ({
   taskId: 'job', sourceConnectionId: 'source', targetConnectionId: 'target', sourceName: 'Source', targetName: 'Target / db0',
-  sourceKey: textValue('key'), targetKey: textValue('copy'), phase, keyType: 'string', bytes: 1024, errorCode: null, message: phase,
+  sourceKey: textValue('key'), targetKey: textValue('copy'), phase, keyType: 'string', bytes: 1024, errorCode: null, error: null, message: phase,
 })
 let emit: (items: TaskEventItem[]) => void
 beforeEach(() => {

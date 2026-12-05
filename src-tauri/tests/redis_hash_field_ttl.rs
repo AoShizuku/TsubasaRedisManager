@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serial_test::serial;
-use tsubasa_redis_manager_lib::error::AppError;
+use tsubasa_redis_manager_lib::error::{AppError, ErrorCode};
 use tsubasa_redis_manager_lib::models::{
     ConnectionConfig, ConnectionOpened, RedisValue, TtlCondition, TtlMode,
 };
@@ -433,7 +433,10 @@ async fn field_ttls_are_set_and_removed_with_per_field_outcomes() {
         assert_eq!(a_after_persist, -1, "{port_var}");
         assert!(empty.unwrap().is_empty(), "{port_var}");
         assert!(
-            matches!(zero, Err(AppError::InvalidCommand(_))),
+            matches!(
+                zero.as_ref().map_err(AppError::code),
+                Err(ErrorCode::TtlRelativeTooShort)
+            ),
             "{port_var}: a zero TTL deletes the field and must be refused: {zero:?}"
         );
         assert_eq!(a_survives.as_deref(), Some("1"), "{port_var}");
@@ -535,7 +538,10 @@ async fn assert_new_field_gets_its_ttl(state: &AppState, id: &str, label: &str) 
     assert_eq!(old_value.as_deref(), Some("2"), "{label}");
     assert_eq!(old_at, at, "{label}: the given expiry replaces the old one");
     assert!(
-        matches!(past, Err(AppError::InvalidCommand(_))),
+        matches!(
+            past.as_ref().map_err(AppError::code),
+            Err(ErrorCode::TtlAbsoluteInPast)
+        ),
         "{label}: {past:?}"
     );
     assert_eq!(gone, None, "{label}");
@@ -599,8 +605,13 @@ async fn a_new_field_with_ttl_is_refused_without_hsetex_or_scripting() {
     let value = hget(&state, id, &key, "new").await;
     close_connection(&state, id).await.unwrap();
 
+    // 两种写法都走不通：拒绝，cause 说 Lua 脚本为什么不可用
     let payload = created.expect_err("must be refused").payload();
-    assert_eq!(payload.code, "redis.capability_unsupported");
+    assert_eq!(payload.code, "redis.hash_ttl_write_unavailable");
+    assert_eq!(
+        payload.cause.map(|cause| cause.code).as_deref(),
+        Some("redis.capability_unsupported")
+    );
     assert_eq!(
         value, None,
         "never a plain HSET that leaves a permanent field"

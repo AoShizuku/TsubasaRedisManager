@@ -867,8 +867,50 @@ export interface TaskStatusSnapshot {
    * **显示时必须带「约」字**——用 formatApproxPercent，别自己拼。
    */
   estimatedProgress: number | null
+  /**
+   * 线上是 `notice` 的英文兜底；`src/api/` 交给调用方之前换成按 `notice` 渲染的当前语言句子
+   * （`api/notices.ts`），调用方拿到的就是给人看的那句话。
+   */
   message: string | null
+  /** 完成摘要、失败原因、克隆进展。见 doc/backend/tasks.md「完成摘要与失败原因」。 */
+  notice: TaskNotice | null
 }
+
+/** 任务快照上那句话的结构化形式，Rust `models::TaskNotice` 的镜像。前端按 `kind` 出句子。 */
+export type TaskNotice =
+  /** 任务失败。只带句子（code 与 args），不带 detail。 */
+  | { kind: 'failed'; error: AppErrorPayload }
+  /** 试算：命中多少个 key（批量删除、批量 TTL）。 */
+  | { kind: 'matched'; keys: number }
+  /** 批量 TTL 有未变更或失败时。 */
+  | { kind: 'ttlApplied'; succeeded: number; unchanged: number; failed: number }
+  /** 导出有跳过（key 已不在）或失败时。 */
+  | { kind: 'exported'; succeeded: number; skipped: number; failed: number; firstFailure: TaskFailure | null }
+  /** 导入 Key 有跳过（不覆盖、已存在）或失败时。 */
+  | { kind: 'importedKeys'; succeeded: number; skipped: number; failed: number; firstFailure: TaskFailure | null }
+  /** 导入命令文件有失败时。 */
+  | { kind: 'importedCommands'; failed: number; firstFailure: TaskFailure | null }
+  /** 位图分块计数有块失败，结果不完整。 */
+  | { kind: 'bitCountIncomplete'; failed: number; chunks: number; firstFailure: TaskFailure | null }
+  /** 克隆的进展，同 `CloneTaskSnapshot` 的同名字段。 */
+  | { kind: 'clone'; phase: ClonePhase; bytes: number | null; error: AppErrorPayload | null }
+  /** 取消克隆已获准，传输还没停下。 */
+  | { kind: 'cloneCancelling' }
+
+/** 第一条失败：在哪（导入的行号、位图计数的字节区间）、为什么。 */
+export interface TaskFailure {
+  line: number | null
+  bytes: [number, number] | null
+  reason: FailureReason
+}
+
+export type FailureReason =
+  /** 外部原文（服务端回复、连接层错误），不翻译。 */
+  | { kind: 'raw'; text: string }
+  /** 我们自己判出的错误（行格式错、CLI 拦截）。 */
+  | { kind: 'error'; error: AppErrorPayload }
+  /** 命令文件里所在的事务块（MULTI）被拦下，这一行没有执行。 */
+  | { kind: 'skippedInTransaction' }
 
 export type TaskEventItem =
   | { type: 'clone'; snapshot: CloneTaskSnapshot }
@@ -911,7 +953,9 @@ export interface TaskProgressEvent {
   /** 同 TaskStatusSnapshot.estimatedProgress：0..1、单调不减、显示必须带「约」。 */
   estimatedProgress: number | null
   items: TaskEventItem[]
+  /** 同 TaskStatusSnapshot：`src/api/` 换成按 `notice` 渲染的句子。 */
   message: string | null
+  notice: TaskNotice | null
 }
 
 export interface KeyScanTaskOptions {
@@ -1005,8 +1049,8 @@ export interface ConnectionStatusEvent {
   connectionKey: string | null
   connectionName: string
   status: ConnectionStatus
-  code: string | null
-  message: string | null
+  /** `failed` 时打开连接的那个错误，同 `openConnection` 的 reject 值。 */
+  error: AppErrorPayload | null
 }
 
 export interface CommandLogEvent {
@@ -1034,11 +1078,19 @@ export interface UpdateCheckOptions {
 
 export type UpdateCheckStatus = 'available' | 'notAvailable' | 'failed' | 'notConfigured'
 
+/** `failed` 的两种原因：更新信息里没有版本号、版本号读不懂。 */
+export type UpdateCheckFailure = 'missingVersion' | 'invalidVersion'
+
 export interface UpdateCheckResult {
   status: UpdateCheckStatus
   currentVersion: string
   latestVersion: string | null
   releaseUrl: string | null
+  failure: UpdateCheckFailure | null
+  /**
+   * 线上是英文兜底；`api/native.ts` 的 `checkUpdate` 换成按 `status` 与 `failure` 出的说明，
+   * 没有要补充的（标题已经说清）时为 null。
+   */
   message: string | null
 }
 
@@ -1161,6 +1213,13 @@ export interface CloneTaskSnapshot {
   phase: ClonePhase
   bytes: number | null
   keyType: string | null
+  /** `error.code` 的简写，前端按它判「目标已存在」。 */
   errorCode: string | null
+  /** `failed` / `uncertain` 时的那个错误；其余阶段为 null。 */
+  error: AppErrorPayload | null
+  /**
+   * 线上是英文兜底；`src/api/` 换成按 `phase`（`reading` 再看 `bytes`）与 `error` 渲染的句子。
+   * 见 doc/backend/key-write.md「克隆的阶段」。
+   */
   message: string
 }

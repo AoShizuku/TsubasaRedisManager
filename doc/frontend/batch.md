@@ -159,8 +159,8 @@ Redis 红只用于品牌与危险，所以按钮颜色跟着语义走。页脚�
 
 低版本服务端收到条件 flag 直接报错，所以**在界面上置灰并说明**，不等用户点下去才报错——
 与 [backend/codec](../backend/codec.md)「归属切分」对编解码器矩阵的处理是同一条规矩。
-判断依据是会话的能力 `expireConditions`：条件区按它的 `usable` 置灰，提示原样显示它的 `reason`
-（版本太低、读不到版本、认不出的实现，文案都由后端给）。不按 `redis_version` 判——它在 Valkey 等兼容实现上
+判断依据是会话的能力 `expireConditions`：条件区按它的 `usable` 置灰，提示是它的 `reason` 的句子
+（版本太低、读不到版本、认不出的实现，判断都由后端给，`capabilityBlockedReason` 措辞）。不按 `redis_version` 判——它在 Valkey 等兼容实现上
 会判反。这一项「未知时禁用」，后端 `start_batch_ttl_task` 守同一条规则。见 [backend/capabilities](../backend/capabilities.md)。
 
 `PERSIST` 没有条件参数，选「不过期」时条件区整块禁用；后端对带条件的 `PERSIST` 同样拒绝。

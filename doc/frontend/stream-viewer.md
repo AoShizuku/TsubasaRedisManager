@@ -230,7 +230,7 @@
 - **失败与别的对话框不同**：重复释放不是无害的——「不计为失败」每次都会再减一次投递次数。只有发送前就被拒的
   （`REJECTED_BEFORE_PEL_WRITE`，什么都没发生）把错误写在对话框里、留着重试；其余一律关窗、用 `danger` 通知
   「释放没有全部完成，已重新加载待确认消息」（正文是后端的原话）并重读（`onNackFailed`）——中途失败
-  （`redis.stream_nack_partial`）、第一块超时或断线（结果未知，后端在 `message` 里写明可能已经释放）都在其中。
+  （`redis.stream_nack_partial`）、第一块超时或断线（结果未知，`redis.stream_nack_outcome_unknown`，句子写明可能已经释放）都在其中。
   用户先看到重读后的持有者（已释放的持有者为空），再自己勾没释放的，不能对着原来那批一键重试。
 
 ## 引用策略
@@ -426,7 +426,7 @@
 - 「当前长度」是对话框打开时重新取的 `XLEN`。试算只是提示，结果以返回的删除数为准。
 - 「保留条数」默认填当前长度，即**默认不删**：危险的数字要用户自己填。
 - `MINID` 的阈值接受 `<ms>` 或 `<ms>-<seq>`（`parseMinId`），只写毫秒时服务端按 `<ms>-0` 处理；该 ID 本身保留。
-- `MINID` 依赖能力 `xtrimMinId`：不可用时该选项置灰，提示原样用后端的 `reason`，
+- `MINID` 依赖能力 `xtrimMinId`：不可用时该选项置灰，提示是后端 `reason` 的句子（`capabilityBlockedReason`），
   见 [backend/capabilities](../backend/capabilities.md)「功能入口守卫」。
 - 「消费组里的引用」一节：能力 `streamRefPolicy` 可用时是策略单选（`entryRefPolicies()`，默认 `keepRef`，见「引用策略」），
   不可用时只写后端的 `reason`、不发策略。选 `acked` 时 `MAXLEN` 的试算只能给上限（同近似模式），试算句后面说明

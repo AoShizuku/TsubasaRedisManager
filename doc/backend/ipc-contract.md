@@ -205,6 +205,19 @@ ID 只收完整的 `<ms>-<seq>`：`-` / `+` 这类区间端点会取到别的条
 - `AppFault.message` 与 `text`（句子 + `common.withDetail` + `detail`）**在构造时**按当前语言定型：已经弹出的错误、
   记在状态里的错误保持产生时的语言。
 
+### 其余给人看的字段
+
+同一条规矩：后端给结构，前端出句子。几个快照上还留着 `message` 字段，线上是英文兜底，`src/api/` 交给调用方之前
+换成当前语言的句子（`api/notices.ts`），调用方读到的就是要显示的那句话：
+
+| 字段 | 结构 | 换句子的地方 |
+|---|---|---|
+| `TaskStatusSnapshot` / `TaskProgressEvent` 的 `message` | `notice`（`TaskNotice`），见 [tasks](tasks.md)「完成摘要与失败原因」 | `getTaskStatus`、`cancelTask`、`setTaskPaused`、`onTaskProgress` |
+| `CloneTaskSnapshot.message` | `phase`、`bytes`、`error`，见 [key-write](key-write.md)「克隆的阶段」 | `getCloneTask`、`onTaskProgress` 里的克隆条目 |
+| `UpdateCheckResult.message` | `status` 与 `failure`（`missingVersion` / `invalidVersion`） | `checkUpdate`；标题已经说清时为 null |
+
+`ConnectionStatusEvent` 在 `failed` 时带 `error`（打开连接的那个 `AppErrorPayload`），前端照错误处理。
+
 ## Hash 字段 TTL
 
 Redis 7.4 / Valkey 9 起 Hash 字段可以各有过期时间。下面三件事都只在能力 `hashFieldTtl` 可用时开放

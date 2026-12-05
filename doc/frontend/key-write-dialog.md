@@ -74,7 +74,7 @@
 - **源只读不阻止克隆**——读源不需要写权限。**目标只读以实际目标会话的 `readonly` 为准**，不从连接配置推断；
   目标会话尚未打开时，提交时先 `openDb` 再判。见 [backend/sessions](../backend/sessions.md)「只读属于会话」。
 - **脚本能力同理。** 新建是目标上的一个脚本，克隆的快照在源上、恢复在目标上，所以新建查目标、克隆查两端的
-  能力 `scripting`；不可用时横幅原样显示后端的 `reason`、提交按钮置灰。目标会话尚未打开时查不到，
+  能力 `scripting`；不可用时横幅显示后端 `reason` 的句子（`capabilityBlockedReason`）、提交按钮置灰。目标会话尚未打开时查不到，
   由后端入口的同一条守卫拦。见 [backend/capabilities](../backend/capabilities.md)「功能入口守卫」。
 
 ## 提交与结果

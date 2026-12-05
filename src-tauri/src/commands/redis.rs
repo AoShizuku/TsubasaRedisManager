@@ -1,4 +1,4 @@
-use crate::error::{AppResult, ErrorCode};
+use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{
     BatchDeleteTaskOptions, BatchTtlTaskOptions, CommandLogEvent, CommandResult, ConnectionConfig,
     ConnectionOpened, ConnectionStatusEvent, ExportKeysTaskOptions, ImportKeysTaskOptions,
@@ -102,7 +102,6 @@ pub async fn redis_open_stored_connection(
             &connection_name,
             "connecting",
             None,
-            None,
         ),
     );
 
@@ -117,13 +116,11 @@ pub async fn redis_open_stored_connection(
                     &opened.connection_name,
                     "ready",
                     None,
-                    None,
                 ),
             );
             Ok(opened)
         }
         Err(err) => {
-            let payload = err.payload();
             emit_connection_status(
                 &app,
                 connection_status_event(
@@ -131,8 +128,7 @@ pub async fn redis_open_stored_connection(
                     Some(&connection_key),
                     &connection_name,
                     "failed",
-                    Some(&payload.code),
-                    Some(&payload.message),
+                    Some(&err),
                 ),
             );
             Err(err)
@@ -157,14 +153,7 @@ pub async fn redis_close_connection(
     crate::services::connection::close_connection(state.inner(), &connection_id).await?;
     emit_connection_status(
         &app,
-        connection_status_event(
-            Some(&connection_id),
-            None,
-            &connection_name,
-            "closed",
-            None,
-            None,
-        ),
+        connection_status_event(Some(&connection_id), None, &connection_name, "closed", None),
     );
     Ok(())
 }
@@ -1102,16 +1091,14 @@ fn connection_status_event(
     connection_key: Option<&str>,
     connection_name: &str,
     status: &str,
-    code: Option<&str>,
-    message: Option<&str>,
+    error: Option<&AppError>,
 ) -> ConnectionStatusEvent {
     ConnectionStatusEvent {
         connection_id: connection_id.map(str::to_string),
         connection_key: connection_key.map(str::to_string),
         connection_name: connection_name.to_string(),
         status: status.to_string(),
-        code: code.map(str::to_string),
-        message: message.map(str::to_string),
+        error: error.map(AppError::payload),
     }
 }
 
@@ -1169,6 +1156,7 @@ async fn emit_command_log(
 #[cfg(test)]
 mod tests {
     use super::{connection_status_event, summarize_cli_for_log};
+    use crate::error::AppError;
 
     #[test]
     fn summarizes_cli_args_for_command_log() {
@@ -1185,8 +1173,7 @@ mod tests {
             Some("stored-1"),
             "Production Redis",
             "failed",
-            Some("redis.connection_failed"),
-            Some("Connection failed"),
+            Some(&AppError::RedisConnectionFailed("refused".into())),
         );
         let serialized = serde_json::to_value(&event).unwrap();
 
@@ -1194,8 +1181,12 @@ mod tests {
         assert_eq!(event.connection_key.as_deref(), Some("stored-1"));
         assert_eq!(event.connection_name, "Production Redis");
         assert_eq!(event.status, "failed");
-        assert_eq!(event.code.as_deref(), Some("redis.connection_failed"));
-        assert_eq!(event.message.as_deref(), Some("Connection failed"));
+        let error = event
+            .error
+            .as_ref()
+            .expect("a failed event carries the error");
+        assert_eq!(error.code, "redis.connection_failed");
+        assert_eq!(error.detail.as_deref(), Some("refused"));
         assert!(serialized.get("connectionId").is_some());
         assert!(serialized.get("connectionKey").is_some());
         assert!(serialized.get("connection_id").is_none());

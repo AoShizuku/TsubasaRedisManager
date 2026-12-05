@@ -1,6 +1,6 @@
 # 新建与克隆
 
-覆盖：`src-tauri/src/services/key_write.rs`、`src-tauri/src/services/clone_task.rs`、`src-tauri/src/services/connection.rs`（`open_transfer_runtime`）、`src-tauri/src/services/task.rs`（`cancel_task` 的克隆分支）、`src-tauri/src/models.rs`（`ClonePhase`、`CloneTaskSnapshot`、`TaskEventItem::Clone`）
+覆盖：`src-tauri/src/services/key_write.rs`、`src-tauri/src/services/clone_task.rs`、`src-tauri/src/services/connection.rs`（`open_transfer_runtime`）、`src-tauri/src/services/task.rs`（`cancel_task` 的克隆分支）、`src-tauri/src/models.rs`（`ClonePhase`、`CloneTaskSnapshot`、`TaskEventItem::Clone`）、`src/api/notices.ts`（`cloneText`）
 
 两条写路径，共同的底线是**不覆盖**、**不经过查看器**。对话框与克隆结果的消费见
 [frontend/key-write-dialog](../frontend/key-write-dialog.md)。
@@ -101,13 +101,33 @@ e2e：`tests/redis_key_write.rs` 的 `denied_ttl_does_not_leave_a_permanent_key_
 - 克隆详情另存一张表（`AppState::clone_tasks`），`redis_get_clone_task` 读它，作为权威快照，
   前端靠它兜底事件丢失与「事件早于订阅」的竞态。
 
+### 克隆的阶段
+
+后端只记事实：`phase`、`bytes`（读到快照后才有）、`error`（`failed` / `uncertain` 时的那个错误，`error_code` 是它的
+code 的简写，前端按它判「目标已存在」）。说明文字由前端出（`api/notices.ts` 的 `cloneText`），`message` 只是英文兜底：
+
+| 阶段 | 说明 |
+|---|---|
+| `queued` | 等待传输队列 |
+| `connecting` | 正在连接并检查目标 |
+| `reading`，`bytes` 为空 | 正在读取完整快照 |
+| `reading`，`bytes` 非空 | 快照已读取，准备写入目标 |
+| `restoring` | 正在写入目标，等待服务器确认 |
+| `completed` | 已克隆 Key |
+| `cancelled` | 已取消克隆，目标未写入（不带 `error`：取消不是错误） |
+| `failed` / `uncertain` | 那个错误的整句（含 detail） |
+
+任务快照上同一件事是 `TaskNotice::Clone`（字段同上）；取消请求获准、传输还没停下时是 `TaskNotice::CloneCancelling`
+（「正在取消克隆，目标尚未写入」），见 [tasks](tasks.md)「完成摘要与失败原因」。
+
 **取消与进入提交在任务注册表的同一把锁下裁决**：`Run::commit` 在 `state.tasks` 的锁内检查取消标志并置
 `committing`；`cancel_task` 在同一把锁内看到 `committing` 就拒绝。
 
 - **取消获准 ⇒ 目标一定没被写。** 排队、连接、读取阶段都套着 `cancellable`，取消标志一置位就停下，
-  报 `cancelled`，消息写明「目标尚未写入」。取消请求本身不把任务直接标成已取消，要等传输真的停下才报。
-- **进入 `restoring` 后拒绝取消**，等待实际回包。
-- 提交之后的通信中断或超时单独标为 **`uncertain`**（`outcome_unknown`），不能误报 `cancelled`，
+  报 `cancelled`，说明写明「目标未写入」。取消请求本身不把任务直接标成已取消，要等传输真的停下才报。
+- **进入 `restoring` 后拒绝取消**（`redis.clone_committing`），等待实际回包。
+- 提交之后的通信中断或超时单独标为 **`uncertain`**（`redis.key_outcome_unknown` 是响应超时，
+  `redis.key_outcome_interrupted` 是连接中断），不能误报 `cancelled`，
   也不能说「未写入」——请求可能已经执行。**不自动重试**；界面提供严格的 `EXISTS` 核对。
 - 提交之前的阶段超时是 `failed`（`read_timeout`），这时可以确定目标未写入。
 

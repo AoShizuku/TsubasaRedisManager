@@ -48,7 +48,7 @@ pub type ErrorArgs = BTreeMap<String, ErrorArg>;
 
 /// `AppError` 落到前端的样子。界面上的句子由前端按 `code` 与 `args` 出，见
 /// doc/backend/ipc-contract.md「错误」。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppErrorPayload {
     pub code: String,
@@ -60,6 +60,15 @@ pub struct AppErrorPayload {
     /// 引起这个错误的错误（Stream 中途失败的那一块、挡住写法的能力）。前端把它渲染成 detail。
     pub cause: Option<Box<AppErrorPayload>>,
     pub recoverable: bool,
+}
+
+impl AppErrorPayload {
+    /// 只留句子（`code` 与 `args`），去掉 `detail` 与 `cause`：进任务摘要的失败原因不回显外部原文。
+    pub fn sentence_only(mut self) -> Self {
+        self.detail = None;
+        self.cause = None;
+        self
+    }
 }
 
 /// CLI 拒绝一条命令的理由。句子在前端词典（`redis.cli_command_rejected` 按 `rule` 取），

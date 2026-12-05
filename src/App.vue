@@ -21,6 +21,8 @@ import { useSidebarWidth } from '@/components/shell/useSidebarWidth'
 import { useShortcuts } from '@/components/shell/useShortcuts'
 import { loadMonaco } from '@/lib/monacoLoader'
 import { onCapabilityChange, onConnectionStatus, type UnlistenFn } from '@/api/events'
+import { AppFault } from '@/api/invoke'
+import { t } from '@/i18n'
 import { useConnectionsStore } from '@/stores/connections'
 import { useSessionsStore } from '@/stores/sessions'
 import { useTasksStore } from '@/stores/tasks'
@@ -63,7 +65,7 @@ onMounted(async () => {
     await tasks.start()
     unlistenStatus = await onConnectionStatus((event) => {
       if (event.status !== 'failed') return
-      ui.notify('danger', `${event.connectionName} 连接失败`, event.message)
+      ui.notify('danger', t.shell.connectionFailed(event.connectionName), event.error && new AppFault(event.error).message)
     })
     // 失败本身由触发它的那次操作报（redis.capability_unsupported），这里只让界面随之置灰
     unlistenCapability = await onCapabilityChange((event) => sessions.applyCapabilityChange(event))

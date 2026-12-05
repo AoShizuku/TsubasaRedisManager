@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::error::AppErrorPayload;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionConfig {
@@ -195,8 +197,8 @@ pub struct ConnectionStatusEvent {
     pub connection_key: Option<String>,
     pub connection_name: String,
     pub status: String,
-    pub code: Option<String>,
-    pub message: Option<String>,
+    /// `failed` 时打开连接的那个错误，同 `redis_open_connection` 的 reject 值；前端按它出句子。
+    pub error: Option<AppErrorPayload>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -322,7 +324,9 @@ pub struct TaskStatusSnapshot {
     /// `None`，前端据此不显示百分比。**显示时必须带「约」字** ——
     /// rehash 抖动、DBSIZE 脱节都会让它失真，这是文档的硬要求。
     pub estimated_progress: Option<f64>,
+    /// `notice` 的英文兜底，日志用；界面上的句子由前端按 `notice` 出。
     pub message: Option<String>,
+    pub notice: Option<TaskNotice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -341,7 +345,190 @@ pub struct TaskProgressEvent {
     /// 单调不减、显示必须带「约」。
     pub estimated_progress: Option<f64>,
     pub items: Vec<TaskEventItem>,
+    /// 同 `TaskStatusSnapshot`：英文兜底与结构化的那句话。
     pub message: Option<String>,
+    pub notice: Option<TaskNotice>,
+}
+
+/// 任务快照上那句给人看的话：完成摘要、失败原因、克隆的进展。
+/// 前端按 `kind` 出句子（`src/i18n/*/tasks.ts`），`fallback` 是它的英文兜底。
+/// 见 doc/backend/tasks.md「完成摘要与失败原因」。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum TaskNotice {
+    /// 任务失败。只带句子不带 `detail`：命令文件导入时 detail 可能回显命令原文。
+    Failed { error: AppErrorPayload },
+    /// 试算：命中多少个 key（批量删除、批量 TTL）。
+    Matched { keys: u64 },
+    /// 批量 TTL 有未变更或失败时。「未变更」是第三态，见「进度口径」。
+    TtlApplied {
+        succeeded: u64,
+        unchanged: u64,
+        failed: u64,
+    },
+    /// 导出有跳过（key 已经不在了）或失败时。
+    Exported {
+        succeeded: u64,
+        skipped: u64,
+        failed: u64,
+        first_failure: Option<TaskFailure>,
+    },
+    /// 导入 Key 有跳过（不覆盖、目标已存在）或失败时。
+    ImportedKeys {
+        succeeded: u64,
+        skipped: u64,
+        failed: u64,
+        first_failure: Option<TaskFailure>,
+    },
+    /// 导入命令文件有失败时。
+    ImportedCommands {
+        failed: u64,
+        first_failure: Option<TaskFailure>,
+    },
+    /// 位图分块计数有块失败，结果不完整。
+    BitCountIncomplete {
+        failed: u64,
+        chunks: u64,
+        first_failure: Option<TaskFailure>,
+    },
+    /// 克隆的进展，与 `CloneTaskSnapshot` 的同名字段一致。
+    Clone {
+        phase: ClonePhase,
+        bytes: Option<u64>,
+        error: Option<AppErrorPayload>,
+    },
+    /// 取消克隆已获准，传输还没停下。
+    CloneCancelling,
+}
+
+/// 第一条失败：在哪、为什么。进完成摘要，后面的失败只计数。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskFailure {
+    /// 导入：文件里的行号，从 1 起。
+    pub line: Option<u64>,
+    /// 位图计数：失败那一块的字节区间（含两端）。
+    pub bytes: Option<[u64; 2]>,
+    pub reason: FailureReason,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FailureReason {
+    /// 外部原文：服务端的回复（`BUSYKEY …`、`ERR DUMP payload version or checksum are wrong`）
+    /// 或连接层的错误。不翻译，截断到一行。
+    Raw { text: String },
+    /// 我们自己判出的错误（行格式错、CLI 拦截、命令无效）。命令文件里的不带 detail，不回显命令原文。
+    Error { error: AppErrorPayload },
+    /// 命令文件里所在的事务块（`MULTI`）被拦下，这一行没有执行。
+    SkippedInTransaction,
+}
+
+impl FailureReason {
+    fn fallback(&self) -> String {
+        match self {
+            FailureReason::Raw { text } => text.clone(),
+            FailureReason::Error { error } => error.message.clone(),
+            FailureReason::SkippedInTransaction => {
+                "its transaction block (MULTI) was blocked, so this line did not run".into()
+            }
+        }
+    }
+}
+
+impl TaskFailure {
+    fn fallback(&self) -> String {
+        let reason = self.reason.fallback();
+        match (self.line, self.bytes) {
+            (Some(line), _) => format!("line {line}: {reason}"),
+            (None, Some([start, end])) => format!("bytes {start}-{end}: {reason}"),
+            (None, None) => reason,
+        }
+    }
+}
+
+impl TaskNotice {
+    /// 英文兜底：快照的 `message`。
+    pub fn fallback(&self) -> String {
+        let with_failure = |summary: String, failure: &Option<TaskFailure>| match failure {
+            Some(failure) => format!("{summary}: {}", failure.fallback()),
+            None => summary,
+        };
+        let parts = |items: &[(u64, &str)]| {
+            items
+                .iter()
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, what)| format!("{n} {what}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match self {
+            TaskNotice::Failed { error } => error.message.clone(),
+            TaskNotice::Matched { keys } => format!("Matched {keys} keys"),
+            TaskNotice::TtlApplied {
+                succeeded,
+                unchanged,
+                failed,
+            } => format!(
+                "Set {succeeded} keys, {}",
+                parts(&[(*unchanged, "unchanged"), (*failed, "failed")])
+            ),
+            TaskNotice::Exported {
+                succeeded,
+                skipped,
+                failed,
+                first_failure,
+            } => with_failure(
+                format!(
+                    "Exported {succeeded} keys, {}",
+                    parts(&[(*skipped, "skipped (no longer exist)"), (*failed, "failed")])
+                ),
+                first_failure,
+            ),
+            TaskNotice::ImportedKeys {
+                succeeded,
+                skipped,
+                failed,
+                first_failure,
+            } => with_failure(
+                format!(
+                    "Imported {succeeded} keys, {}",
+                    parts(&[(*skipped, "skipped (already exist)"), (*failed, "failed")])
+                ),
+                first_failure,
+            ),
+            TaskNotice::ImportedCommands {
+                failed,
+                first_failure,
+            } => with_failure(
+                format!("Imported commands with {failed} failed commands"),
+                first_failure,
+            ),
+            TaskNotice::BitCountIncomplete {
+                failed,
+                chunks,
+                first_failure,
+            } => with_failure(
+                format!("{failed} of {chunks} chunks failed, the count is incomplete"),
+                first_failure,
+            ),
+            TaskNotice::Clone {
+                phase,
+                bytes,
+                error,
+            } => match (phase, error) {
+                (ClonePhase::Failed | ClonePhase::Uncertain, Some(error)) => error.message.clone(),
+                _ => phase.fallback(bytes.is_some()).into(),
+            },
+            TaskNotice::CloneCancelling => {
+                "Cancelling the clone; the target has not been written".into()
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -401,6 +588,23 @@ pub enum ClonePhase {
     Uncertain,
 }
 
+impl ClonePhase {
+    /// 阶段的英文兜底。`Reading` 读完快照（有了字节数）是另一句。
+    pub fn fallback(self, snapshot_read: bool) -> &'static str {
+        match self {
+            ClonePhase::Queued => "Waiting for the transfer queue",
+            ClonePhase::Connecting => "Connecting and checking the target",
+            ClonePhase::Reading if snapshot_read => "Snapshot read; preparing to write the target",
+            ClonePhase::Reading => "Reading the full snapshot",
+            ClonePhase::Restoring => "Writing the target; waiting for the server to confirm",
+            ClonePhase::Completed => "Key cloned",
+            ClonePhase::Cancelled => "Clone cancelled; the target was not written",
+            ClonePhase::Failed => "Clone failed",
+            ClonePhase::Uncertain => "The clone result is unknown; check the target key",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CloneTaskSnapshot {
@@ -414,7 +618,11 @@ pub struct CloneTaskSnapshot {
     pub phase: ClonePhase,
     pub bytes: Option<u64>,
     pub key_type: Option<String>,
+    /// `error.code` 的简写，前端按它判「目标已存在」。
     pub error_code: Option<String>,
+    /// `failed` / `uncertain` 时的那个错误；其余阶段为空。
+    pub error: Option<AppErrorPayload>,
+    /// 英文兜底；界面上的句子由前端按 `phase`（`reading` 再看 `bytes`）与 `error` 出。
     pub message: String,
 }
 
@@ -581,6 +789,16 @@ pub enum UpdateCheckStatus {
     NotConfigured,
 }
 
+/// `failed` 的两种原因。
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateCheckFailure {
+    /// 更新信息里没有版本号。
+    MissingVersion,
+    /// 更新信息里的版本号读不懂。
+    InvalidVersion,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateCheckResult {
@@ -588,6 +806,8 @@ pub struct UpdateCheckResult {
     pub current_version: String,
     pub latest_version: Option<String>,
     pub release_url: Option<String>,
+    pub failure: Option<UpdateCheckFailure>,
+    /// 英文兜底；界面上的说明由前端按 `status` 与 `failure` 出。
     pub message: Option<String>,
 }
 
@@ -597,4 +817,76 @@ pub struct ProtoFile {
     pub path: String,
     pub name: String,
     pub content: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 前端按这个形状出句子（`ipc.ts` 的 `TaskNotice`），字段名对不上就只剩英文兜底。
+    #[test]
+    fn task_notices_serialize_in_the_shape_ipc_ts_mirrors() {
+        let notice = TaskNotice::ImportedKeys {
+            succeeded: 3,
+            skipped: 1,
+            failed: 1,
+            first_failure: Some(TaskFailure {
+                line: Some(7),
+                bytes: None,
+                reason: FailureReason::Raw {
+                    text: "ERR DUMP payload version or checksum are wrong".into(),
+                },
+            }),
+        };
+        assert_eq!(
+            serde_json::to_value(&notice).unwrap(),
+            serde_json::json!({
+                "kind": "importedKeys",
+                "succeeded": 3,
+                "skipped": 1,
+                "failed": 1,
+                "firstFailure": {
+                    "line": 7,
+                    "bytes": null,
+                    "reason": {
+                        "kind": "raw",
+                        "text": "ERR DUMP payload version or checksum are wrong"
+                    }
+                }
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(TaskNotice::BitCountIncomplete {
+                failed: 1,
+                chunks: 4,
+                first_failure: Some(TaskFailure {
+                    line: None,
+                    bytes: Some([0, 1_048_575]),
+                    reason: FailureReason::SkippedInTransaction,
+                }),
+            })
+            .unwrap()["firstFailure"],
+            serde_json::json!({
+                "line": null,
+                "bytes": [0, 1_048_575],
+                "reason": { "kind": "skippedInTransaction" }
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(TaskNotice::CloneCancelling).unwrap(),
+            serde_json::json!({ "kind": "cloneCancelling" })
+        );
+    }
+
+    #[test]
+    fn clone_phases_have_english_fallbacks() {
+        assert_eq!(
+            ClonePhase::Reading.fallback(false),
+            "Reading the full snapshot"
+        );
+        assert_eq!(
+            ClonePhase::Reading.fallback(true),
+            "Snapshot read; preparing to write the target"
+        );
+    }
 }

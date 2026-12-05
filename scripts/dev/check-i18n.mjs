@@ -27,9 +27,6 @@ const HAN = /[㐀-鿿豈-﫿　-〿！-～]/
  */
 const PENDING = new Set([
   // 后端结构化
-  'src-tauri/src/services/clone_task.rs',
-  'src-tauri/src/services/task.rs',
-  'src/App.vue',
 
   // sidebar 与 Key 浏览器
 

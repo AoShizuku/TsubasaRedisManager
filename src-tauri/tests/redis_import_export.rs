@@ -19,7 +19,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tsubasa_redis_manager_lib::error::{AppError, CliRejection};
-use tsubasa_redis_manager_lib::models::{ConnectionConfig, RedisValue};
+use tsubasa_redis_manager_lib::models::{ConnectionConfig, FailureReason, RedisValue, TaskFailure};
 use tsubasa_redis_manager_lib::services::cli::SessionStateRule;
 use tsubasa_redis_manager_lib::services::connection::{
     close_connection, execute_cli, open_connection,
@@ -429,7 +429,7 @@ async fn run(
         .map_err(|err| err.to_string())
 }
 
-fn completed_with_reason(end: TransferEnd) -> (TransferCounts, Option<String>) {
+fn completed_with_reason(end: TransferEnd) -> (TransferCounts, Option<TaskFailure>) {
     match end {
         TransferEnd::Completed {
             counts,
@@ -731,8 +731,14 @@ async fn import_failures_carry_the_line_number_and_the_server_reason() {
     assert_eq!(restored_corrupt, None);
     // 行号 + 服务端原文（错误码按线上的拼法，不是 redis-rs 的 `ResponseError:`）
     assert_eq!(
-        first_failure.as_deref(),
-        Some("line 3: ERR DUMP payload version or checksum are wrong")
+        first_failure,
+        Some(TaskFailure {
+            line: Some(3),
+            bytes: None,
+            reason: FailureReason::Raw {
+                text: "ERR DUMP payload version or checksum are wrong".into()
+            },
+        })
     );
 }
 
@@ -818,8 +824,12 @@ RPUSH {} a b
     .payload();
     assert_eq!(rejection.code, "redis.cli_command_rejected");
     assert_eq!(
-        first_failure.as_deref(),
-        Some(format!("line 3: {}", rejection.message).as_str()),
+        first_failure,
+        Some(TaskFailure {
+            line: Some(3),
+            bytes: None,
+            reason: FailureReason::Error { error: rejection },
+        }),
         "the summary should carry the line number and the rejection reason"
     );
     assert_eq!(
@@ -902,8 +912,12 @@ SET {} 1
     }
     .payload();
     assert_eq!(
-        first_failure.as_deref(),
-        Some(format!("line 1: {}", rejection.message).as_str())
+        first_failure,
+        Some(TaskFailure {
+            line: Some(1),
+            bytes: None,
+            reason: FailureReason::Error { error: rejection },
+        })
     );
     assert_eq!(
         present,

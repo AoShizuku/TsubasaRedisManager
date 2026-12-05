@@ -1,4 +1,4 @@
-use crate::models::{ProtoFile, UpdateCheckResult, UpdateCheckStatus};
+use crate::models::{ProtoFile, UpdateCheckFailure, UpdateCheckResult, UpdateCheckStatus};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;
@@ -32,6 +32,7 @@ pub fn update_result_not_configured(current_version: &str) -> UpdateCheckResult 
         current_version: current_version.to_string(),
         latest_version: None,
         release_url: None,
+        failure: None,
         message: Some("Update check endpoint is not configured".into()),
     }
 }
@@ -60,6 +61,7 @@ pub fn update_result_from_json(
             current_version: current_version.to_string(),
             latest_version: None,
             release_url,
+            failure: Some(UpdateCheckFailure::MissingVersion),
             message: Some("Update metadata did not include a version".into()),
         });
     };
@@ -72,6 +74,7 @@ pub fn update_result_from_json(
             current_version: current_version.to_string(),
             latest_version: Some(latest_version),
             release_url,
+            failure: Some(UpdateCheckFailure::InvalidVersion),
             message: Some("Update metadata included an invalid version".into()),
         });
     };
@@ -87,6 +90,7 @@ pub fn update_result_from_json(
         current_version: current_version.to_string(),
         latest_version: Some(latest_version),
         release_url,
+        failure: None,
         message: None,
     })
 }

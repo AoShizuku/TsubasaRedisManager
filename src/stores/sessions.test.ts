@@ -243,6 +243,7 @@ function taskEvent(taskId: string, keys: string[], status: TaskStatus = 'progres
     estimatedProgress: null,
     items: keys.map((key) => ({ type: 'key' as const, key: textValue(key), keyType: 'string', ttl: null })),
     message: null,
+    notice: null,
   }
 }
 
@@ -259,6 +260,7 @@ function cancelledSnapshot(taskId: string): TaskStatusSnapshot {
     total: null,
     estimatedProgress: null,
     message: null,
+    notice: null,
   }
 }
 

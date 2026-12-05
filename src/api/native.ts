@@ -1,5 +1,6 @@
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { call } from './invoke'
+import { localizeUpdateCheck } from './notices'
 import type {
   CodecDecodeOptions,
   CodecDecodeResult,
@@ -88,8 +89,9 @@ export function getFonts(): Promise<string[]> {
   return call('native_get_fonts')
 }
 
-export function checkUpdate(options: UpdateCheckOptions): Promise<UpdateCheckResult> {
-  return call('native_check_update', { options })
+/** `message` 换成按 `status` 与 `failure` 出的说明（`notices.ts`）。 */
+export async function checkUpdate(options: UpdateCheckOptions): Promise<UpdateCheckResult> {
+  return localizeUpdateCheck(await call<UpdateCheckResult>('native_check_update', { options }))
 }
 
 export function readProtoFiles(paths: string[]): Promise<ProtoFile[]> {

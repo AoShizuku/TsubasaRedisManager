@@ -1,4 +1,5 @@
 import { call } from './invoke'
+import { localizeCloneSnapshot, localizeTaskSnapshot } from './notices'
 import { keyIdBase64, type KeyId } from '@/lib/redisKey'
 import type {
   BitposResult,
@@ -93,8 +94,9 @@ export function startCloneKey(sourceConnectionId: string, targetConnectionId: st
   return call('redis_start_clone_key', { sourceConnectionId, targetConnectionId, sourceKeyBase64: keyIdBase64(sourceKey), targetKeyBase64: keyIdBase64(targetKey), expiry })
 }
 
-export function getCloneTask(taskId: string): Promise<CloneTaskSnapshot> {
-  return call('redis_get_clone_task', { taskId })
+/** `message` 换成按 `phase` 与 `error` 出的句子（`notices.ts`）。 */
+export async function getCloneTask(taskId: string): Promise<CloneTaskSnapshot> {
+  return localizeCloneSnapshot(await call<CloneTaskSnapshot>('redis_get_clone_task', { taskId }))
 }
 
 /**
@@ -679,12 +681,14 @@ export function getServerMemory(connectionId: string): Promise<ServerMemory> {
 
 /* ── 任务 ─────────────────────────────────────────────── */
 
-export function cancelTask(taskId: string): Promise<TaskStatusSnapshot> {
-  return call('redis_cancel_task', { taskId })
+/* 任务快照的 `message` 一律换成按 `notice` 出的句子（`notices.ts`）。 */
+
+export async function cancelTask(taskId: string): Promise<TaskStatusSnapshot> {
+  return localizeTaskSnapshot(await call<TaskStatusSnapshot>('redis_cancel_task', { taskId }))
 }
 
-export function getTaskStatus(taskId: string): Promise<TaskStatusSnapshot> {
-  return call('redis_get_task_status', { taskId })
+export async function getTaskStatus(taskId: string): Promise<TaskStatusSnapshot> {
+  return localizeTaskSnapshot(await call<TaskStatusSnapshot>('redis_get_task_status', { taskId }))
 }
 
 /**
@@ -692,8 +696,8 @@ export function getTaskStatus(taskId: string): Promise<TaskStatusSnapshot> {
  * 暂停是运行时标志而不是新的任务状态 —— 返回的快照 status 不会因此改变，
  * 恢复后任务从当前游标继续。见 doc/backend/tasks.md「扫到底的扫描任务」。
  */
-export function setTaskPaused(taskId: string, paused: boolean): Promise<TaskStatusSnapshot> {
-  return call('redis_set_task_paused', { taskId, paused })
+export async function setTaskPaused(taskId: string, paused: boolean): Promise<TaskStatusSnapshot> {
+  return localizeTaskSnapshot(await call<TaskStatusSnapshot>('redis_set_task_paused', { taskId, paused }))
 }
 
 /**

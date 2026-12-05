@@ -1,4 +1,5 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { localizeTaskEvent } from './notices'
 import type {
   CapabilityChangeEvent,
   CommandLogEvent,
@@ -20,11 +21,12 @@ export const CHANNEL = {
 /**
  * 任务进度是唯一的高频频道：Monitor 每秒可能上千条。
  * 订阅方必须自己做节流或缓冲，不要在回调里直接触发重渲染。
+ * `message` 交出去之前换成当前语言的句子（`notices.ts`）。
  */
 export function onTaskProgress(
   handler: (event: TaskProgressEvent) => void,
 ): Promise<UnlistenFn> {
-  return listen<TaskProgressEvent>(CHANNEL.taskProgress, (e) => handler(e.payload))
+  return listen<TaskProgressEvent>(CHANNEL.taskProgress, (e) => handler(localizeTaskEvent(e.payload)))
 }
 
 export function onConnectionStatus(

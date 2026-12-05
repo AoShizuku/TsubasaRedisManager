@@ -44,6 +44,7 @@ function taskEvent(taskId: string, status: TaskStatus, keys: string[] = []): Tas
     estimatedProgress: null,
     items: keys.map((key) => ({ type: 'key' as const, key: textValue(key), keyType: 'string', ttl: null })),
     message: null,
+    notice: null,
   }
 }
 
@@ -60,6 +61,7 @@ function snapshot(taskId: string, status: TaskStatus): TaskStatusSnapshot {
     total: null,
     estimatedProgress: null,
     message: null,
+    notice: null,
   }
 }
 

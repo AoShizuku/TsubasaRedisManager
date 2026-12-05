@@ -1,7 +1,8 @@
 //! 单 Key 克隆：有界后台传输、独占连接、目标时钟校准与不可取消的提交阶段。
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{
-    ClonePhase, CloneTaskSnapshot, ConnectionConfig, TaskEventItem, TaskStarted, TaskStatus,
+    ClonePhase, CloneTaskSnapshot, ConnectionConfig, TaskEventItem, TaskNotice, TaskStarted,
+    TaskStatus,
 };
 use crate::services::capabilities::{self, CapabilityId};
 use crate::services::executor::PipelineTarget;
@@ -24,6 +25,17 @@ static TRANSFER_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new
 // 事件注入留在命令层，使无窗口集成测试不链接 WebView 的窗口消息入口。
 pub type CloneEventSink = Arc<dyn Fn(crate::models::TaskProgressEvent) + Send + Sync>;
 const STAGE_TIMEOUT: Duration = Duration::from_secs(300);
+/// 取消在提交之前获准时 `TaskCancelled` 的说明。克隆的 `cancelled` 阶段不带错误，前端看不到它。
+const TARGET_NOT_WRITTEN: &str = "the target was not written";
+
+/// 克隆的进展，任务快照与克隆快照说的是同一件事。
+fn clone_notice(detail: &CloneTaskSnapshot) -> TaskNotice {
+    TaskNotice::Clone {
+        phase: detail.phase,
+        bytes: detail.bytes,
+        error: detail.error.clone(),
+    }
+}
 
 struct Run {
     state: AppState,
@@ -38,13 +50,14 @@ struct Run {
 }
 
 impl Run {
+    /// 推进阶段。句子由前端按 `phase`（`reading` 再看有没有 `bytes`）与 `error` 出，
+    /// 这里只记事实；`message` 是英文兜底。见 doc/backend/key-write.md「克隆的阶段」。
     async fn report(
         &self,
         phase: ClonePhase,
         bytes: Option<u64>,
         key_type: Option<String>,
         error: Option<&AppError>,
-        message: &str,
     ) {
         let Some(id) = &self.task_id else { return };
         let detail = {
@@ -59,8 +72,9 @@ impl Run {
             if key_type.is_some() {
                 detail.key_type = key_type;
             }
-            detail.error_code = error.map(|e| e.payload().code);
-            detail.message = message.into();
+            detail.error_code = error.map(|e| e.code().as_str().to_string());
+            detail.error = error.map(AppError::payload);
+            detail.message = clone_notice(detail).fallback();
             detail.clone()
         };
         {
@@ -80,7 +94,7 @@ impl Run {
                 record.succeeded = u64::from(phase == ClonePhase::Completed);
                 record.failed =
                     u64::from(matches!(phase, ClonePhase::Failed | ClonePhase::Uncertain));
-                record.message = Some(message.into());
+                record.notice = Some(clone_notice(&detail));
             }
         }
         if let (Some(app), Ok(snapshot)) = (&self.app, task::get_task_status(&self.state, id).await)
@@ -90,7 +104,6 @@ impl Run {
                 vec![TaskEventItem::Clone {
                     snapshot: Box::new(detail),
                 }],
-                Some(message.into()),
             ));
         }
     }
@@ -101,7 +114,7 @@ impl Run {
             _ = async { loop {
                 if self.cancel.load(Ordering::SeqCst) { break; }
                 tokio::time::sleep(Duration::from_millis(100)).await;
-            }} => Err(AppError::TaskCancelled("目标尚未写入".into())),
+            }} => Err(AppError::TaskCancelled(TARGET_NOT_WRITTEN.into())),
         }
     }
 
@@ -117,16 +130,9 @@ impl Run {
             }
             record.committing = true;
         } else if self.cancel.load(Ordering::SeqCst) {
-            return Err(AppError::TaskCancelled("目标尚未写入".into()));
+            return Err(AppError::TaskCancelled(TARGET_NOT_WRITTEN.into()));
         }
-        self.report(
-            ClonePhase::Restoring,
-            None,
-            None,
-            None,
-            "正在写入目标，等待服务器确认",
-        )
-        .await;
+        self.report(ClonePhase::Restoring, None, None, None).await;
         Ok(())
     }
 
@@ -139,14 +145,7 @@ impl Run {
                     .map_err(|_| fault(ErrorCode::KeyUnavailable))
             })
             .await?;
-        self.report(
-            ClonePhase::Connecting,
-            None,
-            None,
-            None,
-            "正在连接并检查目标",
-        )
-        .await;
+        self.report(ClonePhase::Connecting, None, None, None).await;
         let (source, target) = self
             .cancellable(async {
                 tokio::try_join!(
@@ -189,8 +188,7 @@ impl Run {
             .map_err(|e| AppError::RedisCommandFailed(e.to_string()))?;
         let target_clock = seconds * 1000 + micros / 1000;
         let target_received = Instant::now();
-        self.report(ClonePhase::Reading, None, None, None, "正在读取完整快照")
-            .await;
+        self.report(ClonePhase::Reading, None, None, None).await;
         let mut command = redis::cmd("EVAL");
         command
             .arg(SNAPSHOT_SCRIPT)
@@ -223,12 +221,12 @@ impl Run {
             )?
             .to_string()
         };
+        // 有了字节数，前端说「快照已读取，准备写入目标」
         self.report(
             ClonePhase::Reading,
             Some(dump.len() as u64),
             Some(key_type.clone()),
             None,
-            "快照已读取，准备写入目标",
         )
         .await;
         let mut restore = redis::cmd("EVAL");
@@ -380,28 +378,21 @@ pub async fn start_clone_task(
             bytes: None,
             key_type: None,
             error_code: None,
-            message: "等待传输队列".into(),
+            error: None,
+            message: ClonePhase::Queued.fallback(false).into(),
         },
     );
     run.app = app;
     run.cancel = task::task_cancel_token(state, &id).await?;
     run.task_id = Some(id.clone());
-    run.report(ClonePhase::Queued, None, None, None, "等待传输队列")
-        .await;
+    run.report(ClonePhase::Queued, None, None, None).await;
     tokio::spawn(async move {
         match run.transfer().await {
             Ok(result) => {
-                run.report(
-                    ClonePhase::Completed,
-                    None,
-                    Some(result.key_type),
-                    None,
-                    "已克隆 Key",
-                )
-                .await
+                run.report(ClonePhase::Completed, None, Some(result.key_type), None)
+                    .await
             }
             Err(error) => {
-                let payload = error.payload();
                 let phase = if matches!(error, AppError::TaskCancelled(_)) {
                     ClonePhase::Cancelled
                 } else if matches!(
@@ -412,15 +403,9 @@ pub async fn start_clone_task(
                 } else {
                     ClonePhase::Failed
                 };
-                let message = if phase == ClonePhase::Cancelled {
-                    "已取消克隆，目标未写入".into()
-                } else {
-                    payload
-                        .detail
-                        .map(|detail| format!("{}：{detail}", payload.message))
-                        .unwrap_or(payload.message)
-                };
-                run.report(phase, None, None, Some(&error), &message).await;
+                // 取消不是错误：阶段本身就说清了「目标未写入」
+                let error = (phase != ClonePhase::Cancelled).then_some(&error);
+                run.report(phase, None, None, error).await;
             }
         }
     });

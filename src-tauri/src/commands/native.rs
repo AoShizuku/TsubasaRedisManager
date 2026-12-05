@@ -173,6 +173,7 @@ mod tests {
             current_version: "0.1.0".into(),
             latest_version: None,
             release_url: None,
+            failure: None,
             message: Some("Update check endpoint is not configured".into()),
         };
 
@@ -192,6 +193,7 @@ mod tests {
                 "currentVersion": "0.1.0",
                 "latestVersion": null,
                 "releaseUrl": null,
+                "failure": null,
                 "message": "Update check endpoint is not configured"
             })
         );

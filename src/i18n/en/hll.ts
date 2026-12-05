@@ -16,13 +16,13 @@ const hll: Messages['hll'] = {
   stdError: 'Standard error ±0.81%',
   approx: (n) => `about ±${count(n)}`,
   note:
-    "HyperLogLog estimates distinct counts with 16,384 probabilistic registers and {b}doesn't store the elements themselves{/b} — counted members can't be listed, searched or removed, so there's no member table here. To merge HLLs, use {code}PFMERGE{/code} in the CLI.",
+    "HyperLogLog estimates distinct counts with 16,384 probabilistic registers and {b}doesn't store the elements themselves{/b} — counted members can't be listed, searched, or removed, so there's no member table here. To merge HLLs, use {code}PFMERGE{/code} in the CLI.",
   rejectedTitle: 'The server refused to count this as a HyperLogLog',
   rejectedBody:
-    "The header has the HYLL magic, but the data failed the server's validation — another client may have truncated or rewritten this value. Shown below as raw bytes, read-only.",
+    "The header has the HYLL magic number, but the data failed the server's validation — another client may have truncated or rewritten this value. Shown below as raw bytes, read-only.",
 
   structTitle: 'Structure and raw bytes',
-  structLoadFailed: 'Failed to read the structure',
+  structLoadFailed: 'Failed to load the structure',
   viewParsed: 'Parsed',
   viewRaw: 'Raw',
   header: 'Header · 16 B',
@@ -39,7 +39,7 @@ const hll: Messages['hll'] = {
   registerLength: 'Register area length',
   expected: (size) => `expected ${size}`,
   headerInvalid: 'The header failed validation — this may not be a HyperLogLog; see the raw bytes.',
-  registerArea: 'Registers',
+  registerArea: 'Register area',
   sparseRegion: (size, registers) => `${size} opcode stream · expands to ${count(registers)} registers`,
   missingRegisters: (n) => `${count(n)} ${plural(n, 'register', 'registers')} missing`,
   nonzero: 'Non-zero registers',

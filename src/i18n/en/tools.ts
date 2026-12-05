@@ -52,8 +52,8 @@ const tools: Messages['tools'] = {
   memory: {
     patternPlaceholder: 'MATCH pattern',
     minSize: 'Min',
-    bytesLimit: 'bytes · Limit',
-    start: 'Start analysis',
+    bytesLimit: 'bytes · Top',
+    start: 'Analyze',
     scanned: (processed, total) => `Scanned ${count(processed)}${total ? ` / ${count(total)}` : ''}`,
     empty: 'Set the scope, then start the analysis. MEMORY USAGE is a sampled estimate, not an exact value.',
     summary: (keys, size) => `${count(keys)} ${plural(keys, 'key', 'keys')}, ${size} total`,

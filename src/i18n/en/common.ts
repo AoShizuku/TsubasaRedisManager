@@ -38,7 +38,7 @@ const common: Messages['common'] = {
   newKey: 'New key…',
   cloneKey: 'Clone key…',
   copyKeyName: 'Copy key name',
-  copyBase64: 'Copy as base64',
+  copyBase64: 'Copy as Base64',
 
   deleteKeyTitle: 'Delete key?',
   deleteIrreversible: "This can't be undone.",

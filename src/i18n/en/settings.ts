@@ -40,7 +40,7 @@ const settings: Messages['settings'] = {
     lead: 'Language, density, fonts, and zoom.',
     language: {
       label: 'Language',
-      auto: (resolved) => `Follow system (${resolved})`,
+      auto: (resolved) => `System (${resolved})`,
     },
     darkTheme: {
       label: 'Dark theme',
@@ -83,10 +83,10 @@ const settings: Messages['settings'] = {
     },
     indentGuides: {
       label: 'Indent guides',
-      hint: 'Shows what belongs where at depth 3 and beyond.',
+      hint: 'Vertical lines that show nesting; most useful at depth 3 and beyond.',
     },
     treeTtl: {
-      label: 'Show TTL in tree',
+      label: 'Show TTL tags',
       hint: 'One extra TTL command per key, pipelined with TYPE. Keys about to expire are marked amber.',
     },
   },
@@ -111,7 +111,7 @@ const settings: Messages['settings'] = {
   security: {
     lead: 'Credential storage and saved connections.',
     keychain:
-      'Passwords, SSH passphrases, and Sentinel node passwords are stored in the system keychain; connection config files only record whether one is saved.',
+      'Passwords, SSH passphrases, and Sentinel node passwords are stored in the system keychain; the connection settings file only records whether each one is saved.',
     rsaUnsupported:
       "RSA private keys aren't supported yet: the Rust crypto library we depend on has no fix for RUSTSEC-2023-0071. For SSH, use Ed25519 or ECDSA instead.",
     savedConnections: (n) => `Saved connections (${count(n)})`,
@@ -151,7 +151,7 @@ const settings: Messages['settings'] = {
     },
     bytes: 'bytes',
     batRejected:
-      'On Windows, the backend rejects {code}.bat{/code} and {code}.cmd{/code} outright — their argument escaping rules are easy to abuse for command injection. This restriction cannot be bypassed.',
+      "On Windows, the backend rejects {code}.bat{/code} and {code}.cmd{/code} outright — their argument escaping rules are easy to abuse for command injection. This restriction can't be bypassed.",
     trial: 'Test run',
     sample: 'Sample',
     run: 'Run',
@@ -218,7 +218,7 @@ const settings: Messages['settings'] = {
     hint: "Only affects interface preferences; saved connections aren't touched.",
     button: 'Reset',
     confirmTitle: 'Reset all settings?',
-    confirmBody: 'All interface preferences go back to their defaults. Saved connections are not affected.',
+    confirmBody: "All interface preferences go back to their defaults. Saved connections aren't affected.",
     confirm: 'Reset',
     done: 'Settings reset to defaults',
   },

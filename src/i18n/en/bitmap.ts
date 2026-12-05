@@ -2,7 +2,7 @@ import type { Messages } from '../types'
 import { count, plural } from '../helpers'
 
 const bitmap: Messages['bitmap'] = {
-  jumpPlaceholder: 'Jump to bit offset, Enter',
+  jumpPlaceholder: 'Bit offset, Enter to jump',
   findAfter: 'Search after the selected bit',
   nextBit: (bit) => `Next ${bit}`,
   perRow: 'Per row',
@@ -17,8 +17,8 @@ const bitmap: Messages['bitmap'] = {
   full: (ones) => `Total {b}${count(ones)}{/b}`,
   fullChunked: (ones) => `Total {b}${count(ones)}{/b} (chunked)`,
   fullIncomplete: (ones) => `Total {b}${count(ones)}{/b} (incomplete)`,
-  chunkProgress: (done) => `Counting chunks: ${count(done)}`,
-  chunkProgressOf: (done, total) => `Counting chunks: ${count(done)} / ${count(total)}`,
+  chunkProgress: (done) => `Counting in chunks: ${count(done)} done`,
+  chunkProgressOf: (done, total) => `Counting in chunks: ${count(done)} / ${count(total)}`,
   countAll: 'Full count',
   countChunkedTitle: 'Count the whole value in 1 MiB chunks; cancellable',
   countSingleTitle: 'Run BITCOUNT on the whole value, O(N)',
@@ -54,7 +54,7 @@ const bitmap: Messages['bitmap'] = {
     `Offset ${count(offset)} is outside the current value (${current}). SETBIT will zero-pad the value to ${next}: the server allocates that much memory at once and blocks other commands while it runs. After extending, undo can only clear this bit; it can't shrink the value back.`,
   extendConfirm: 'Extend and write',
   extendedNote: (from, to) => `→ value extended from ${from} to ${to}`,
-  extended: (size) => `Extended to ${size}; extending can't be undone`,
+  extended: (size) => `Extended to ${size}; the extension can't be undone`,
   cancelled: 'Cancelled',
   foundLocally: (bit) => `Next ${bit} is in the current window: found locally, no command sent`,
   atEnd: (bit) => `Reached the end of the value; no ${bit} after this point`,

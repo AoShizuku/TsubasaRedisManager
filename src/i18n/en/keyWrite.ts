@@ -43,7 +43,7 @@ const keyWrite: Messages['keyWrite'] = {
   createAndOpen: 'Create and open',
 
   stopFailed: 'Failed to stop clone',
-  filteredHint: "The list keeps its current filter. If the new key isn't shown, search for its full name",
+  filteredHint: "The list keeps its current filter; if the new key isn't shown, search for its full name",
   created: 'Key created',
 
   error: {
@@ -62,19 +62,19 @@ const keyWrite: Messages['keyWrite'] = {
   },
 
   invalid: {
-    base64: 'Invalid Base64. Check your input',
+    base64: 'Invalid Base64; check your input',
     rowCount: (max) => `Initial content needs 1 to ${count(max)} rows`,
-    duplicateField: 'Duplicate field. Keep one initial value per field',
-    duplicateMember: 'Duplicate member. Check the initial content',
+    duplicateField: 'Duplicate field; keep one initial value per field',
+    duplicateMember: 'Duplicate member; check the initial content',
     score: (row) => `Invalid score in row ${row}`,
     ttl: 'Enter a valid TTL; a relative TTL must be greater than zero',
   },
 
   bytes: {
     formatLabel: (label) => `${label} input format`,
-    textTitle: 'UTF-8 text input. Click to switch to Base64',
-    base64Title: 'Base64 input. Click to switch to UTF-8 text',
-    convertFailed: "Can't convert the content. Check the Base64; keep non-UTF-8 bytes as Base64",
+    textTitle: 'UTF-8 text input; click to switch to Base64',
+    base64Title: 'Base64 input; click to switch to UTF-8 text',
+    convertFailed: "Can't convert the content: check the Base64, and keep non-UTF-8 bytes as Base64",
   },
 
   rows: {

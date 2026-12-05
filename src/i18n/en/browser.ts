@@ -21,8 +21,8 @@ const browser: Messages['browser'] = {
     'This server didn\'t return {code}MEMORY USAGE{/code}, so the memory column is empty — usually because of an ACL restriction or {code}rename-command{/code}. For memory data, use "Memory analysis" in the tab bar, which runs as a backend task.',
   empty: 'No keys match the current filter',
   selection: {
-    count: (n) => `{b}${count(n)}{/b} ${plural(n, 'key', 'keys')} selected`,
-    scope: (rows) => `Only the ${count(rows)} loaded ${plural(rows, 'row', 'rows')}`,
+    count: (n) => `{b}${count(n)}{/b} selected`,
+    scope: (rows) => `of ${count(rows)} loaded`,
     setTtl: 'Set TTL…',
     delete: 'Delete…',
   },

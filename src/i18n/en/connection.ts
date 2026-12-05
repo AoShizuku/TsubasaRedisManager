@@ -19,7 +19,7 @@ const connection: Messages['connection'] = {
   username: 'Username',
   usernamePlaceholder: 'Leave blank for Redis 5 and earlier',
   password: 'Password',
-  savedSecretPlaceholder: 'Saved. Leave blank to keep it',
+  savedSecretPlaceholder: 'Saved; leave blank to keep it',
   keychain: 'Keychain',
   keychainTitle: 'Stored in the system keychain',
   clearAuth: 'Remove the saved password from the keychain',
@@ -66,7 +66,7 @@ const connection: Messages['connection'] = {
   advanced: {
     cluster: 'Cluster mode',
     sentinelOn: 'Sentinel is on',
-    separator: 'Namespace separator',
+    separator: 'Separator',
     separatorHint: 'How the key tree groups keys into levels; leave blank for a flat list',
     conflict: "Cluster and Sentinel can't both be on — the backend rejects this combination when it plans the connection.",
   },
@@ -75,7 +75,7 @@ const connection: Messages['connection'] = {
   testOk: (name) => `Connected to ${name}`,
   testFailed: 'Connection test failed',
   loadFailed: 'Failed to load connection settings',
-  savedReconnect: 'Settings updated. The connection was closed; please reconnect',
+  savedReconnect: 'Settings updated and the connection was closed; please reconnect',
   updated: 'Connection updated',
   saved: 'Connection saved',
 

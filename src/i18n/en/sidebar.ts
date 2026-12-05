@@ -14,7 +14,7 @@ const sidebar: Messages['sidebar'] = {
   rescanDb: 'Rescan current database',
   search: {
     clearScope: 'Clear prefix scope',
-    placeholderInPrefix: 'Search in this prefix',
+    placeholderInPrefix: 'Search under this prefix',
     placeholderInDb: (db) => `Search keys in db${db}`,
     placeholderNoDb: 'Open a database first',
   },
@@ -24,7 +24,7 @@ const sidebar: Messages['sidebar'] = {
     perBatch: 'per batch',
     treeNodeLimit: 'Tree node limit',
     indentGuides: 'Indent guides',
-    treeTtl: 'Show TTL in tree',
+    treeTtl: 'Show TTL tags',
     treeTtlCost: 'One extra TTL command per key, pipelined with TYPE',
     note: 'Changes take effect on the next scan.',
   },
@@ -47,7 +47,7 @@ const sidebar: Messages['sidebar'] = {
     rescan: 'Rescan',
     closeDb: 'Close database',
     newKeyInPrefix: 'New key under this prefix…',
-    searchHere: 'Search in this prefix',
+    searchHere: 'Search here',
     scanPrefix: 'Scan this prefix',
     exportPrefix: 'Export this prefix…',
     copyPrefix: 'Copy prefix',
@@ -67,7 +67,7 @@ const sidebar: Messages['sidebar'] = {
   exactMatch: 'Exact match',
   more: {
     scanning: 'Scanning…',
-    treeLimit: (ratio) => `Tree node limit reached (${ratio}), load more`,
+    treeLimit: (ratio) => `Limit reached (${ratio}), load more`,
     loadMore: (ratio) => `Load more (${ratio} loaded)`,
   },
   searchStatus: {

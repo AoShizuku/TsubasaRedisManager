@@ -14,7 +14,7 @@ const codec: Messages['codec'] = {
     terminal:
       "Already decoded into a structure. A structure isn't bytes, so no further codec can be applied; to decode it differently, undo this step first.",
     truncated: (shown, total) =>
-      `The value is truncated (first ${shown} of ${total}); compressed and serialized formats need the complete bytes to decode`,
+      `The value is truncated (first ${shown} of ${total}); compressed and serialized formats need the full bytes to decode`,
     saveLossy: (reason) => `${lossyPrefix} (${reason}); saving this view would rewrite the value.`,
     saveNoEncoder: (reason) =>
       `${reason}. The value itself is fine and can be decoded for viewing, but this tool doesn't write it back.`,
@@ -199,7 +199,7 @@ const codec: Messages['codec'] = {
     extTooLong: (n) => `ext too long: ${bytes(n)}`,
     noPhpOrProtobuf: 'MessagePack has no PHP classes or protobuf fields',
     noTupleOrCall: 'MessagePack has no tuples or constructor calls',
-    noJava: 'MessagePack has no Java classes, handles or blockdata',
+    noJava: 'MessagePack has no Java classes, handles, or blockdata',
   },
 
   php: {
@@ -229,7 +229,7 @@ const codec: Messages['codec'] = {
     intRangePhp: 'integer outside the PHP int64 range',
     noProtobufOrExt: 'PHP serialize has no protobuf fields or msgpack ext',
     noTupleOrCall: 'PHP serialize has no tuples or constructor calls',
-    noJava: 'PHP serialize has no Java classes, handles or blockdata',
+    noJava: 'PHP serialize has no Java classes, handles, or blockdata',
   },
 
   pickle: {
@@ -288,7 +288,7 @@ const codec: Messages['codec'] = {
     undefinedWireType: (wire) => `undefined wire type ${wire}`,
     notInt: (field, wire, actual) => `field #${field} (${wire}) holds an integer, not ${actual}`,
     intRange: (field, wire, max) => `field #${field} (${wire}) must be within 0..${max}`,
-    lenPayloadType: (actual) => `wire type 2 holds a nested message, string or bytes, not ${actual}`,
+    lenPayloadType: (actual) => `wire type 2 holds a nested message, string, or bytes, not ${actual}`,
     notField: (actual) => `every item in a Protobuf message must be a field, found ${actual}`,
     groupType: (field, actual) => `field #${field} (group) holds a list of fields, not ${actual}`,
     loneWireType: (field, wire) => `wire type ${wire} of field #${field} can't appear on its own`,

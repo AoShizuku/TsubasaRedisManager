@@ -5,11 +5,11 @@ import type { Messages } from '../types'
 const entries = (n: number) => `${count(n)} ${plural(n, 'entry', 'entries')}`
 
 const streamGroups: Messages['streamGroups'] = {
-  groupGone: 'Consumer group no longer exists, possibly deleted elsewhere',
-  consumerGone: 'Consumer no longer exists, possibly deleted elsewhere',
+  groupGone: 'The consumer group no longer exists; it may have just been deleted elsewhere',
+  consumerGone: 'The consumer no longer exists; it may have just been deleted elsewhere',
   noConsumers: 'This group has no consumers yet',
   noPending: 'No pending entries',
-  idsPreview: (head, more) => `${head}  …${count(more)} more`,
+  idsPreview: (head, more) => `${head}  …and ${count(more)} more`,
   inactiveNever: 'Never',
 
   command: {
@@ -30,9 +30,9 @@ const streamGroups: Messages['streamGroups'] = {
   },
 
   idleUnit: {
-    seconds: 'sec',
+    seconds: 's',
     minutes: 'min',
-    hours: 'hr',
+    hours: 'h',
   },
 
   parse: {
@@ -152,7 +152,7 @@ const streamGroups: Messages['streamGroups'] = {
     setId: 'Set read position…',
     setIdTitle: 'Change where this group reads from next',
     destroy: 'Delete group',
-    collapse: 'Close details',
+    collapse: 'Hide details',
     blocked: (action, reason) => `"${action}" is unavailable: ${reason}`,
 
     loadingConsumers: 'Loading consumers…',
@@ -186,12 +186,12 @@ const streamGroups: Messages['streamGroups'] = {
     fatalTitle: 'Marked as permanently failed (XNACK FATAL)',
 
     checked: (n) => `{b}${count(n)}{/b} selected`,
-    loadedScope: (loaded) => `Out of ${count(loaded)} loaded`,
+    loadedScope: (loaded) => `of ${count(loaded)} loaded`,
     claim: 'Claim…',
     nack: 'Release…',
     ackDelete: 'Acknowledge and delete…',
     ackDeleteTitle: 'Acknowledge these entries and delete them from the stream per the chosen policy',
-    ack: (n) => `Acknowledge ${entries(n)}`,
+    ack: (n) => `Acknowledge ${count(n)}`,
 
     tooMany: {
       ack: (max) => `You can acknowledge at most ${entries(max)} at a time`,
@@ -205,7 +205,7 @@ const streamGroups: Messages['streamGroups'] = {
     ackConfirmBody: (n, group) =>
       `${plural(n, 'This entry', `These ${count(n)} entries`)} will be removed from the pending list of consumer ` +
       `group "${group}" and never delivered to any consumer in this group again. This can't be undone. ` +
-      plural(n, 'The entry itself is not deleted and stays in the stream.', 'The entries themselves are not deleted and stay in the stream.'),
+      plural(n, "The entry itself isn't deleted and stays in the stream.", "The entries themselves aren't deleted and stay in the stream."),
     ackFailed: 'Acknowledge failed',
     acked: (n) => `Acknowledged ${entries(n)}`,
     claimed: (n, consumer) => `Claimed ${entries(n)} for "${consumer}"`,
@@ -222,12 +222,12 @@ const streamGroups: Messages['streamGroups'] = {
     destroyBody: (group, consumers) =>
       `Consumer group "${group}" will be deleted along with its ${count(consumers)} ` +
       `${plural(consumers, 'consumer', 'consumers')} and its pending list. This can't be undone. ` +
-      "It has no pending entries right now. The entries themselves are not deleted and stay in the stream.",
+      "It has no pending entries right now. The entries themselves aren't deleted and stay in the stream.",
     destroyBodyPending: (group, consumers, pending) =>
       `Consumer group "${group}" will be deleted along with its ${count(consumers)} ` +
       `${plural(consumers, 'consumer', 'consumers')} and its pending list. This can't be undone. ` +
       `It currently has ${count(pending)} pending ${plural(pending, 'entry', 'entries')}, which will be discarded ` +
-      'with the group and never delivered to any consumer. The entries themselves are not deleted and stay in the stream.',
+      "with the group and never delivered to any consumer. The entries themselves aren't deleted and stay in the stream.",
     destroyFailed: 'Failed to delete consumer group',
     destroyed: 'Consumer group deleted',
 
@@ -236,9 +236,11 @@ const streamGroups: Messages['streamGroups'] = {
       `Consumer "${consumer}" has no pending entries. Deleting it removes it from this group's consumer list.`,
     deleteConsumerBodyPending: (consumer, pending) =>
       `Consumer "${consumer}" currently owns ${count(pending)} pending ${plural(pending, 'entry', 'entries')}. ` +
-      'Deleting it erases them from the pending list outright: they are not handed to another consumer and will ' +
-      "never be delivered to any consumer in this group again. This can't be undone. To keep them, first click " +
-      '"Show its pending entries" on this row, select them and claim them for another consumer.',
+      `Deleting the consumer erases ${plural(pending, 'it', 'them')} from the pending list outright: ` +
+      `${plural(pending, "it isn't", "they aren't")} handed to another consumer and will never be delivered to any ` +
+      "consumer in this group again. This can't be undone. To keep " +
+      `${plural(pending, 'it', 'them')}, first click "Show its pending entries" on this row, select ` +
+      `${plural(pending, 'it', 'them')} and claim ${plural(pending, 'it', 'them')} for another consumer.`,
     deleteConsumerConfirmPending: (pending) => `Delete and discard ${count(pending)} pending`,
     deleteConsumerFailed: 'Failed to delete consumer',
     consumerDeleted: (consumer) => `Deleted consumer "${consumer}"`,
@@ -265,7 +267,7 @@ const streamGroups: Messages['streamGroups'] = {
       "All entries already in the stream will be delivered to this group's consumers, followed by new entries as usual.",
     after: 'After a specific ID',
     afterId: 'Start ID',
-    afterNote: 'Entries with a greater ID are delivered to this group; this one and earlier ones are not.',
+    afterNote: "Entries with a greater ID are delivered to this group; this one and earlier ones aren't.",
     footer: "Fails if the key doesn't exist; it won't be created",
   },
 
@@ -363,13 +365,13 @@ const streamGroups: Messages['streamGroups'] = {
   nack: {
     title: 'Release pending entries',
     mode: 'How to release',
-    always: 'Every mode',
+    always: 'All three modes',
     alwaysOwner: 'Clears the owner: these entries no longer belong to any consumer.',
     alwaysClaimable:
       'Resets the last delivery time to 0: any later claim ("Claim…", "Claim idle entries…") gets them ' +
       'immediately, regardless of minimum idle time.',
     alwaysHead: 'Moves them to the head of the pending list, so they are delivered again first.',
-    alwaysKept: 'Keeps them in the pending list; the entries themselves are not deleted either.',
+    alwaysKept: "Keeps them in the pending list; the entries themselves aren't deleted either.",
     footer: "Entries not in the pending list aren't counted",
     releasing: 'Releasing…',
     submit: (n) => `Release ${entries(n)}`,
@@ -396,8 +398,8 @@ const streamGroups: Messages['streamGroups'] = {
     option: (consumer, pending) => `${consumer} (${count(pending)} pending)`,
     loading: "Loading this group's consumers…",
     failed:
-      "Couldn't load this group's consumers, so you can only enter a name. A name matching an existing consumer " +
-      'claims for that consumer.',
+      "Couldn't load this group's consumers, so you can only enter a name. If it matches an existing consumer, " +
+      'the entries are claimed for that consumer.',
     newName: 'New name',
     newNamePlaceholder: 'Consumer name',
     newNameInput: 'New consumer name',

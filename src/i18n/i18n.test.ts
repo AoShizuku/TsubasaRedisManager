@@ -115,7 +115,7 @@ describe('语言切换', () => {
     ])
     setLocale('en')
     expect(languageOptions('zh-TW')).toEqual([
-      { value: 'auto', label: 'Follow system (简体中文)' },
+      { value: 'auto', label: 'System (简体中文)' },
       { value: 'zh-CN', label: '简体中文' },
       { value: 'en', label: 'English' },
     ])

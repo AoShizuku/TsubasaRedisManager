@@ -32,7 +32,7 @@ const viewer: Messages['viewer'] = {
 
   key: {
     vanishedTitle: 'This key no longer exists',
-    vanishedBody: 'It may have expired, or another client deleted it.',
+    vanishedBody: 'It may have expired or been deleted by another client.',
     recheck: 'Check again',
     closeTab: 'Close tab',
     renamePlaceholder: 'New key name (text)',
@@ -40,7 +40,7 @@ const viewer: Messages['viewer'] = {
     rename: 'Rename',
     moreActions: 'More actions',
     unknownType: 'Unknown type',
-    copiedBase64: 'Copied as base64',
+    copiedBase64: 'Copied as Base64',
     copiedName: 'Key name copied',
     renamed: 'Renamed',
     renameFailed: 'Rename failed',
@@ -48,8 +48,8 @@ const viewer: Messages['viewer'] = {
 
   toolbar: {
     search: 'Search',
-    loaded: (n) => `Loaded ${count(n)}`,
-    loadedOf: (n, total) => `Loaded ${count(n)} / ${count(total)}`,
+    loaded: (n) => `${count(n)} loaded`,
+    loadedOf: (n, total) => `${count(n)} of ${count(total)} loaded`,
   },
 
   string: {
@@ -57,7 +57,7 @@ const viewer: Messages['viewer'] = {
     bitmap: 'Bitmap',
     bitmapCodecBlocked: "Bitmap mode reads the server's raw bytes; codecs don't apply",
     bitmapDirty: 'The editor has unsaved changes: save them, or refresh to discard them, before switching to bitmap',
-    bitmapTitle: "Lay out the value's raw bytes as a bit grid to view and edit bit by bit",
+    bitmapTitle: "Show the value's raw bytes as a bit grid to view and edit bit by bit",
     format: 'Format',
     formatJson: 'Format JSON',
     formatInBitmap: 'Not available in bitmap mode',
@@ -65,8 +65,8 @@ const viewer: Messages['viewer'] = {
     savedReencoded: (chain) => `Re-encoded with ${chain} and saved`,
     keepTtlBlocked: (keepTtl, scripting) => `${keepTtl}; ${scripting}`,
     saveBlocked: (reason) => `"Save" is unavailable: ${reason}`,
-    truncatedTitle: 'The value is truncated; saving would drop the part not shown',
-    binaryTitle: "This layer isn't UTF-8; the editor is showing hex",
+    truncatedTitle: "The value is truncated; saving would drop the part that isn't shown",
+    binaryTitle: "This layer isn't UTF-8; the editor shows it as hex",
     reencodeTitle: (chain) => `Saving re-encodes with ${chain} before writing back`,
     structReadonly: (reason) => `${reason} The editor is now read-only.`,
     truncatedBanner: (shown, total) =>
@@ -88,7 +88,7 @@ const viewer: Messages['viewer'] = {
     drawerTitle: (field) => `Field ${field}`,
     drawerTitleRemaining: (field, ttl) => `Field ${field} · ${ttl} left`,
     drawerTitleTtl: (field, state) => `Field ${field} · ${state}`,
-    binaryFieldName: "The field name isn't UTF-8; the edit box would show it as hex",
+    binaryFieldName: "The field name isn't UTF-8; the edit box shows it as hex",
     editHint: 'Decode it in the value details first, or edit it from a CLI tab.',
     keepTtlNote: "Saving keeps the field's existing TTL; a renamed field keeps the original expiry time.",
     selected: (n) => `{b}${count(n)}{/b} selected`,
@@ -142,7 +142,7 @@ const viewer: Messages['viewer'] = {
     notImplemented: 'Not implemented',
     decoded: (chain) => `Decoded as ${chain}`,
     decodeFailed: (codec) => `Failed to decode as ${codec}`,
-    noneDetected: 'No supported encoding detected',
+    noneDetected: 'No supported codec detected',
     detectFailed: 'Auto-detect failed',
     undo: (codec) => `Undo ${codec}`,
     reset: 'Restore original value',

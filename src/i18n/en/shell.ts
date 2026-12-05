@@ -8,7 +8,7 @@ const shell: Messages['shell'] = {
 
   titleBar: {
     commandPaletteSoon: 'The command palette is coming in a later version',
-    commandPalette: 'Search commands, connections, and keys',
+    commandPalette: 'Search commands, connections, keys',
     settings: 'Settings',
     minimize: 'Minimize',
     restore: 'Restore',

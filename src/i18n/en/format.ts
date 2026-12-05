@@ -28,8 +28,8 @@ const format: Messages['format'] = {
   },
   editBlocked: {
     truncated: "The value is truncated; saving would drop the part that isn't shown",
-    binary: "The value isn't UTF-8; the editor shows it as hex",
-    memberTruncated: "The member is truncated and can't be located without its full bytes; use the CLI tab",
+    binary: "The value isn't UTF-8; the edit box shows it as hex",
+    memberTruncated: "The member is truncated and can't be located without its full bytes; use a CLI tab",
   },
 }
 

@@ -32,12 +32,12 @@ const stream: Messages['stream'] = {
   },
   bulk: {
     selected: (n) => `{b}${count(n)}{/b} selected`,
-    scope: (loaded) => `Limited to the ${count(loaded)} loaded ${plural(loaded, 'entry', 'entries')}`,
+    scope: (loaded) => `of ${count(loaded)} loaded`,
   },
   refsSection: 'Consumer group references',
   entryCount: (n) => entries(n),
   pendingWarning: {
-    unknown: "Couldn't read consumer groups, so it's unclear whether pending entries are affected",
+    unknown: "Couldn't load consumer groups, so it's unclear whether pending entries are affected",
     dangling: (groups, pending) =>
       `${count(groups)} consumer ${plural(groups, 'group has', 'groups have')} ${count(pending)} pending ` +
       `${plural(pending, 'entry', 'entries')} in total; deleting will leave ${plural(pending, 'it', 'them')} dangling`,
@@ -53,8 +53,8 @@ const stream: Messages['stream'] = {
     irreversibleWithWarning: (warning) => `This can't be undone. ${warning}.`,
     othersGone: (n) =>
       n === 1
-        ? 'The other entry was already gone, likely deleted elsewhere just now.'
-        : `The other ${count(n)} entries were already gone, likely deleted elsewhere just now.`,
+        ? 'The other entry was already gone; it may have just been deleted elsewhere.'
+        : `The other ${count(n)} entries were already gone; they may have just been deleted elsewhere.`,
     outcomeDetail: (kept, missing) =>
       [
         kept
@@ -62,7 +62,8 @@ const stream: Messages['stream'] = {
             `some consumer group hasn't read or acknowledged ${plural(kept, 'it', 'them')} yet.`
           : '',
         missing
-          ? `${count(missing)} ${plural(missing, 'entry was', 'entries were')} already gone, likely deleted elsewhere just now.`
+          ? `${count(missing)} ${plural(missing, 'entry was', 'entries were')} already gone; ` +
+            `${plural(missing, 'it', 'they')} may have just been deleted elsewhere.`
           : '',
       ]
         .filter(Boolean)
@@ -80,7 +81,7 @@ const stream: Messages['stream'] = {
       'has ever generated, deleted entries included.',
     fields: 'Fields',
     rowsHint: (maxRows, maxMiB) =>
-      `Field names may repeat. 1–${count(maxRows)} rows, up to ${maxMiB} MiB in total`,
+      `Field names may repeat; 1–${count(maxRows)} rows, up to ${maxMiB} MiB in total`,
     footer: "Appends to the end of the stream; creates the key if it doesn't exist",
     submit: 'Add',
     added: 'Entry added',

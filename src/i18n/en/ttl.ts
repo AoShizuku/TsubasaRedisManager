@@ -5,7 +5,7 @@ const fields = (n: number) => `${count(n)} ${plural(n, 'field', 'fields')}`
 
 const ttl: Messages['ttl'] = {
   heading: 'TTL',
-  readonlyTitle: "This connection is read-only; the TTL can't be changed",
+  readonlyTitle: "Can't change the TTL: this connection is read-only",
   editTitle: 'Click to change the TTL',
   expiresAt: (at) => `Expires at {b}${at}{/b}`,
   keyWillPersist: 'The key will no longer expire',
@@ -21,10 +21,10 @@ const ttl: Messages['ttl'] = {
     presets: 'Presets',
   },
   unit: {
-    second: 'sec',
+    second: 's',
     minute: 'min',
-    hour: 'hr',
-    day: 'day',
+    hour: 'h',
+    day: 'd',
   },
   preset: {
     minute: (amount) => `${amount}m`,
@@ -42,7 +42,7 @@ const ttl: Messages['ttl'] = {
   },
 
   problem: {
-    tooShort: 'TTL must be at least 1 second',
+    tooShort: 'The TTL must be at least 1 second',
     notFuture: 'The expiry time must be in the future',
     pastYear9999: "The expiry time can't be later than the year 9999",
   },
@@ -90,7 +90,7 @@ const ttl: Messages['ttl'] = {
     field: 'Field',
     value: 'Value',
     persistHint:
-      "The field won't expire. If a field with this name already exists, only its value is updated and its TTL is kept",
+      "The field won't expire; if a field with this name already exists, only its value is updated and its TTL is kept",
     saving: 'Saving…',
   },
 }

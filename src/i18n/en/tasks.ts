@@ -30,7 +30,7 @@ const tasks: Messages['tasks'] = {
     summary(
       `Exported ${keys(succeeded)}`,
       parts([
-        [skipped, `${count(skipped)} skipped (no longer exist)`],
+        [skipped, `${count(skipped)} skipped (no longer ${plural(skipped, 'exists', 'exist')})`],
         [failed, `${count(failed)} failed`],
       ]),
     ),
@@ -38,7 +38,7 @@ const tasks: Messages['tasks'] = {
     summary(
       `Imported ${keys(succeeded)}`,
       parts([
-        [skipped, `${count(skipped)} skipped (already exist, not overwritten)`],
+        [skipped, `${count(skipped)} skipped (already ${plural(skipped, 'exists', 'exist')}, not overwritten)`],
         [failed, `${count(failed)} failed`],
       ]),
     ),
@@ -47,7 +47,7 @@ const tasks: Messages['tasks'] = {
     `${count(failed)} of ${count(chunks)} ${plural(chunks, 'chunk', 'chunks')} failed; the count is incomplete`,
   atLine: (line, reason) => `Line ${count(line)}: ${reason}`,
   atBytes: (start, end, reason) => `Bytes ${start}-${end}: ${reason}`,
-  skippedInTransaction: 'Its transaction block (MULTI) was blocked, so this line did not run',
+  skippedInTransaction: "Its transaction block (MULTI) was blocked, so this line didn't run",
   clone: {
     queued: 'Waiting for the transfer queue',
     connecting: 'Connecting and checking the target',
@@ -55,10 +55,10 @@ const tasks: Messages['tasks'] = {
     snapshotRead: 'Snapshot read; preparing to write the target',
     restoring: 'Writing the target; waiting for the server to confirm',
     completed: 'Key cloned',
-    cancelled: 'Clone cancelled; the target was not written',
+    cancelled: "Clone cancelled; the target wasn't written",
     failed: 'Clone failed',
     uncertain: 'The result is unknown; check the target key',
-    cancelling: 'Cancelling the clone; the target has not been written',
+    cancelling: "Cancelling the clone; the target hasn't been written",
   },
 }
 

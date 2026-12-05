@@ -68,7 +68,7 @@ describe('能力原因的措辞', () => {
     )
     expect(text).toBe('Hash field TTL requires Valkey 9.0 or later; this server is Valkey 8.1.10 (declares redis_version 7.2.4)')
     expect(capabilityReasonText('xackdel', unknown({ kind: 'probeUnavailable' }, false))).toBe(
-      'Cannot tell whether acknowledging and deleting (XACKDEL) is available: `COMMAND INFO` is unavailable; treated as unsupported',
+      "Can't tell whether acknowledging and deleting (XACKDEL) is available: `COMMAND INFO` is unavailable; treated as unsupported",
     )
     expect(text.toLowerCase()).not.toContain('capability')
   })

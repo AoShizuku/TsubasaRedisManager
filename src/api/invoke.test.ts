@@ -82,7 +82,7 @@ describe('AppFault 按 code 与 args 出句子', () => {
     const before = new AppFault(payload({ code: 'redis.connection_not_found', detail: 'conn-1' }))
     setLocale('en')
     const after = new AppFault(payload({ code: 'redis.connection_not_found', detail: 'conn-1' }))
-    expect(after.text).toBe('Connection is closed: conn-1')
+    expect(after.text).toBe('The connection is closed: conn-1')
     expect(before.text).toBe('连接已关闭：conn-1')
     expect(
       new AppFault(payload({ code: 'ssh.connect_timeout', args: { host: 'bastion', port: 22, seconds: 1 } })).message,

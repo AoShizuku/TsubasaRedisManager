@@ -120,7 +120,7 @@ describe('任务快照上的那句话', () => {
         failed: 4,
         firstFailure: { line: 1, bytes: null, reason: { kind: 'skippedInTransaction' } },
       }),
-    ).toBe('4 commands failed: Line 1: Its transaction block (MULTI) was blocked, so this line did not run')
+    ).toBe("4 commands failed: Line 1: Its transaction block (MULTI) was blocked, so this line didn't run")
     expect(cloneText('restoring', 1, null)).toBe('Writing the target; waiting for the server to confirm')
   })
 })

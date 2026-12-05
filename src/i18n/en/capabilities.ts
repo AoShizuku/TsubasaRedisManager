@@ -25,7 +25,7 @@ function server(name: string, compatVersion: string | null | undefined): string 
 
 function unknown(why: string, usable: boolean): string {
   return usable
-    ? `${why}; trying anyway, and the server will report an error if it is not supported`
+    ? `${why}; trying anyway, and the server will return an error if it's unsupported`
     : `${why}; treated as unsupported`
 }
 
@@ -40,28 +40,28 @@ const capabilities: Messages['capabilities'] = {
       case 'needsVersion':
         return `${sentence(name)} requires ${reason.flavor} ${reason.min} or later; this server is ${server(reason.server, reason.compatVersion)}`
       case 'commandMissing':
-        return `${sentence(name)} is unavailable: \`${reason.command}\` does not exist or has been renamed`
+        return `${sentence(name)} is unavailable: \`${reason.command}\` doesn't exist or has been renamed`
       case 'versionUnreadable':
         return unknown(
-          `Cannot tell whether ${name} is available: the server version is unreadable (INFO may be blocked by ACL or rename-command)`,
+          `Can't tell whether ${name} is available: the server version is unreadable (INFO may be blocked by ACL or rename-command)`,
           usable,
         )
       case 'flavorUnregistered':
         return unknown(
-          `Cannot tell whether ${name} is available on ${server(reason.server, reason.compatVersion)}`,
+          `Can't tell whether ${name} is available on ${server(reason.server, reason.compatVersion)}`,
           usable,
         )
       case 'probeDenied':
-        return unknown(`Cannot tell whether ${name} is available: \`COMMAND\` is denied by ACL`, usable)
+        return unknown(`Can't tell whether ${name} is available: \`COMMAND\` is denied by ACL`, usable)
       case 'probeUnavailable':
-        return unknown(`Cannot tell whether ${name} is available: \`COMMAND INFO\` is unavailable`, usable)
+        return unknown(`Can't tell whether ${name} is available: \`COMMAND INFO\` is unavailable`, usable)
       case 'rejectedAtRuntime':
         return `The server rejected ${name} (unrecognized command or argument); treated as unsupported for this session`
       default:
         return `${sentence(name)} is unavailable`
     }
   },
-  notExecuted: (name) => `The server does not support ${name}; nothing was done`,
+  notExecuted: (name) => `The server doesn't support ${name}; nothing was done`,
 }
 
 export default capabilities

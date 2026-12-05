@@ -116,7 +116,7 @@ const viewer: Messages['viewer'] = {
   zset: {
     editScore: 'Edit score',
     editMember: 'Edit member',
-    invalidScore: 'Score must be a number, or inf / -inf',
+    invalidScore: 'The score must be a number, or inf / -inf',
   },
 
   drawer: {

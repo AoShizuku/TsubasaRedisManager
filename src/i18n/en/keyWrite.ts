@@ -14,7 +14,7 @@ const keyWrite: Messages['keyWrite'] = {
   connection: 'Connection',
   currentConnection: 'Current connection',
   connectionHint:
-    'The target verifies the serialization format once it has all the data. Stops if the key exists or the format is incompatible.',
+    'The target verifies the serialization format once it has all the data; the clone stops if the key already exists or the format is incompatible.',
   db: 'Database',
   targetDb: 'Target database',
   keyName: 'Key name',
@@ -24,7 +24,7 @@ const keyWrite: Messages['keyWrite'] = {
   type: 'Type',
   initialValue: 'Initial value',
   streamHint: 'Written as the first entry; the server assigns the ID',
-  rowsHint: (max) => `At least 1 row, up to ${count(max)}`,
+  rowsHint: (max) => `1–${count(max)} rows`,
   preserveSame: "Keep the source key's expiry time (keys with no expiry stay that way)",
   preserveCross: 'Keep the remaining TTL, minus transfer time (keys with no expiry stay that way)',
   openAfter: 'Open the copy',
@@ -58,7 +58,7 @@ const keyWrite: Messages['keyWrite'] = {
     targetReadonly: "The target database session is read-only and can't be written to",
     writtenRefreshFailed: (detail) =>
       `The key was written, but the view failed to refresh. Open the target to check. ${detail}`,
-    uncertain: (detail) => `Result unknown. Check the target key first. ${detail}`,
+    uncertain: (detail) => `The result is unknown; check the target key first. ${detail}`,
   },
 
   invalid: {

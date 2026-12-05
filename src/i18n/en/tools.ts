@@ -20,7 +20,7 @@ const tools: Messages['tools'] = {
     restart: 'Restart',
     count: (n) => `${count(n)} ${plural(n, 'command', 'commands')}`,
     warning:
-      'MONITOR makes the server stream every command it receives, which noticeably slows throughput on a production database. Stop it when you are done.',
+      "MONITOR makes the server stream every command it receives, which noticeably slows throughput on a production database. Stop it when you're done.",
     dropped: (dropped, kept) =>
       `Dropped the oldest ${count(dropped)} ${plural(dropped, 'command', 'commands')}; keeping only the latest ${count(kept)}`,
     columns: {

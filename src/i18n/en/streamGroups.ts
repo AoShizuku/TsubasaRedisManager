@@ -50,7 +50,7 @@ const streamGroups: Messages['streamGroups'] = {
       `${count(missing)} other ${plural(missing, 'entry was', 'entries were')} no longer in the pending list: ` +
       "possibly just acknowledged elsewhere, or deleted and cleared by the server during someone else's claim.",
     claim: (missing) =>
-      `${count(missing)} other ${plural(missing, 'entry was', 'entries were')} not claimed: possibly already acknowledged, ` +
+      `${count(missing)} other ${plural(missing, "entry wasn't", "entries weren't")} claimed: possibly already acknowledged, ` +
       'or redelivered or claimed by someone else since being read (which resets the idle time below the minimum), ' +
       'or deleted.',
     nack: (missing) =>
@@ -148,7 +148,7 @@ const streamGroups: Messages['streamGroups'] = {
     summary: (total, minId, maxId) => `${count(total)} pending, IDs {code}${minId}{/code} … {code}${maxId}{/code}`,
 
     autoclaim: 'Claim idle entries…',
-    autoclaimTitle: "Move entries from this group's whole pending list to one consumer, by idle time",
+    autoclaimTitle: 'Move pending entries from the whole group to one consumer, by idle time',
     setId: 'Set read position…',
     setIdTitle: 'Change where this group reads from next',
     destroy: 'Delete group',

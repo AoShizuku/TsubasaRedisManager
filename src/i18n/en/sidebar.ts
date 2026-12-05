@@ -87,7 +87,7 @@ const sidebar: Messages['sidebar'] = {
     openDbFailed: (db) => `Failed to open db${db}`,
     openDatabaseFailed: 'Failed to open database',
     deleteConnectionBody:
-      'The connection settings and the password saved in the system keychain will be deleted. Data on the server is not affected.',
+      "The connection settings and the password saved in the system keychain will be deleted. Data on the server isn't affected.",
     connectionDeleted: 'Connection deleted',
     deleteConnectionFailed: 'Failed to delete connection',
   },

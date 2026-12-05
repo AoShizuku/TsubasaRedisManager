@@ -27,7 +27,7 @@ const transfer: Messages['transfer'] = {
     submit: 'Export',
     submitCount: (n) => `Export ${keys(n)}`,
     patternPlaceholder: '<pattern>',
-    note: 'One line per key with its serialized value and remaining TTL; "Import" restores it as is',
+    note: 'One line per key with its serialized value and remaining TTL; "Import" restores them as is',
     pickFailed: 'Failed to open the save dialog',
   },
 

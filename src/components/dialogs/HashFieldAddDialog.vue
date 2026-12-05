@@ -11,6 +11,8 @@ import { formatDateTime } from '@/lib/format'
 import { base64FromText } from '@/lib/redisText'
 import { MAX_FIELD_EXPIRY_UNIX } from '@/lib/hashFieldTtl'
 import { newTtlDraft, useTtlDraft } from '@/lib/ttl'
+import { splitBold } from '@/lib/boldMarks'
+import { t } from '@/i18n'
 import { useSessionsStore } from '@/stores/sessions'
 import type { HashFieldInitialTtl } from '@/types/ipc'
 
@@ -77,18 +79,18 @@ async function submit() {
 </script>
 
 <template>
-  <Dlg v-model:open="open" title="新增字段" :description="scopeLabel" :width="520" :busy="busy">
+  <Dlg v-model:open="open" :title="t.ttl.addField.title" :description="scopeLabel" :width="520" :busy="busy">
     <div class="form">
       <fieldset class="keywrite-fieldset" :disabled="busy">
         <div class="form-sec">
           <div class="field">
-            <label>字段</label>
+            <label>{{ t.ttl.addField.field }}</label>
             <div class="field-ctl">
               <input v-model="field" class="input mono grow" spellcheck="false" @input="error = ''" />
             </div>
           </div>
           <div class="field" style="align-items: start">
-            <label>值</label>
+            <label>{{ t.ttl.addField.value }}</label>
             <div class="field-ctl">
               <textarea v-model="value" class="input mono grow" rows="8" spellcheck="false" />
             </div>
@@ -96,17 +98,17 @@ async function submit() {
         </div>
 
         <div class="form-sec">
-          <div class="cap">过期时间</div>
+          <div class="cap">{{ t.ttl.heading }}</div>
           <div class="pop-body" style="padding: 0">
             <!-- 不显示 PERSIST 提示：值与过期时间一起落地，单列一条命令名会让人以为会多发一条 -->
             <TtlModePicker v-model="draft" hide-command-hints />
           </div>
           <p v-if="invalid" class="field-err" style="grid-column: auto; margin-top: 6px">{{ problem }}</p>
           <p v-else-if="resultAt" class="field-hint" style="grid-column: auto; margin-top: 6px">
-            到期于 <b class="num">{{ formatDateTime(resultAt) }}</b>
+            <template v-for="(seg, i) in splitBold(t.ttl.expiresAt(formatDateTime(resultAt)))" :key="i"><b v-if="seg.bold" class="num">{{ seg.text }}</b><template v-else>{{ seg.text }}</template></template>
           </p>
           <p v-else class="field-hint" style="grid-column: auto; margin-top: 6px">
-            字段不过期；若同名字段已存在，只更新值，保留它原有的过期时间
+            {{ t.ttl.addField.persistHint }}
           </p>
         </div>
       </fieldset>
@@ -119,9 +121,9 @@ async function submit() {
 
     <template #footer>
       <span class="spacer" />
-      <Btn :disabled="busy" @click="open = false">取消</Btn>
+      <Btn :disabled="busy" @click="open = false">{{ t.common.cancel }}</Btn>
       <Btn variant="primary" :disabled="!canSubmit" :icon="busy ? 'loader' : undefined" @click="submit">
-        {{ busy ? '保存中…' : '保存' }}
+        {{ busy ? t.ttl.addField.saving : t.common.save }}
       </Btn>
     </template>
   </Dlg>

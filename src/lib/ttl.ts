@@ -1,5 +1,6 @@
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { toDateTimeLocalValue } from './format'
+import { t } from '@/i18n'
 
 /**
  * TTL 本地倒计时。
@@ -71,25 +72,30 @@ export type TtlMode = 'persist' | 'relative' | 'absolute'
  */
 export type TtlCondition = 'nx' | 'xx' | 'gt' | 'lt'
 
+/* 下面三张表只放数据；文案在渲染时按 value / name / unit 从 `t.ttl` 取（doc/frontend/i18n.md「文案必须在渲染时取」）。 */
+
+/** 选项文案：`t.ttl.condition[value]`。 */
 export const TTL_CONDITIONS = [
-  { value: 'nx', flag: 'NX', label: '仅当前没有过期时间时设置' },
-  { value: 'gt', flag: 'GT', label: '仅当会延长现有过期时间时设置' },
-  { value: 'lt', flag: 'LT', label: '仅当会缩短现有过期时间时设置' },
+  { value: 'nx', flag: 'NX' },
+  { value: 'gt', flag: 'GT' },
+  { value: 'lt', flag: 'LT' },
 ] as const
 
+/** 单位文案：`t.ttl.unit[name]`。 */
 export const TTL_UNITS = [
-  { value: 1, label: '秒' },
-  { value: 60, label: '分' },
-  { value: 3600, label: '时' },
-  { value: 86400, label: '天' },
+  { value: 1, name: 'second' },
+  { value: 60, name: 'minute' },
+  { value: 3600, name: 'hour' },
+  { value: 86400, name: 'day' },
 ] as const
 
+/** 按钮文案：`t.ttl.preset[unit](amount)`。 */
 export const TTL_PRESETS = [
-  { seconds: 300, label: '5分' },
-  { seconds: 3600, label: '1时' },
-  { seconds: 86400, label: '1天' },
-  { seconds: 604800, label: '7天' },
-  { seconds: 2592000, label: '30天' },
+  { seconds: 300, amount: 5, unit: 'minute' },
+  { seconds: 3600, amount: 1, unit: 'hour' },
+  { seconds: 86400, amount: 1, unit: 'day' },
+  { seconds: 604800, amount: 7, unit: 'day' },
+  { seconds: 2592000, amount: 30, unit: 'day' },
 ] as const
 
 /**
@@ -200,19 +206,19 @@ export function ttlDraftProblem(draft: TtlDraft, nowMs: number, maxUnix?: number
     case 'relative': {
       const amount: unknown = draft.amount
       if (typeof amount !== 'number' || !Number.isFinite(amount) || amount * draft.unit < 1) {
-        return '过期时间至少 1 秒'
+        return t.ttl.problem.tooShort
       }
       atUnix = Math.floor(nowMs / 1000) + Math.floor(amount * draft.unit)
       break
     }
     case 'absolute': {
       const ms = new Date(draft.absolute).getTime()
-      if (!Number.isFinite(ms) || ms <= nowMs) return '绝对时刻必须晚于当前时间'
+      if (!Number.isFinite(ms) || ms <= nowMs) return t.ttl.problem.notFuture
       atUnix = Math.floor(ms / 1000)
       break
     }
   }
-  if (maxUnix != null && atUnix > maxUnix) return '过期时间不能晚于 9999 年'
+  if (maxUnix != null && atUnix > maxUnix) return t.ttl.problem.pastYear9999
   return null
 }
 

@@ -10,6 +10,8 @@ import { MAX_FIELD_EXPIRY_UNIX, fieldTtlOutcomeNotice, fieldTtlView } from '@/li
 import { hashFieldTtlCommandFor, newTtlDraft, useTtlDraft } from '@/lib/ttl'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
+import { stripMarks } from '@/lib/boldMarks'
+import { t } from '@/i18n'
 
 /**
  * Hash 表格里的「过期」单元格：读数 + 单字段 TTL 的 popover。
@@ -73,7 +75,7 @@ async function apply(close: () => void) {
     // 不管结局如何都刷：字段已不在时表上那一行也该消失
     emit('changed')
   } catch (error) {
-    ui.notifyError(error, '设置过期时间失败')
+    ui.notifyError(error, t.ttl.updateFailed)
   } finally {
     busy.value = false
   }
@@ -86,7 +88,7 @@ async function apply(close: () => void) {
     v-if="readonly"
     class="dt-fttl"
     :class="`is-${view.state}`"
-    title="该连接为只读模式，无法修改过期时间"
+    :title="t.ttl.readonlyTitle"
   >
     {{ view.text }}
   </span>
@@ -95,13 +97,13 @@ async function apply(close: () => void) {
   <span v-else @click.stop>
     <Pop v-model:open="open" :width="288" align="end">
       <template #trigger>
-        <button type="button" class="dt-fttl" :class="`is-${view.state}`" title="点击修改该字段的过期时间">
+        <button type="button" class="dt-fttl" :class="`is-${view.state}`" :title="t.ttl.field.editTitle">
           {{ view.text }}
         </button>
       </template>
 
       <template #default="{ close }">
-        <div class="pop-hd">字段过期时间</div>
+        <div class="pop-hd">{{ t.ttl.field.heading }}</div>
         <div class="pop-body">
           <!-- 命令名提示是 key 级的 PERSIST；字段版本的命令看底部预览 -->
           <TtlModePicker v-model="draft" hide-command-hints />
@@ -111,15 +113,15 @@ async function apply(close: () => void) {
           <template v-if="invalid">
             <span style="color: var(--brand)">{{ problem }}</span>
           </template>
-          <template v-else-if="resultAt">到期于 {{ formatDateTime(resultAt) }}</template>
-          <template v-else>该字段将不再过期</template>
+          <template v-else-if="resultAt">{{ stripMarks(t.ttl.expiresAt(formatDateTime(resultAt))) }}</template>
+          <template v-else>{{ t.ttl.field.willPersist }}</template>
           <span class="cmd">{{ preview }}</span>
         </div>
 
         <div class="pop-ft">
           <span class="spacer" />
-          <Btn size="sm" @click="close()">取消</Btn>
-          <Btn size="sm" variant="primary" :disabled="busy || invalid" @click="apply(close)">应用</Btn>
+          <Btn size="sm" @click="close()">{{ t.common.cancel }}</Btn>
+          <Btn size="sm" variant="primary" :disabled="busy || invalid" @click="apply(close)">{{ t.ttl.apply }}</Btn>
         </div>
       </template>
     </Pop>

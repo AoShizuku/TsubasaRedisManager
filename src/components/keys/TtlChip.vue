@@ -10,6 +10,8 @@ import { formatDateTime, formatTtl, ttlState } from '@/lib/format'
 import { newTtlDraft, ttlCommandFor, useTtlCountdown, useTtlDraft } from '@/lib/ttl'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
+import { stripMarks } from '@/lib/boldMarks'
+import { t } from '@/i18n'
 
 /**
  * TTL 既是读数也是入口，所以它是控件而不是元数据 ——
@@ -69,10 +71,10 @@ async function apply(close: () => void) {
         ? -1
         : Math.floor((resultAt.value!.getTime() - Date.now()) / 1000),
     )
-    ui.notify('ok', '过期时间已更新')
+    ui.notify('ok', t.ttl.updated)
     close()
   } catch (error) {
-    ui.notifyError(error, '设置过期时间失败')
+    ui.notifyError(error, t.ttl.updateFailed)
   } finally {
     busy.value = false
   }
@@ -86,7 +88,7 @@ async function apply(close: () => void) {
     class="ttl"
     :class="`is-${state}`"
     disabled
-    title="该连接为只读模式，无法修改过期时间"
+    :title="t.ttl.readonlyTitle"
   >
     <Icon name="clock" :size="12" />
     <span class="val">{{ text }}</span>
@@ -94,7 +96,7 @@ async function apply(close: () => void) {
 
   <Pop v-else v-model:open="open" :width="288" align="end">
     <template #trigger>
-      <button class="ttl" :class="`is-${state}`" title="点击修改过期时间">
+      <button class="ttl" :class="`is-${state}`" :title="t.ttl.editTitle">
         <Icon name="clock" :size="12" />
         <span class="val">{{ text }}</span>
         <Icon class="caret" name="chevron-down" :size="12" />
@@ -102,7 +104,7 @@ async function apply(close: () => void) {
     </template>
 
     <template #default="{ close }">
-      <div class="pop-hd">过期时间</div>
+      <div class="pop-hd">{{ t.ttl.heading }}</div>
       <div class="pop-body">
         <TtlModePicker v-model="draft" />
       </div>
@@ -111,16 +113,16 @@ async function apply(close: () => void) {
         <template v-if="invalid">
           <span style="color: var(--brand)">{{ problem }}</span>
         </template>
-        <template v-else-if="resultAt">到期于 {{ formatDateTime(resultAt) }}</template>
-        <template v-else>该 Key 将不再过期</template>
+        <template v-else-if="resultAt">{{ stripMarks(t.ttl.expiresAt(formatDateTime(resultAt))) }}</template>
+        <template v-else>{{ t.ttl.keyWillPersist }}</template>
         <span class="cmd">{{ preview }}</span>
       </div>
 
       <div class="pop-ft">
         <span class="spacer" />
-        <Btn size="sm" @click="close()">取消</Btn>
+        <Btn size="sm" @click="close()">{{ t.common.cancel }}</Btn>
         <Btn size="sm" variant="primary" :disabled="busy || invalid" @click="apply(close)">
-          应用
+          {{ t.ttl.apply }}
         </Btn>
       </div>
     </template>

@@ -6,7 +6,7 @@ import Dlg from '@/components/ui/Dlg.vue'
 import Icon from '@/components/ui/Icon.vue'
 import TtlModePicker from '@/components/keys/TtlModePicker.vue'
 import { setHashFieldTtl } from '@/api/redis'
-import { formatCount, formatDateTime, formatSpan } from '@/lib/format'
+import { formatDateTime, formatSpan } from '@/lib/format'
 import { MAX_FIELD_EXPIRY_UNIX } from '@/lib/hashFieldTtl'
 import {
   hashFieldTtlCommandFor,
@@ -18,6 +18,8 @@ import {
 } from '@/lib/ttl'
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
+import { splitBold } from '@/lib/boldMarks'
+import { t } from '@/i18n'
 import type { HashFieldTtlOutcome } from '@/types/ipc'
 
 /**
@@ -70,8 +72,6 @@ const pastAbsolute = computed(
   () => draft.value.mode === 'absolute' && !(absoluteMs.value > Date.now()),
 )
 
-const countLabel = computed(() => `${formatCount(props.fields.length)} 个字段`)
-
 /** 到期时刻落在「即将过期」阈值内：这批字段马上就会消失，返回还剩多少秒。 */
 const imminentIn = computed<number | null>(() => {
   if (draft.value.mode === 'persist' || invalid.value) return null
@@ -82,11 +82,11 @@ const imminentIn = computed<number | null>(() => {
 })
 
 const submitLabel = computed(() => {
-  if (busy.value) return '处理中…'
-  if (draft.value.mode === 'persist') return '移除过期时间'
+  if (busy.value) return t.common.processing
+  if (draft.value.mode === 'persist') return t.ttl.fieldDialog.remove
   const span = imminentIn.value
-  if (span === null) return '设置过期时间'
-  return `设置过期时间（${countLabel.value}将在 ${formatSpan(span)}内消失）`
+  if (span === null) return t.ttl.fieldDialog.submit
+  return t.ttl.fieldDialog.submitImminent(props.fields.length, formatSpan(span))
 })
 
 const preview = computed(
@@ -135,41 +135,41 @@ async function submit() {
 </script>
 
 <template>
-  <Dlg v-model:open="open" title="设置字段过期时间" :description="scopeLabel" :width="520" :busy="busy">
+  <Dlg v-model:open="open" :title="t.ttl.fieldDialog.title" :description="scopeLabel" :width="520" :busy="busy">
     <div class="form">
       <fieldset class="keywrite-fieldset" :disabled="busy">
         <div class="form-sec">
-          <div class="cap">范围</div>
+          <div class="cap">{{ t.ttl.fieldDialog.scope }}</div>
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
               <span class="keywrite-key mono selectable">{{ keyLabel(keyName) }}</span>
-              <span v-if="isBinaryKey(keyName)" class="key-bin">二进制</span>
+              <span v-if="isBinaryKey(keyName)" class="key-bin">{{ t.common.binary }}</span>
             </div>
           </div>
           <div class="field">
-            <label>字段</label>
+            <label>{{ t.ttl.fieldDialog.fields }}</label>
             <div class="field-ctl">
               <!-- 勾的只可能是已加载的行，说出来 -->
-              <span class="num">已勾选 {{ countLabel }}</span>
-              <span class="muted" style="font-size: var(--fs-11)">仅限已加载的字段</span>
+              <span class="num">{{ t.ttl.fieldDialog.selected(fields.length) }}</span>
+              <span class="muted" style="font-size: var(--fs-11)">{{ t.ttl.fieldDialog.loadedOnly }}</span>
             </div>
           </div>
         </div>
 
         <div class="form-sec">
-          <div class="cap">过期时间</div>
+          <div class="cap">{{ t.ttl.heading }}</div>
           <div class="pop-body" style="padding: 0">
             <TtlModePicker v-model="draft" hide-command-hints />
           </div>
         </div>
 
         <div class="form-sec">
-          <div class="cap">条件</div>
+          <div class="cap">{{ t.ttl.condition.heading }}</div>
 
           <label class="pop-opt">
             <span class="radio" :class="{ on: condition === null }" @click="conditionsUsable && (condition = null)" />
-            <span :class="{ muted: !conditionsUsable }">总是设置</span>
+            <span :class="{ muted: !conditionsUsable }">{{ t.ttl.condition.always }}</span>
           </label>
 
           <label v-for="item in TTL_CONDITIONS" :key="item.value" class="pop-opt">
@@ -178,13 +178,13 @@ async function submit() {
               :class="{ on: condition === item.value }"
               @click="conditionsUsable && (condition = item.value)"
             />
-            <span :class="{ muted: !conditionsUsable }">{{ item.label }}</span>
+            <span :class="{ muted: !conditionsUsable }">{{ t.ttl.condition[item.value] }}</span>
             <span class="spacer" />
             <span class="muted mono" style="font-size: var(--fs-10)">{{ item.flag }}</span>
           </label>
 
           <p v-if="!conditionsUsable" class="field-hint" style="grid-column: auto; margin-top: 6px">
-            HPERSIST 没有条件参数
+            {{ t.ttl.condition.none('HPERSIST') }}
           </p>
         </div>
       </fieldset>
@@ -199,25 +199,25 @@ async function submit() {
       <div class="bulk-note">
         <!-- 过去的绝对时刻 = 立即删除。硬拦，并且把话说明白。 -->
         <template v-if="invalid && pastAbsolute">
-          <span class="bulk-danger">{{ problem }} —— 这等于立即删除{{ countLabel }}</span>
+          <span class="bulk-danger">{{ t.ttl.fieldDialog.pastMeansDelete(problem ?? '', fields.length) }}</span>
         </template>
         <template v-else-if="invalid">
           <span class="bulk-danger">{{ problem }}</span>
         </template>
         <template v-else-if="draft.mode === 'persist'">
-          <span>{{ countLabel }}将不再过期</span>
+          <span>{{ t.ttl.fieldDialog.willPersist(fields.length) }}</span>
         </template>
         <template v-else-if="resultAt">
           <span :class="{ 'bulk-danger': imminentIn !== null }">
             <Icon v-if="imminentIn !== null" name="alert-triangle" :size="12" />
-            {{ countLabel }}将于 <b class="num">{{ formatDateTime(resultAt) }}</b> 过期
+            <template v-for="(seg, i) in splitBold(t.ttl.fieldDialog.willExpire(fields.length, formatDateTime(resultAt)))" :key="i"><b v-if="seg.bold" class="num">{{ seg.text }}</b><template v-else>{{ seg.text }}</template></template>
           </span>
         </template>
         <span class="bulk-cmd mono">{{ preview }}</span>
       </div>
 
       <span class="spacer" />
-      <Btn :disabled="busy" @click="open = false">取消</Btn>
+      <Btn :disabled="busy" @click="open = false">{{ t.common.cancel }}</Btn>
       <Btn
         :variant="imminentIn !== null ? 'dangerSolid' : 'primary'"
         :disabled="!canSubmit"

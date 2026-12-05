@@ -1,7 +1,8 @@
 import { onScopeDispose, ref, watch, type Ref } from 'vue'
-import { formatCount, formatTtl, ttlState, type TtlState } from './format'
+import { formatTtl, ttlState, type TtlState } from './format'
 import type { TtlMode } from './ttl'
 import type { HashFieldTtlOutcome } from '@/types/ipc'
+import { t } from '@/i18n'
 
 /**
  * Hash 字段 TTL 的读数与结局文案。见 doc/frontend/ttl.md「Hash 字段 TTL」。
@@ -64,7 +65,7 @@ export interface FieldTtlView {
  */
 export function fieldTtlView(remaining: number | null, soonThreshold: number): FieldTtlView {
   if (remaining === null) return { state: 'unknown', text: '—' }
-  if (remaining === -2) return { state: 'gone', text: '已过期' }
+  if (remaining === -2) return { state: 'gone', text: t.ttl.field.expired }
   return { state: ttlState(remaining, soonThreshold), text: formatTtl(remaining) }
 }
 
@@ -109,8 +110,6 @@ export interface FieldTtlNotice {
   detail: string | null
 }
 
-const GONE_DETAIL = '它可能已经过期，或被别的客户端删除'
-
 /** 单个字段的结局。deleted / missing 要明确说出字段已经不在了。 */
 export function fieldTtlOutcomeNotice(
   outcome: HashFieldTtlOutcome | undefined,
@@ -118,16 +117,16 @@ export function fieldTtlOutcomeNotice(
 ): FieldTtlNotice {
   switch (outcome) {
     case 'applied':
-      return { kind: 'ok', text: mode === 'persist' ? '已移除过期时间' : '过期时间已更新', detail: null }
+      return { kind: 'ok', text: mode === 'persist' ? t.ttl.field.removed : t.ttl.updated, detail: null }
     case 'noTtl':
-      return { kind: 'info', text: '该字段本来就不过期', detail: null }
+      return { kind: 'info', text: t.ttl.field.alreadyPersistent, detail: null }
     case 'conditionNotMet':
-      return { kind: 'info', text: '条件不满足，过期时间未修改', detail: null }
+      return { kind: 'info', text: t.ttl.field.conditionNotMet, detail: null }
     case 'deleted':
-      return { kind: 'warn', text: '字段已被删除', detail: '设定的到期时刻已经过去，服务端当即删除了这个字段' }
+      return { kind: 'warn', text: t.ttl.field.deleted, detail: t.ttl.field.deletedDetail }
     case 'missing':
     case undefined:
-      return { kind: 'warn', text: '字段已不存在', detail: GONE_DETAIL }
+      return { kind: 'warn', text: t.ttl.field.missing, detail: t.ttl.field.missingDetail }
   }
 }
 
@@ -150,16 +149,17 @@ export function summarizeFieldTtlOutcomes(
   }
   for (const outcome of outcomes) count[outcome] += 1
 
-  const parts = [`${mode === 'persist' ? '已移除过期时间' : '已设置'} ${formatCount(count.applied)}`]
-  if (count.conditionNotMet) parts.push(`条件不满足 ${formatCount(count.conditionNotMet)}`)
-  if (count.noTtl) parts.push(`本来就不过期 ${formatCount(count.noTtl)}`)
-  if (count.deleted) parts.push(`到期已删除 ${formatCount(count.deleted)}`)
-  if (count.missing) parts.push(`已不存在 ${formatCount(count.missing)}`)
+  const summary = t.ttl.field.summary
+  const parts = [mode === 'persist' ? summary.removed(count.applied) : summary.applied(count.applied)]
+  if (count.conditionNotMet) parts.push(summary.conditionNotMet(count.conditionNotMet))
+  if (count.noTtl) parts.push(summary.alreadyPersistent(count.noTtl))
+  if (count.deleted) parts.push(summary.deleted(count.deleted))
+  if (count.missing) parts.push(summary.missing(count.missing))
 
   const gone = count.deleted + count.missing > 0
   return {
     kind: gone ? 'warn' : count.applied > 0 ? 'ok' : 'info',
-    text: parts.join('，'),
-    detail: count.missing ? `已不存在的字段：${GONE_DETAIL}` : null,
+    text: parts.join(summary.separator),
+    detail: count.missing ? summary.missingDetail : null,
   }
 }

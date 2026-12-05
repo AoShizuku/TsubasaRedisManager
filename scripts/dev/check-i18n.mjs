@@ -43,16 +43,6 @@ const PENDING = new Set([
   'src/components/dialogs/KeyBytesInput.vue',
   'src/components/dialogs/ByteRowsEditor.vue',
   'src/lib/keyCreation.ts',
-  'src/components/dialogs/BatchTtlDialog.vue',
-  'src/components/dialogs/BatchDeleteDialog.vue',
-  'src/components/dialogs/KeyScopePicker.vue',
-  'src/components/dialogs/HashFieldTtlDialog.vue',
-  'src/components/dialogs/HashFieldAddDialog.vue',
-  'src/components/keys/viewers/HashFieldTtlCell.vue',
-  'src/components/keys/TtlChip.vue',
-  'src/components/keys/TtlModePicker.vue',
-  'src/lib/ttl.ts',
-  'src/lib/hashFieldTtl.ts',
 
   // 值查看器
   'src/components/keys/KeyTab.vue',

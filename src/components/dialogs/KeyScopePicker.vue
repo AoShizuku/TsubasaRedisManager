@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { formatCount } from '@/lib/format'
 import type { KeyScope } from '@/lib/keyScope'
+import { splitBold } from '@/lib/boldMarks'
+import { t } from '@/i18n'
 
 /**
  * 作用范围：「已选中的 N 个 Key」/「匹配模式」二选一。批量 TTL、批量删除、导出三处共用。
@@ -27,7 +28,7 @@ const pattern = defineModel<string>('pattern', { required: true })
 
 <template>
   <div class="form-sec">
-    <div class="cap">作用范围</div>
+    <div class="cap">{{ t.batch.scope.heading }}</div>
 
     <label class="pop-opt">
       <span
@@ -36,20 +37,20 @@ const pattern = defineModel<string>('pattern', { required: true })
         @click="selectedCount > 0 && (scope = 'keys')"
       />
       <span :class="{ muted: selectedCount === 0 }">
-        已选中的 <b class="num">{{ formatCount(selectedCount) }}</b> 个 Key
+        <template v-for="(seg, i) in splitBold(t.batch.scope.selected(selectedCount))" :key="i"><b v-if="seg.bold" class="num">{{ seg.text }}</b><template v-else>{{ seg.text }}</template></template>
       </span>
       <span v-if="selectedCount === 0" class="muted" style="font-size: var(--fs-11)">
-        （没有勾选任何 Key）
+        {{ t.batch.scope.noneSelected }}
       </span>
     </label>
 
     <label class="pop-opt">
       <span class="radio" :class="{ on: scope === 'pattern' }" @click="scope = 'pattern'" />
-      <span>匹配模式</span>
+      <span>{{ t.batch.scope.pattern }}</span>
       <input
         v-model="pattern"
         class="input mono grow"
-        placeholder="例如 cache:page:*"
+        :placeholder="t.batch.scope.patternPlaceholder"
         @focus="scope = 'pattern'"
       />
       <slot name="pattern-action" />
@@ -58,10 +59,10 @@ const pattern = defineModel<string>('pattern', { required: true })
     <!-- 模式的命中数在 SCAN 之前是未知的。不要编一个数字出来。 -->
     <p v-if="scope === 'pattern'" class="field-hint" style="grid-column: auto; margin-top: 4px">
       <template v-if="estimated !== null">
-        试算命中 <b class="num">{{ formatCount(estimated) }}</b> 个 Key
+        <template v-for="(seg, i) in splitBold(t.batch.scope.estimated(estimated))" :key="i"><b v-if="seg.bold" class="num">{{ seg.text }}</b><template v-else>{{ seg.text }}</template></template>
       </template>
       <template v-else>
-        数量未知，执行中可随时在状态栏停止
+        {{ t.batch.scope.unknown }}
       </template>
     </p>
   </div>

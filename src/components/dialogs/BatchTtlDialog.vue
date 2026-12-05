@@ -6,7 +6,7 @@ import Icon from '@/components/ui/Icon.vue'
 import KeyScopePicker from './KeyScopePicker.vue'
 import TtlModePicker from '@/components/keys/TtlModePicker.vue'
 import { startBatchTtl } from '@/api/redis'
-import { formatCount, formatDateTime, formatSpan } from '@/lib/format'
+import { formatDateTime, formatSpan } from '@/lib/format'
 import {
   newTtlDraft,
   ttlCommandFor,
@@ -20,6 +20,8 @@ import { useSettingsStore } from '@/stores/settings'
 import { useTasksStore } from '@/stores/tasks'
 import { useUiStore } from '@/stores/ui'
 import type { BatchTtlTaskOptions } from '@/types/ipc'
+import { splitBold } from '@/lib/boldMarks'
+import { t } from '@/i18n'
 
 /**
  * 批量设置过期时间。
@@ -112,15 +114,11 @@ const imminentIn = computed<number | null>(() => {
   return span <= settings.state.ttlSoonThreshold ? span : null
 })
 
-const affectedLabel = computed(() =>
-  affected.value === null ? '匹配的 Key' : `${formatCount(affected.value)} 个 Key`,
-)
-
 const submitLabel = computed(() => {
-  if (draft.value.mode === 'persist') return '取消过期时间'
+  if (draft.value.mode === 'persist') return t.batch.ttl.persist
   const span = imminentIn.value
-  if (span === null) return '设置 TTL'
-  return `设置 TTL（${affectedLabel.value}将在 ${formatSpan(span)}内消失）`
+  if (span === null) return t.batch.ttl.submit
+  return t.batch.ttl.submitImminent(affected.value, formatSpan(span))
 })
 
 const preview = computed(
@@ -175,9 +173,9 @@ async function estimate() {
     const started = await startBatchTtl(current.sessionId, optionsFor(true))
     const summary = await tasks.watchSettled(started.taskId)
     estimated.value = summary.status === 'completed' ? summary.processed : null
-    if (summary.status !== 'completed') ui.notify('warn', '试算未完成')
+    if (summary.status !== 'completed') ui.notify('warn', t.batch.dryRunIncomplete)
   } catch (error) {
-    ui.notifyError(error, '试算失败')
+    ui.notifyError(error, t.batch.dryRunFailed)
   } finally {
     estimating.value = false
   }
@@ -194,7 +192,7 @@ async function submit() {
     ui.closeBatchTtl()
     void report(started.taskId, current.sessionId)
   } catch (error) {
-    ui.notifyError(error, '批量设置过期时间失败')
+    ui.notifyError(error, t.batch.ttl.failed)
   } finally {
     busy.value = false
   }
@@ -207,14 +205,14 @@ async function submit() {
 async function report(taskId: string, sessionId: string) {
   const summary = await tasks.watchSettled(taskId)
   if (summary.status === 'failed') {
-    ui.notify('danger', '批量设置过期时间失败', summary.message)
+    ui.notify('danger', t.batch.ttl.failed, summary.message)
   } else if (summary.status === 'cancelled') {
-    ui.notify('warn', `已停止，已设置 ${formatCount(summary.succeeded)} 个 Key`)
+    ui.notify('warn', t.batch.ttl.stopped(summary.succeeded))
   } else {
     const unchanged = Math.max(0, summary.processed - summary.succeeded - summary.failed)
-    const parts = [`已设置 ${formatCount(summary.succeeded)} 个`]
-    if (unchanged > 0) parts.push(`未变更 ${formatCount(unchanged)} 个`)
-    if (summary.failed > 0) parts.push(`失败 ${formatCount(summary.failed)} 个`)
+    const parts = [t.batch.ttl.doneSet(summary.succeeded)]
+    if (unchanged > 0) parts.push(t.batch.ttl.doneUnchanged(unchanged))
+    if (summary.failed > 0) parts.push(t.batch.ttl.doneFailed(summary.failed))
     ui.notify(summary.failed > 0 ? 'danger' : 'ok', parts.join(' · '), summary.message)
   }
 
@@ -230,7 +228,7 @@ async function report(taskId: string, sessionId: string) {
   <Dlg
     v-if="target"
     v-model:open="open"
-    title="批量设置过期时间"
+    :title="t.batch.ttl.title"
     :description="scopeLabel"
     :width="520"
     :busy="busy"
@@ -247,23 +245,23 @@ async function report(taskId: string, sessionId: string) {
             size="sm"
             :icon="estimating ? 'loader' : 'search'"
             :disabled="scope !== 'pattern' || !canEstimate"
-            title="扫一遍但不改任何东西，只数出会影响多少个 Key"
+            :title="t.batch.ttl.dryRunTitle"
             @click="estimate"
           >
-            试算
+            {{ t.batch.dryRun }}
           </Btn>
         </template>
       </KeyScopePicker>
 
       <div class="form-sec">
-        <div class="cap">过期时间</div>
+        <div class="cap">{{ t.ttl.heading }}</div>
         <div class="pop-body" style="padding: 0">
           <TtlModePicker v-model="draft" />
         </div>
       </div>
 
       <div class="form-sec">
-        <div class="cap">条件</div>
+        <div class="cap">{{ t.ttl.condition.heading }}</div>
 
         <label class="pop-opt">
           <span
@@ -271,7 +269,7 @@ async function report(taskId: string, sessionId: string) {
             :class="{ on: condition === null }"
             @click="conditionsUsable && (condition = null)"
           />
-          <span :class="{ muted: !conditionsUsable }">总是设置</span>
+          <span :class="{ muted: !conditionsUsable }">{{ t.ttl.condition.always }}</span>
         </label>
 
         <label v-for="item in TTL_CONDITIONS" :key="item.value" class="pop-opt">
@@ -280,7 +278,7 @@ async function report(taskId: string, sessionId: string) {
             :class="{ on: condition === item.value }"
             @click="conditionsUsable && (condition = item.value)"
           />
-          <span :class="{ muted: !conditionsUsable }">{{ item.label }}</span>
+          <span :class="{ muted: !conditionsUsable }">{{ t.ttl.condition[item.value] }}</span>
           <span class="spacer" />
           <span class="muted mono" style="font-size: var(--fs-10)">{{ item.flag }}</span>
         </label>
@@ -294,7 +292,7 @@ async function report(taskId: string, sessionId: string) {
           class="field-hint"
           style="grid-column: auto; margin-top: 6px"
         >
-          PERSIST 没有条件参数
+          {{ t.ttl.condition.none('PERSIST') }}
         </p>
       </div>
     </div>
@@ -304,26 +302,26 @@ async function report(taskId: string, sessionId: string) {
         <!-- 过去的绝对时刻 = 立即删除。硬拦，并且把话说明白。 -->
         <template v-if="invalid && draft.mode === 'absolute'">
           <span class="bulk-danger">
-            {{ problem }} —— 这等于立即删除{{ affectedLabel }}
+            {{ t.batch.ttl.pastMeansDelete(problem ?? '', affected) }}
           </span>
         </template>
         <template v-else-if="invalid">
           <span class="bulk-danger">{{ problem }}</span>
         </template>
         <template v-else-if="draft.mode === 'persist'">
-          <span>{{ affectedLabel }}将不再过期</span>
+          <span>{{ t.batch.ttl.willPersist(affected) }}</span>
         </template>
         <template v-else-if="resultAt">
           <span :class="{ 'bulk-danger': imminentIn !== null }">
             <Icon v-if="imminentIn !== null" name="alert-triangle" :size="12" />
-            {{ affectedLabel }}将于 <b class="num">{{ formatDateTime(resultAt) }}</b> 过期
+            <template v-for="(seg, i) in splitBold(t.batch.ttl.willExpire(affected, formatDateTime(resultAt)))" :key="i"><b v-if="seg.bold" class="num">{{ seg.text }}</b><template v-else>{{ seg.text }}</template></template>
           </span>
         </template>
         <span class="bulk-cmd mono">{{ preview }}</span>
       </div>
 
       <span class="spacer" />
-      <Btn :disabled="busy" @click="ui.closeBatchTtl()">取消</Btn>
+      <Btn :disabled="busy" @click="ui.closeBatchTtl()">{{ t.common.cancel }}</Btn>
       <Btn
         :variant="imminentIn !== null ? 'dangerSolid' : 'primary'"
         :disabled="!canSubmit"

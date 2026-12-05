@@ -5,13 +5,13 @@ import Dlg from '@/components/ui/Dlg.vue'
 import Icon from '@/components/ui/Icon.vue'
 import KeyScopePicker from './KeyScopePicker.vue'
 import { startBatchDelete } from '@/api/redis'
-import { formatCount } from '@/lib/format'
 import { scopeAffected, scopeReady, scopeTaskArgs, type KeyScope } from '@/lib/keyScope'
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
 import { useTasksStore } from '@/stores/tasks'
 import { useUiStore } from '@/stores/ui'
 import type { BatchDeleteTaskOptions } from '@/types/ipc'
+import { t } from '@/i18n'
 
 /**
  * 批量删除 Key。
@@ -80,22 +80,21 @@ const affected = computed(() => scopeAffected(scope.value, selectedCount.value, 
  * 数字说不出这件事（试算出来的一千万只是个大数字），DB 号说得出来。
  */
 const wipesDb = computed(() => scope.value === 'pattern' && pattern.value.trim() === '*')
-const dbLabel = computed(() => (session.value ? `db${session.value.db}` : '当前 DB'))
 
 /**
  * 按钮上要写清楚这一下会删掉什么。删除永远危险，所以颜色不变（永远是红的），
  * 变的是它说了多少 —— 数量确定就写数字，不确定就承认不确定。见 doc/frontend/batch.md「危险写在按钮上」。
  */
 const submitLabel = computed(() => {
-  if (wipesDb.value) return `删除 ${dbLabel.value} 的全部 Key`
-  if (affected.value === null) return '删除匹配的全部 Key（数量未知）'
-  return `删除 ${formatCount(affected.value)} 个 Key`
+  if (wipesDb.value) return session.value ? t.batch.delete.wipeDb(session.value.db) : t.batch.delete.wipeCurrentDb
+  if (affected.value === null) return t.batch.delete.allMatching
+  return t.batch.delete.submit(affected.value)
 })
 
 const preview = computed(() =>
   scope.value === 'keys'
     ? 'DEL <key>'
-    : `SCAN MATCH ${pattern.value.trim() || '<模式>'} → DEL`,
+    : `SCAN MATCH ${pattern.value.trim() || t.batch.delete.patternPlaceholder} → DEL`,
 )
 
 /**
@@ -144,9 +143,9 @@ async function estimate() {
     const summary = await tasks.watchSettled(started.taskId)
     // 试算不删东西，命中数走 processed
     estimated.value = summary.status === 'completed' ? summary.processed : null
-    if (summary.status !== 'completed') ui.notify('warn', '试算未完成')
+    if (summary.status !== 'completed') ui.notify('warn', t.batch.dryRunIncomplete)
   } catch (error) {
-    ui.notifyError(error, '试算失败')
+    ui.notifyError(error, t.batch.dryRunFailed)
   } finally {
     estimating.value = false
   }
@@ -165,7 +164,7 @@ async function submit() {
     ui.closeBatchDelete()
     void report(started.taskId, current.sessionId, prefix)
   } catch (error) {
-    ui.notifyError(error, '批量删除失败')
+    ui.notifyError(error, t.batch.delete.failed)
   } finally {
     busy.value = false
   }
@@ -182,11 +181,11 @@ async function submit() {
 async function report(taskId: string, sessionId: string, prefix: string | null) {
   const summary = await tasks.watchSettled(taskId)
   if (summary.status === 'failed') {
-    ui.notify('danger', '批量删除失败', summary.message)
+    ui.notify('danger', t.batch.delete.failed, summary.message)
   } else if (summary.status === 'cancelled') {
-    ui.notify('warn', `已停止，已删除 ${formatCount(summary.succeeded)} 个 Key`)
+    ui.notify('warn', t.batch.delete.stopped(summary.succeeded))
   } else {
-    ui.notify('ok', `已删除 ${formatCount(summary.succeeded)} 个 Key`)
+    ui.notify('ok', t.batch.delete.done(summary.succeeded))
   }
 
   // 三种结局都要刷：停下之前删掉的是真删了，报错之前删掉的也是。
@@ -211,7 +210,7 @@ async function report(taskId: string, sessionId: string, prefix: string | null) 
   <Dlg
     v-if="target"
     v-model:open="open"
-    title="批量删除 Key"
+    :title="t.batch.delete.title"
     :description="scopeLabel"
     :width="520"
     :busy="busy"
@@ -228,10 +227,10 @@ async function report(taskId: string, sessionId: string, prefix: string | null) 
             size="sm"
             :icon="estimating ? 'loader' : 'search'"
             :disabled="scope !== 'pattern' || !canEstimate"
-            title="扫一遍但不删任何东西，只数出会删掉多少个 Key"
+            :title="t.batch.delete.dryRunTitle"
             @click="estimate"
           >
-            试算
+            {{ t.batch.dryRun }}
           </Btn>
         </template>
       </KeyScopePicker>
@@ -242,13 +241,13 @@ async function report(taskId: string, sessionId: string, prefix: string | null) 
         <!-- 危险要在按下之前就说出来，而且要说实话：删除没有撤销 -->
         <span class="bulk-danger">
           <Icon name="alert-triangle" :size="12" />
-          这些 Key 会被立即删除，不可撤销
+          {{ t.batch.delete.warning }}
         </span>
         <span class="bulk-cmd mono">{{ preview }}</span>
       </div>
 
       <span class="spacer" />
-      <Btn :disabled="busy" @click="ui.closeBatchDelete()">取消</Btn>
+      <Btn :disabled="busy" @click="ui.closeBatchDelete()">{{ t.common.cancel }}</Btn>
       <!-- 整句包一个 .num：.btn 是 flex，把数字单独拆成一个子元素会被 gap 撑开 -->
       <Btn variant="dangerSolid" :disabled="!canSubmit" @click="submit">
         <span class="num">{{ submitLabel }}</span>

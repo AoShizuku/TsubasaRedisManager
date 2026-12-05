@@ -63,6 +63,17 @@ const openAfter = ref(true)
 const error = ref('')
 const conflict = ref(false)
 const uncertain = ref(false)
+/** 这些失败可能发生在目标已经写入之后：连接层的失败与超时，以及后端明说结果未知的。 */
+const OUTCOME_UNKNOWN_CODES: ReadonlySet<string> = new Set([
+  'frontend.unexpected',
+  'redis.key_outcome_unknown',
+  'redis.key_outcome_interrupted',
+  'redis.connection_failed',
+  'redis.connection_not_found',
+  'redis.tls_failed',
+  'redis.cluster_failed',
+  'redis.sentinel_failed',
+])
 const written = ref(false)
 const sourceType = ref<string | null>(null)
 const submitted = ref<{ sessionId: string; key: KeyId } | null>(null)
@@ -262,8 +273,9 @@ async function submit() {
     }
     conflict.value = fault.code === 'redis.key_exists'
     // 服务端错误以外的通信异常可能发生在写入已完成之后；保留目标供核对。
+    // 按 code 与库的原文（detail）判断，不看 message：message 是按界面语言渲染的句子
     uncertain.value = writing && !conflict.value && (
-      fault.code === 'frontend.unexpected' || /timeout|timed out|connection|broken pipe|I\/O|network|closed|reset/i.test(fault.text)
+      OUTCOME_UNKNOWN_CODES.has(fault.code) || /timeout|timed out|connection|broken pipe|I\/O|network|closed|reset/i.test(fault.detail ?? '')
     )
     error.value = uncertain.value ? t.keyWrite.error.uncertain(fault.text) : fault.text
   } finally { busy.value = false }

@@ -214,7 +214,8 @@ async function report(taskId: string, sessionId: string) {
     const parts = [t.batch.ttl.doneSet(summary.succeeded)]
     if (unchanged > 0) parts.push(t.batch.ttl.doneUnchanged(unchanged))
     if (summary.failed > 0) parts.push(t.batch.ttl.doneFailed(summary.failed))
-    ui.notify(summary.failed > 0 ? 'danger' : 'ok', parts.join(' · '), summary.message)
+    // 任务摘要说的也是这几个数，标题里已经有了，不再挂成详情
+    ui.notify(summary.failed > 0 ? 'danger' : 'ok', parts.join(' · '))
   }
 
   // 三种结局都要刷：停下之前改掉的是真改了，任务报错（比如连接中途断开）之前改掉的也是。

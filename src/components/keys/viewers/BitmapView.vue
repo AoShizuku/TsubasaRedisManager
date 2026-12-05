@@ -517,10 +517,8 @@ async function countAll() {
     } else if (summary.status === 'failed') {
       note.value = { text: t.common.withDetail(t.bitmap.countFailed, summary.message ?? ''), error: true }
     } else if (summary.failed > 0) {
-      note.value = {
-        text: t.common.withDetail(t.bitmap.chunkedIncomplete(summary.failed), summary.message ?? ''),
-        error: true,
-      }
+      // 任务摘要已经是整句（几块中几块失败、结果不完整、第一处失败的原因），再套一句就说两遍
+      note.value = { text: summary.message || t.bitmap.chunkedIncomplete(summary.failed), error: true }
     } else {
       note.value = { text: t.bitmap.chunkedDone(summary.processed) }
     }

@@ -8,7 +8,7 @@
 npm run dev          # vite dev server（127.0.0.1:1420）
 npm run tauri:dev    # 完整桌面应用
 npm run build        # vue-tsc -b && vite build，类型错误会让构建失败
-npm run check        # build + clippy + cargo test（不需要 Redis）
+npm run check        # 文案检查 + build + vitest + clippy + cargo test（不需要 Redis）
 cargo test --manifest-path src-tauri/Cargo.toml
 
 ./scripts/dev/e2e.ps1        # 起本地 Redis（单机 + 集群）跑 e2e，跑完保留环境
@@ -33,7 +33,7 @@ ACL 场景的用户由测试自己用 `ACL SETUSER … reset` 建、用完删。
 
 | 层 | 跑法 | 管什么 |
 |---|---|---|
-| 前端单元测试 | `npm test`（`vitest run`），`*.test.ts` 与被测模块同目录 | 纯函数与 store：codec 解析器、解码链、key 路径、CLI 行编辑、会话 / 任务 / 克隆 store |
+| 前端单元测试 | `npm test`（`vitest run`），`*.test.ts` 与被测模块同目录；`src/vitest.setup.ts` 把界面语言固定为中文 | 纯函数与 store：codec 解析器、解码链、key 路径、CLI 行编辑、会话 / 任务 / 克隆 store、词典完整性 |
 | Rust 单元测试 | `cargo test`，`#[cfg(test)]` 模块 | 命令拼装、形状转换、任务逻辑，喂手工构造的 `redis::Value` |
 | e2e | `./scripts/dev/e2e.ps1`，`src-tauri/tests/` 里 `#[ignore]` 的用例 | 真实服务端的形状，见上一节 |
 
@@ -63,7 +63,8 @@ ACL 场景的用户由测试自己用 `ACL SETUSER … reset` 建、用完删。
 
 ## CI 与发布
 
-- **CI**（`.github/workflows/ci.yml`）：推送与 PR 在 `windows-latest` 上分步跑 `npm run check` 的四段。
+- **CI**（`.github/workflows/ci.yml`）：推送与 PR 在 `windows-latest` 上分步跑 `npm run check` 的五段
+  （文案检查见 [frontend/i18n](frontend/i18n.md)「检查脚本」）。
   Rust 版本由仓库根的 `rust-toolchain.toml` 钉住，本地与 CI 同版：clippy 开着 `-D warnings`，
   跟随 stable 的话，新版本带来的新 lint 会让没改过的代码突然变红。升级时改这个文件并一起修新 lint。
   不跑 e2e——e2e 要 Docker 起一组 Redis，功能合入 develop 与发版前在本地全量跑。

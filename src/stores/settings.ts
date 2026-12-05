@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { reactive, ref, watch } from 'vue'
 import { setZoomFactor } from '@/api/native'
+import { resolveLocale, setLocale, type LanguageSetting } from '@/i18n'
 
 export type Density = 'compact' | 'standard' | 'cozy'
 export type TreeMode = 'tree' | 'list'
@@ -10,6 +11,8 @@ export type TreeMode = 'tree' | 'list'
  * connections.json，也不该跟着连接配置走。
  */
 export interface Settings {
+  /** 界面语言，`auto` 跟随系统。见 doc/frontend/i18n.md「语言设置」。 */
+  language: LanguageSetting
   /* 外观 */
   density: Density
   uiFont: string
@@ -50,6 +53,7 @@ export interface Settings {
 }
 
 const DEFAULTS: Settings = {
+  language: 'auto',
   density: 'standard',
   uiFont: '',
   monoFont: '',
@@ -93,9 +97,16 @@ export const useSettingsStore = defineStore('settings', () => {
   const state = reactive<Settings>(load())
   const fontCandidates = ref<string[]>([])
 
-  /** 密度与字体是 CSS 变量驱动的，改动直接写到根元素上。 */
+  /**
+   * 密度与字体是 CSS 变量驱动的，改动直接写到根元素上。
+   * 语言同理：切换即时生效、不重载窗口；`<html lang>` 影响 WebView2 的字体回退，
+   * 见 doc/frontend/visual-language.md「中文不能穿透等宽栈」。
+   */
   function applyToDocument() {
     const root = document.documentElement
+    const locale = resolveLocale(state.language, globalThis.navigator?.language)
+    setLocale(locale)
+    root.lang = locale
     root.dataset.density = state.density
     root.style.setProperty('--ff-ui-user', state.uiFont ? `"${state.uiFont}", var(--ff-ui)` : 'var(--ff-ui)')
     root.style.setProperty(

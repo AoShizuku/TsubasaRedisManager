@@ -28,7 +28,7 @@ Vue 3 + Tauri v2 桌面 Redis 客户端。ARDM 的演进版本，但**代码完�
 ```powershell
 npm run dev          # vite dev server（127.0.0.1:1420）
 npm run tauri:dev    # 完整桌面应用
-npm run check        # build + clippy + cargo test（不需要 Redis）
+npm run check        # 文案检查 + build + clippy + cargo test（不需要 Redis）
 npm test             # 前端 vitest
 ./scripts/dev/e2e.ps1        # 起本地 Redis（单机 + 集群）跑 e2e；-Down 拆掉
 ```
@@ -98,6 +98,13 @@ npm test             # 前端 vitest
 - **List 按下标删除是 Lua 原子操作**（`DELETE_LIST_ITEM_SCRIPT`），不要拆成 `LSET` + `LREM` 两条。
 - **`pickle` 与 `javaSerialize` 不能做成 RoundTrip** —— 禁的是 encode 与实例化，不是解析。
   见 [codec](doc/backend/codec.md)「Readonly 安全边界」。
+
+## 界面文案
+
+- **界面文案一律进 `src/i18n/`，后端只给 code 与参数。** 代码里写死中文，`npm run check` 的
+  `check-i18n.mjs` 直接失败（迁移期间 `PENDING` 名单里的文件除外）。见 [i18n](doc/frontend/i18n.md)。
+- **文案在渲染时取**：`t.xxx` 只写在模板、`computed`、函数体里，不在模块顶层或 setup 的普通 const 里求值。
+- 中文词典是源头，英文词典由类型对齐；英文一律 sentence case，术语以 `doc/frontend/i18n.md`「术语表」为准。
 
 ## 界面规则
 

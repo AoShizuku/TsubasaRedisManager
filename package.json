@@ -24,7 +24,8 @@
     "test": "vitest run",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
     "lint:rust": "cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings",
-    "check": "npm run build && npm test && npm run lint:rust && npm run test:rust"
+    "check:i18n": "node scripts/dev/check-i18n.mjs",
+    "check": "npm run check:i18n && npm run build && npm test && npm run lint:rust && npm run test:rust"
   },
   "dependencies": {
     "@tanstack/vue-virtual": "^3.13.34",

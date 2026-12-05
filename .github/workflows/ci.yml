@@ -1,4 +1,4 @@
-# CI —— 推送与 PR 跑 `npm run check` 的各段：前端构建（含 vue-tsc）、vitest、rustfmt + clippy、cargo test。
+# CI —— 推送与 PR 跑 `npm run check` 的各段：文案检查、前端构建（含 vue-tsc）、vitest、rustfmt + clippy、cargo test。
 #
 # **不跑 e2e**：e2e 要 Docker 起 Redis 单机、集群与能力矩阵，用例默认 #[ignore]，在本地跑
 # （见 doc/development.md「e2e」）。
@@ -43,7 +43,10 @@ jobs:
       - name: 安装依赖
         run: npm ci
 
-      # 以下分开跑，红的时候一眼看出是哪一层——四步合起来就是 `npm run check`
+      # 以下分开跑，红的时候一眼看出是哪一层——五步合起来就是 `npm run check`
+      - name: 界面文案检查
+        run: npm run check:i18n
+
       - name: 前端构建与类型检查
         run: npm run build
 

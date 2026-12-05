@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vite'
@@ -19,6 +20,10 @@ export default defineConfig({
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
+  },
+  test: {
+    // 固定测试环境的界面语言为 zh-CN，见 src/vitest.setup.ts
+    setupFiles: ['./src/vitest.setup.ts'],
   },
   server: {
     host: '127.0.0.1',

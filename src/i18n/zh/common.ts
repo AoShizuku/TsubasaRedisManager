@@ -1,0 +1,31 @@
+/** 多个界面共用的按钮、状态与连接词。只放真正跨界面通用的；某个界面专用的放它自己的命名空间。 */
+export default {
+  ok: '确定',
+  cancel: '取消',
+  save: '保存',
+  delete: '删除',
+  close: '关闭',
+  edit: '编辑',
+  open: '打开',
+  copy: '复制',
+  refresh: '刷新',
+  retry: '重试',
+  continue: '继续',
+  stop: '停止',
+  loading: '加载中…',
+  processing: '处理中…',
+  loadMore: '加载更多',
+  clearSelection: '取消选择',
+  saved: '已保存',
+  deleted: '已删除',
+  saveFailed: '保存失败',
+  deleteFailed: '删除失败',
+  copyFailed: '复制失败',
+  binary: '二进制',
+  readonly: '只读',
+  noExpiry: '不过期',
+  /** 并列项之间的分隔。 */
+  listSeparator: '、',
+  /** 一句话后面接上原因或原文，如「保存失败：…」。 */
+  withDetail: (message: string, detail: string) => `${message}：${detail}`,
+} as const

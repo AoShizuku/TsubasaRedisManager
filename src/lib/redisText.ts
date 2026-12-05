@@ -1,3 +1,4 @@
+import { t } from '@/i18n'
 import type { RedisText } from '@/types/ipc'
 
 /**
@@ -75,8 +76,8 @@ export function isTruncated(value: RedisText): boolean {
  * 十六进制。照着写回去都是静默的数据损坏。见 doc/backend/ipc-contract.md「截断契约」。
  */
 export function textEditBlockedReason(value: RedisText): string | null {
-  if (isTruncated(value)) return '值被截断，保存会丢掉未显示的部分'
-  if (isBinaryText(value)) return '值不是 UTF-8，编辑框里显示的是十六进制'
+  if (isTruncated(value)) return t.format.editBlocked.truncated
+  if (isBinaryText(value)) return t.format.editBlocked.binary
   return null
 }
 
@@ -86,7 +87,7 @@ export function textEditBlockedReason(value: RedisText): string | null {
  * 一个成员，SREM / ZREM 会删到恰好等于这段前缀的另一个成员。
  */
 export function memberLocateBlockedReason(member: RedisText): string | null {
-  return isTruncated(member) ? '成员被截断，拿不到完整字节就无法定位它，请走 CLI 标签页' : null
+  return isTruncated(member) ? t.format.editBlocked.memberTruncated : null
 }
 
 /** 直接从文本构造，用于写路径。 */

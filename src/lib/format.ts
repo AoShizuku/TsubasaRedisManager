@@ -1,5 +1,8 @@
 /** 展示层格式化。凡是会被渲染成数字的地方都要配 tabular-nums，见 doc/frontend/visual-language.md「数字对齐」。 */
 
+import { t } from '@/i18n'
+import { count } from '@/i18n/helpers'
+
 const KIB = 1024
 
 export function formatBytes(bytes: number | null | undefined): string {
@@ -17,7 +20,7 @@ export function formatBytes(bytes: number | null | undefined): string {
 }
 
 export function formatCount(value: number): string {
-  return value.toLocaleString('en-US')
+  return count(value)
 }
 
 /**
@@ -37,7 +40,7 @@ export function formatPartialCount(value: number, complete: boolean): string {
  * 的一句话，真正的 100% 由任务完成态自己表达。
  */
 export function formatApproxPercent(fraction: number): string {
-  return `约 ${Math.min(99, Math.floor(fraction * 100))}%`
+  return t.format.approxPercent(Math.min(99, Math.floor(fraction * 100)))
 }
 
 const PERSIST_TTL = -1
@@ -56,16 +59,17 @@ export function ttlState(seconds: number, soonThreshold = 60): TtlState {
  * 位宽必须稳定，否则每秒重绘时 chip 会左右跳。
  */
 export function formatTtl(seconds: number): string {
-  if (seconds === PERSIST_TTL) return '不过期'
-  if (seconds === MISSING_TTL) return '已删除'
-  if (seconds <= 0) return '已过期'
+  if (seconds === PERSIST_TTL) return t.common.noExpiry
+  if (seconds === MISSING_TTL) return t.common.deleted
+  if (seconds <= 0) return t.format.ttl.expired
 
   const days = Math.floor(seconds / 86400)
   const rest = seconds % 86400
   const hh = String(Math.floor(rest / 3600)).padStart(2, '0')
   const mm = String(Math.floor((rest % 3600) / 60)).padStart(2, '0')
   const ss = String(rest % 60).padStart(2, '0')
-  return days > 0 ? `${days}天 ${hh}:${mm}:${ss}` : `${hh}:${mm}:${ss}`
+  const clock = `${hh}:${mm}:${ss}`
+  return days > 0 ? t.format.ttl.withDays(days, clock) : clock
 }
 
 const pad = (value: number) => String(value).padStart(2, '0')
@@ -79,10 +83,10 @@ const pad = (value: number) => String(value).padStart(2, '0')
  */
 export function formatSpan(seconds: number): string {
   const value = Math.max(0, Math.round(seconds))
-  if (value < 60) return `${value} 秒`
-  if (value < 3600) return `${Math.round(value / 60)} 分钟`
-  if (value < 86400) return `${Math.round(value / 3600)} 小时`
-  return `${Math.round(value / 86400)} 天`
+  if (value < 60) return t.format.span.seconds(value)
+  if (value < 3600) return t.format.span.minutes(Math.round(value / 60))
+  if (value < 86400) return t.format.span.hours(Math.round(value / 3600))
+  return t.format.span.days(Math.round(value / 86400))
 }
 
 export function formatDateTime(date: Date): string {
@@ -110,14 +114,14 @@ export function toDateTimeLocalValue(date: Date): string {
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms)) return '—'
   const value = Math.max(0, Math.floor(ms))
-  if (value < 1000) return `${value} 毫秒`
+  if (value < 1000) return t.format.duration.ms(value)
   const seconds = Math.floor(value / 1000)
-  if (seconds < 60) return `${seconds} 秒`
+  if (seconds < 60) return t.format.duration.seconds(seconds)
   const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes} 分 ${pad(seconds % 60)} 秒`
+  if (minutes < 60) return t.format.duration.minutes(minutes, pad(seconds % 60))
   const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours} 小时 ${pad(minutes % 60)} 分`
-  return `${Math.floor(hours / 24)} 天 ${pad(hours % 24)} 小时`
+  if (hours < 24) return t.format.duration.hours(hours, pad(minutes % 60))
+  return t.format.duration.days(Math.floor(hours / 24), pad(hours % 24))
 }
 
 export function formatElapsed(ms: number): string {
@@ -127,10 +131,10 @@ export function formatElapsed(ms: number): string {
 
 export function formatRelativeTime(timestamp: number, now = Date.now()): string {
   const diff = Math.max(0, Math.floor((now - timestamp) / 1000))
-  if (diff < 60) return '刚刚'
-  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`
-  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`
-  return `${Math.floor(diff / 86400)} 天前`
+  if (diff < 60) return t.format.relative.justNow
+  if (diff < 3600) return t.format.relative.minutes(Math.floor(diff / 60))
+  if (diff < 86400) return t.format.relative.hours(Math.floor(diff / 3600))
+  return t.format.relative.days(Math.floor(diff / 86400))
 }
 
 /** 单行预览：换行与制表符会撑破 34px 的行高，先压成可见转义。 */

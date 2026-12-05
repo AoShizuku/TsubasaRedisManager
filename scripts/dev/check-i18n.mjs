@@ -47,8 +47,6 @@ const PENDING = new Set([
   // Stream：消费组
 
   // 格式化与 codec 诊断
-  'src/lib/format.ts',
-  'src/lib/redisText.ts',
   'src/lib/codec/chain.ts',
   'src/lib/codec/index.ts',
   'src/lib/codec/render.ts',

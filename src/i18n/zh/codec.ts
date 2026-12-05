@@ -26,7 +26,7 @@ export default {
   /** `index.ts`：能不能跑、只读类的说法、往返自检。`codec` 是 `codecLabel` 的显示名。 */
   decode: {
     readonlyNoEncoder: (codec: string) =>
-      `${codec} 只解码不编码：写回一个${codec}值等于制造一份会被别的程序加载并执行的载荷`,
+      `${codec} 只解码不编码：写回一个 ${codec} 值等于制造一份会被别的程序加载并执行的载荷`,
     readonlyUnimplemented: (codec: string) =>
       `${codec} 只能做不实例化对象的只读解析（反序列化即执行），该解析器还没有实现`,
     unimplemented: (codec: string) => `${codec} 的解析器还没有实现`,
@@ -76,8 +76,8 @@ export default {
         overflow: (n: number) => `声明了 ${n} 字段，剩下的字节装不下`,
       },
       proxyInterface: {
-        invalid: (n: number) => `proxy interface数量是非法值 ${n}`,
-        tooMany: (max: number) => `proxy interface数量超过 ${max}`,
+        invalid: (n: number) => `proxy interface 数量是非法值 ${n}`,
+        tooMany: (max: number) => `proxy interface 数量超过 ${max}`,
         overflow: (n: number) => `声明了 ${n} proxy interface，剩下的字节装不下`,
       },
       arrayElement: {
@@ -119,7 +119,7 @@ export default {
       object: '对象的 class descriptor 不能是 null',
       array: '数组的 class descriptor 不能是 null',
       enum: '枚举的 class descriptor 不能是 null',
-      class: 'Class的 class descriptor 不能是 null',
+      class: 'Class 的 class descriptor 不能是 null',
     },
     negativeFieldCount: (cls: string, n: number) => `类 ${cls} 声明了负字段数 ${n}`,
     /** `code` 是 `JSON.stringify` 过的字符。 */
@@ -177,8 +177,8 @@ export default {
     arrayFieldsOrSuperclass: 'TC_ARRAY 的 class descriptor 不能有字段或 superclass',
     arrayNotArrayType: (cls: string) => `TC_ARRAY 的 class descriptor ${cls} 不是数组类型`,
     arrayNegativeLength: (cls: string, n: number) => `数组 ${cls} 声明了负长度 ${n}`,
-    primitiveArrayInvalidLength: (cls: string, n: number) => `数组 ${cls}长度是非法值 ${n}`,
-    primitiveArrayOverflow: (cls: string, n: number) => `数组 ${cls}声明了 ${n} 项，剩下的字节装不下`,
+    primitiveArrayInvalidLength: (cls: string, n: number) => `数组 ${cls} 长度是非法值 ${n}`,
+    primitiveArrayOverflow: (cls: string, n: number) => `数组 ${cls} 声明了 ${n} 项，剩下的字节装不下`,
     badComponentDescriptor: (cls: string) => `数组 ${cls} 的 component descriptor 不合法`,
     enumWithoutFlag: (cls: string) => `TC_ENUM 的 class descriptor ${cls} 没有 SC_ENUM`,
     nestedException: 'Java 序列化的 TC_EXCEPTION 里面不能再嵌 TC_EXCEPTION',
@@ -197,7 +197,7 @@ export default {
     stringTooLong: (n: number) => `字符串太长：${n} 字节`,
     binaryTooLong: (n: number) => `二进制太长：${n} 字节`,
     arrayTooLong: (n: number) => `数组太长：${n} 项`,
-    mapTooLong: (n: number) => `map太长：${n} 项`,
+    mapTooLong: (n: number) => `map 太长：${n} 项`,
     extTypeRange: (code: number) => `ext 的 type 是一个有符号字节，${code} 装不进去`,
     extTooLong: (n: number) => `ext 太长：${n} 字节`,
     noPhpOrProtobuf: 'MessagePack 里没有 PHP 的类 / protobuf 字段这种东西',

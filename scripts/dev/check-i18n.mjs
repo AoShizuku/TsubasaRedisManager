@@ -41,8 +41,6 @@ const PENDING = new Set([
   // 连接、新建 / 克隆、批量、TTL 对话框
 
   // 值查看器
-  'src/components/keys/viewers/BitmapView.vue',
-  'src/lib/bitmap.ts',
 
   // Stream：消息
 

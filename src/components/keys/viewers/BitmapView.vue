@@ -5,6 +5,7 @@ import { useVirtualizer } from '@tanstack/vue-virtual'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import Seg from '@/components/ui/Seg.vue'
+import MarkedText from '../MarkedText.vue'
 import { bitcount, bitpos, getStringRange, setBit, startBitcount } from '@/api/redis'
 import { toFault, type AppFault } from '@/api/invoke'
 import {
@@ -32,6 +33,7 @@ import { formatBytes, formatCount } from '@/lib/format'
 import { bytesOf } from '@/lib/redisText'
 import { useTasksStore } from '@/stores/tasks'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 
 /**
  * StringViewer 的位图模式：把值的**服务端原始字节**铺成位网格，看位、找位、改位。
@@ -107,10 +109,10 @@ const perRowModel = computed({
     perRow.value = value === '8' ? 8 : 4
   },
 })
-const perRowOptions = [
-  { value: '4', label: '4 B', title: '格子带 0 / 1 数字，适合逐位看小值' },
-  { value: '8', label: '8 B', title: '只画色块，适合看分布与「整体偏了一格」' },
-]
+const perRowOptions = computed(() => [
+  { value: '4', label: '4 B', title: t.bitmap.cellsTitle },
+  { value: '8', label: '8 B', title: t.bitmap.blocksTitle },
+])
 
 const scroller = ref<HTMLElement | null>(null)
 const rowCount = computed(() => Math.ceil(bytes.value.length / perRow.value))
@@ -282,8 +284,6 @@ const detail = computed(() => {
   }
 })
 
-const READONLY_TITLE = '只读会话：可查看与查找，不可写入'
-
 /* ── 写：翻转与撤销 ───────────────────────────────────── */
 
 const busy = ref(false)
@@ -298,10 +298,10 @@ async function writeBit(offset: number, value: Bit, shown: Bit): Promise<Bit> {
   const cmd = `SETBIT ${keyText.value} ${offset} ${value}`
   if (old !== shown) {
     await loadWindow(win.value)
-    note.value = { cmd, text: `→ 原值 ${old}，与显示的不一致：这一位被别处改过，已重读当前窗口`, error: true }
+    note.value = { cmd, text: t.bitmap.wasMismatch(old), error: true }
   } else {
     bytes.value = withBit(bytes.value, winStart.value, offset, value)
-    note.value = { cmd, text: `→ 原值 ${old}` }
+    note.value = { cmd, text: t.bitmap.was(old) }
   }
   emit('changedInPlace')
   return old
@@ -314,12 +314,12 @@ async function flip() {
   busy.value = true
   try {
     const old = await writeBit(current.offset, next, current.value)
-    ui.notify('ok', '已写入', `SETBIT ${keyText.value} ${current.offset} ${next}`, {
-      label: '撤销',
+    ui.notify('ok', t.bitmap.written, `SETBIT ${keyText.value} ${current.offset} ${next}`, {
+      label: t.bitmap.undo,
       run: () => void undo(current.offset, old, next),
     })
   } catch (error) {
-    ui.notifyError(error, '写入失败')
+    ui.notifyError(error, t.bitmap.writeFailed)
   } finally {
     busy.value = false
   }
@@ -329,9 +329,9 @@ async function flip() {
 async function undo(offset: number, old: Bit, written: Bit) {
   try {
     await writeBit(offset, old, written)
-    ui.notify('ok', '已撤销', `SETBIT ${keyText.value} ${offset} ${old}`)
+    ui.notify('ok', t.bitmap.undone, `SETBIT ${keyText.value} ${offset} ${old}`)
   } catch (error) {
-    ui.notifyError(error, '撤销失败')
+    ui.notifyError(error, t.bitmap.undoFailed)
   }
 }
 
@@ -355,7 +355,7 @@ function onJump() {
   }
   const where = locate(parsed.offset)
   void moveTo(parsed.offset, {
-    text: `已跳到 offset ${formatCount(parsed.offset)}（字节 ${formatCount(where.byte)}）`,
+    text: t.bitmap.jumped(parsed.offset, where.byte),
   })
 }
 
@@ -369,14 +369,11 @@ async function extend() {
   if (!extension || props.readonly || busy.value) return
   if (extension.needsConfirm) {
     const ok = await ui.confirm({
-      title: `把值扩展到 ${formatBytes(extension.newLength)}？`,
-      body:
-        `offset ${formatCount(extension.offset)} 在当前值（${formatBytes(strlen.value)}）之外。` +
-        `SETBIT 会把值补零扩展到 ${formatBytes(extension.newLength)}：服务端一次分配这么多内存，` +
-        '执行期间阻塞其他命令。扩展之后撤销只能清掉这一位，不能把值缩回去。',
+      title: t.bitmap.extendTitle(formatBytes(extension.newLength)),
+      body: t.bitmap.extendBody(extension.offset, formatBytes(strlen.value), formatBytes(extension.newLength)),
       // 与删除确认同一个写法：二进制 key 的转义写法后面注明「二进制」
-      detail: isBinaryKey(props.keyName) ? `${keyText.value}（二进制）` : keyText.value,
-      confirmText: '扩展并写入',
+      detail: isBinaryKey(props.keyName) ? t.viewer.binaryKeyDetail(keyText.value) : keyText.value,
+      confirmText: t.bitmap.extendConfirm,
       danger: true,
     })
     if (!ok) return
@@ -393,11 +390,11 @@ async function extend() {
     await moveTo(extension.offset)
     note.value = {
       cmd,
-      text: `→ 值从 ${formatBytes(before)} 扩展到 ${formatBytes(strlen.value)}`,
+      text: t.bitmap.extendedNote(formatBytes(before), formatBytes(strlen.value)),
     }
-    ui.notify('ok', `已扩展到 ${formatBytes(strlen.value)}，扩展不能撤销`, cmd)
+    ui.notify('ok', t.bitmap.extended(formatBytes(strlen.value)), cmd)
   } catch (error) {
-    ui.notifyError(error, '写入失败')
+    ui.notifyError(error, t.bitmap.writeFailed)
   } finally {
     busy.value = false
   }
@@ -405,7 +402,7 @@ async function extend() {
 
 function cancelExtend() {
   pending.value = null
-  note.value = { text: '已取消' }
+  note.value = { text: t.bitmap.cancelled }
 }
 
 /* ── 查找下一个 0 / 1 ─────────────────────────────────── */
@@ -417,7 +414,7 @@ async function find(bit: Bit) {
   const from = cursor.value === null ? winStart.value * 8 : cursor.value + 1
   const local = findInWindow(bytes.value, winStart.value, from, bit)
   if (local !== null) {
-    await moveTo(local, { text: `下一个 ${bit} 在当前窗口内，本地命中，未发命令` })
+    await moveTo(local, { text: t.bitmap.foundLocally(bit) })
     return
   }
   await scanFrom(bit, winEnd.value)
@@ -425,11 +422,11 @@ async function find(bit: Bit) {
 
 async function scanFrom(bit: Bit, fromByte: number) {
   if (fromByte >= strlen.value) {
-    note.value = { text: `已到值的末尾，之后没有 ${bit}` }
+    note.value = { text: t.bitmap.atEnd(bit) }
     return
   }
   busy.value = true
-  note.value = { text: `正在从字节 ${formatCount(fromByte)} 起查找…` }
+  note.value = { text: t.bitmap.searching(fromByte) }
   try {
     const result = await bitpos(props.sessionId, props.keyName, bit, fromByte)
     if (disposed) return
@@ -438,16 +435,16 @@ async function scanFrom(bit: Bit, fromByte: number) {
       const where = locate(result.position)
       await moveTo(result.position, {
         cmd: 'BITPOS',
-        text: `→ 下一个 ${bit} 在 offset ${formatCount(result.position)}（字节 ${formatCount(where.byte)}）`,
+        text: t.bitmap.found(bit, result.position, where.byte),
       })
     } else if (result.scannedToByte < result.strlen) {
       note.value = {
         cmd: 'BITPOS',
-        text: `→ 之后 16 MiB 内没有 ${bit}（查到字节 ${formatCount(result.scannedToByte - 1)}）`,
+        text: t.bitmap.notWithinLimit(bit, result.scannedToByte - 1),
         resume: { bit, fromByte: result.scannedToByte },
       }
     } else {
-      note.value = { cmd: 'BITPOS', text: `→ 之后没有 ${bit}` }
+      note.value = { cmd: 'BITPOS', text: t.bitmap.noneAfter(bit) }
     }
   } catch (error) {
     note.value = { text: toFault(error).text, error: true }
@@ -516,19 +513,28 @@ async function countAll() {
     unsubscribe()
     if (disposed) return
     if (summary.status === 'cancelled') {
-      note.value = { text: '已取消全量计数' }
+      note.value = { text: t.bitmap.countCancelled }
     } else if (summary.status === 'failed') {
-      note.value = { text: `全量计数失败：${summary.message ?? ''}`, error: true }
+      note.value = { text: t.common.withDetail(t.bitmap.countFailed, summary.message ?? ''), error: true }
     } else if (summary.failed > 0) {
-      note.value = { text: `分块计数完成，${summary.failed} 块失败，结果不完整：${summary.message ?? ''}`, error: true }
+      note.value = {
+        text: t.common.withDetail(t.bitmap.chunkedIncomplete(summary.failed), summary.message ?? ''),
+        error: true,
+      }
     } else {
-      note.value = { text: `分块计数完成：${formatCount(summary.processed)} 块，每块 1 MiB` }
+      note.value = { text: t.bitmap.chunkedDone(summary.processed) }
     }
   } catch (error) {
     note.value = { text: toFault(error).text, error: true }
   } finally {
     counting.value = null
   }
+}
+
+/** 全量计数结果的说法：分块的要标出来，有块失败的标「计数不完整」 */
+function fullCountText(result: { ones: number; chunked: boolean; incomplete: boolean }): string {
+  if (result.incomplete) return t.bitmap.fullIncomplete(result.ones)
+  return result.chunked ? t.bitmap.fullChunked(result.ones) : t.bitmap.full(result.ones)
 }
 
 function cancelCount() {
@@ -543,7 +549,7 @@ onMounted(async () => {
   perRow.value = defaultBytesPerRow(strlen.value)
   cursor.value = strlen.value > 0 ? 0 : null
   if (strlen.value > 0 && single.value) {
-    note.value = { text: `值只有 ${formatBytes(strlen.value)}，整个值就是一个窗口` }
+    note.value = { text: t.bitmap.singleWindow(formatBytes(strlen.value)) }
   }
 })
 
@@ -560,23 +566,21 @@ onBeforeUnmount(() => {
       <input
         v-model="jumpText"
         class="input mono"
-        placeholder="跳到 bit offset，回车"
+        :placeholder="t.bitmap.jumpPlaceholder"
         @keydown.enter="onJump"
       />
     </div>
-    <Btn size="sm" :disabled="busy || !loaded" title="从选中位之后找" @click="find(1)">下一个 1</Btn>
-    <Btn size="sm" :disabled="busy || !loaded" title="从选中位之后找" @click="find(0)">下一个 0</Btn>
+    <Btn size="sm" :disabled="busy || !loaded" :title="t.bitmap.findAfter" @click="find(1)">{{ t.bitmap.nextBit(1) }}</Btn>
+    <Btn size="sm" :disabled="busy || !loaded" :title="t.bitmap.findAfter" @click="find(0)">{{ t.bitmap.nextBit(0) }}</Btn>
     <span class="vsep" />
-    <span class="bm-label">每行</span>
+    <span class="bm-label">{{ t.bitmap.perRow }}</span>
     <Seg v-model="perRowModel" :options="perRowOptions" />
     <span class="spacer" />
 
     <template v-if="single">
-      <span class="bm-win">共 {{ formatCount(strlen) }} B · {{ formatCount(strlen * 8) }} bit</span>
+      <span class="bm-win">{{ t.bitmap.totalSize(strlen, strlen * 8) }}</span>
       <span class="vsep" />
-      <span class="bm-count">
-        1 的个数 <b>{{ formatCount(ones) }}</b> / {{ formatCount(bytes.length * 8) }}
-      </span>
+      <span class="bm-count"><MarkedText :text="t.bitmap.ones(ones, bytes.length * 8)" /></span>
     </template>
     <template v-else>
       <Btn
@@ -584,50 +588,48 @@ onBeforeUnmount(() => {
         size="sm"
         icon="chevron-left"
         icon-only
-        title="上一个窗口"
+        :title="t.bitmap.prevWindow"
         :disabled="win === 0 || loading"
         @click="goWindow(-1)"
       />
       <span class="bm-win">
-        窗口 {{ formatCount(win + 1) }} / {{ formatCount(windows) }} · 字节
-        {{ formatCount(winStart) }}–{{ formatCount(Math.max(winStart, winEnd - 1)) }}
+        {{ t.bitmap.windowRange(win + 1, windows, winStart, Math.max(winStart, winEnd - 1)) }}
       </span>
       <Btn
         variant="ghost"
         size="sm"
         icon="chevron-right"
         icon-only
-        title="下一个窗口"
+        :title="t.bitmap.nextWindow"
         :disabled="win >= windows - 1 || loading"
         @click="goWindow(1)"
       />
       <span class="vsep" />
       <span class="bm-count">
-        本窗口 <b>{{ formatCount(ones) }}</b> / {{ formatCount(bytes.length * 8) }}
+        <MarkedText :text="t.bitmap.windowOnes(ones, bytes.length * 8)" />
         <template v-if="fullCount">
-          · 全量 <b>{{ formatCount(fullCount.ones) }}</b>
-          <template v-if="fullCount.incomplete">（计数不完整）</template>
-          <template v-else-if="fullCount.chunked">（分块计数）</template>
+          · <MarkedText :text="fullCountText(fullCount)" />
         </template>
       </span>
       <template v-if="!fullCount">
         <template v-if="countProgress">
           <span class="bm-count">
-            正在分块计数 {{ formatCount(countProgress.done) }}
-            <template v-if="countProgress.total !== null"> / {{ formatCount(countProgress.total) }}</template> 块
+            {{
+              countProgress.total !== null
+                ? t.bitmap.chunkProgressOf(countProgress.done, countProgress.total)
+                : t.bitmap.chunkProgress(countProgress.done)
+            }}
           </span>
-          <Btn size="sm" @click="cancelCount">取消</Btn>
+          <Btn size="sm" @click="cancelCount">{{ t.common.cancel }}</Btn>
         </template>
         <Btn
           v-else
           size="sm"
           :disabled="counting !== null"
-          :title="strlen > SINGLE_BITCOUNT_BYTES
-            ? '按 1 MiB 分块对整个值计数，可取消'
-            : '对整个值执行 BITCOUNT，O(N)'"
+          :title="strlen > SINGLE_BITCOUNT_BYTES ? t.bitmap.countChunkedTitle : t.bitmap.countSingleTitle"
           @click="countAll"
         >
-          全量计数
+          {{ t.bitmap.countAll }}
         </Btn>
       </template>
     </template>
@@ -637,21 +639,21 @@ onBeforeUnmount(() => {
     <div v-if="fault" class="emptyline">
       <Icon name="alert-circle" :size="16" />
       <span>{{ fault.text }}</span>
-      <Btn size="sm" icon="refresh" style="margin-top: 10px" @click="loadWindow(win)">重试</Btn>
+      <Btn size="sm" icon="refresh" style="margin-top: 10px" @click="loadWindow(win)">{{ t.common.retry }}</Btn>
     </div>
     <div v-else-if="!loaded" class="emptyline">
       <Icon name="loader" :size="16" />
-      <span>正在读取…</span>
+      <span>{{ t.viewer.reading }}</span>
     </div>
     <div v-else-if="strlen === 0" class="emptyline">
       <Icon name="info" :size="16" />
-      <span>值是空的，没有可显示的位。</span>
+      <span>{{ t.bitmap.empty }}</span>
     </div>
 
     <template v-else>
       <div class="bm-head">
         <span class="bm-off">bit</span>
-        <span class="bm-boff">字节</span>
+        <span class="bm-boff">{{ t.bitmap.byte }}</span>
         <div class="bm-bits">
           <div v-for="k in perRow" :key="k" class="bm-byte">+{{ k - 1 }}</div>
         </div>
@@ -698,12 +700,13 @@ onBeforeUnmount(() => {
           <div class="bd-off">{{ formatCount(detail.offset) }}</div>
         </div>
         <div class="bd-meta">
-          字节 <b>{{ formatCount(detail.byte) }}</b> · 下标 <b>{{ detail.index }}</b> · 掩码
+          {{ t.bitmap.byte }} <b>{{ formatCount(detail.byte) }}</b> · {{ t.bitmap.index }}
+          <b>{{ detail.index }}</b> · {{ t.bitmap.mask }}
           <span class="mono">0x{{ hexByte(detail.mask) }}</span>
           <br />
-          当前值 <b>{{ detail.value }}</b>
+          {{ t.bitmap.currentValue }} <b>{{ detail.value }}</b>
           <span class="bd-dim">
-            · 等价于 <span class="mono">GETBIT {{ keyText }} {{ detail.offset }}</span>
+            · {{ t.bitmap.sameAs }} <span class="mono">GETBIT {{ keyText }} {{ detail.offset }}</span>
           </span>
         </div>
         <div class="bd-strip">
@@ -724,36 +727,41 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <span class="spacer" />
-        <Btn :disabled="readonly || busy" :title="readonly ? READONLY_TITLE : undefined" @click="flip">
-          置为 {{ detail.value ? 0 : 1 }}<span class="kbd">Space</span>
+        <Btn :disabled="readonly || busy" :title="readonly ? t.bitmap.readonlyTitle : undefined" @click="flip">
+          {{ t.bitmap.setTo(detail.value ? 0 : 1) }}<span class="kbd">Space</span>
         </Btn>
       </div>
     </template>
 
     <div v-if="hover && hoverInfo" class="bm-tip" :style="{ left: `${hover.x}px`, top: `${hover.y}px` }">
-      offset <span class="mono">{{ formatCount(hoverInfo.offset) }}</span> · 字节
-      <span class="mono">{{ formatCount(hoverInfo.byte) }}</span> · 下标
+      offset <span class="mono">{{ formatCount(hoverInfo.offset) }}</span> · {{ t.bitmap.byte }}
+      <span class="mono">{{ formatCount(hoverInfo.byte) }}</span> · {{ t.bitmap.index }}
       <span class="mono">{{ hoverInfo.index }}</span>
-      <template v-if="hoverInfo.value !== null"> · 值 <b>{{ hoverInfo.value }}</b></template>
+      <template v-if="hoverInfo.value !== null"> · {{ t.bitmap.value }} <b>{{ hoverInfo.value }}</b></template>
     </div>
 
     <div class="bm-foot">
       <template v-if="pending">
         <span class="bm-note">
-          当前 {{ formatBytes(strlen) }}（最大 offset
-          {{ strlen > 0 ? formatCount(strlen * 8 - 1) : '—' }}）。offset {{ formatCount(pending.offset) }}
-          在值之外，写入会补零扩展到 <b>{{ formatBytes(pending.newLength) }}</b>
+          <MarkedText
+            :text="t.bitmap.outsideValue(
+              formatBytes(strlen),
+              strlen > 0 ? formatCount(strlen * 8 - 1) : '—',
+              pending.offset,
+              formatBytes(pending.newLength),
+            )"
+          />
         </span>
         <Btn
           size="sm"
           :variant="pending.needsConfirm ? 'danger' : 'default'"
           :disabled="readonly || busy"
-          :title="readonly ? READONLY_TITLE : undefined"
+          :title="readonly ? t.bitmap.readonlyTitle : undefined"
           @click="extend"
         >
-          扩展并置为 1{{ pending.needsConfirm ? '…' : '' }}
+          {{ t.bitmap.extendAndSet }}{{ pending.needsConfirm ? '…' : '' }}
         </Btn>
-        <Btn variant="ghost" size="sm" @click="cancelExtend">取消</Btn>
+        <Btn variant="ghost" size="sm" @click="cancelExtend">{{ t.common.cancel }}</Btn>
       </template>
       <span v-else class="bm-note" :class="{ 'bm-err': note.error }">
         <span v-if="note.cmd" class="mono">{{ note.cmd }}</span>
@@ -764,17 +772,17 @@ onBeforeUnmount(() => {
           :disabled="busy"
           @click="scanFrom(note.resume.bit, note.resume.fromByte)"
         >
-          继续查找
+          {{ t.bitmap.resumeFind }}
         </button>
       </span>
       <span class="spacer" />
       <template v-if="readonly">
-        <span class="tag">只读会话：可查看，不可写入</span>
+        <span class="tag">{{ t.bitmap.readonlyTag }}</span>
         <span class="vsep" />
       </template>
-      <span>单击选中 · 方向键移动 · Space 翻转</span>
+      <span>{{ t.bitmap.hints }}</span>
       <span class="vsep" />
-      <span>每窗口 <span class="mono">GETRANGE</span> {{ formatCount(WINDOW_BYTES) }} B</span>
+      <span>{{ t.bitmap.perWindow }} <span class="mono">GETRANGE</span> {{ formatCount(WINDOW_BYTES) }} B</span>
     </div>
   </div>
 </template>

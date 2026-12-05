@@ -1,3 +1,5 @@
+import { t } from '@/i18n'
+
 /**
  * 位图模式的纯函数：offset 换算、窗口内查找、扩展判定。
  *
@@ -129,13 +131,10 @@ export type OffsetInput = { ok: true; offset: number } | { ok: false; reason: st
 /** 跳转框的输入：允许 `1,000` / `1_000` / 空格分组，必须是不超过 `SETBIT` 上限的非负整数。 */
 export function parseOffset(raw: string): OffsetInput {
   const digits = raw.replace(/[,_\s]/g, '')
-  if (!/^\d+$/.test(digits)) return { ok: false, reason: '请输入非负整数 offset' }
+  if (!/^\d+$/.test(digits)) return { ok: false, reason: t.bitmap.offsetNotInteger }
   const offset = Number(digits)
   if (!Number.isSafeInteger(offset) || offset > SETBIT_MAX_OFFSET) {
-    return {
-      ok: false,
-      reason: `超出 SETBIT 的上限：offset 最大 ${SETBIT_MAX_OFFSET.toLocaleString('en-US')}`,
-    }
+    return { ok: false, reason: t.bitmap.offsetTooLarge(SETBIT_MAX_OFFSET) }
   }
   return { ok: true, offset }
 }

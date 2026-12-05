@@ -53,7 +53,7 @@ export default {
     timeout: '超时',
     seconds: '秒',
     rsaUnsupported:
-      'RSA 私钥暂不可用：所依赖的 Rust 加密库对 RUSTSEC-2023-0071 尚无修复版本。 请改用 Ed25519 或 ECDSA 私钥。',
+      'RSA 私钥暂不可用：所依赖的 Rust 加密库对 RUSTSEC-2023-0071 尚无修复版本。请改用 Ed25519 或 ECDSA 私钥。',
   },
 
   sentinel: {

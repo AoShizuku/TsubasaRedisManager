@@ -24,7 +24,7 @@ export default {
   keyCount: (n: number, complete: boolean) => `${count(n)}${complete ? '' : '+'} 个 Key`,
   analyzing: (done: number, total: number) => `正在分析 ${count(done)} / ${count(total)}`,
   memoryUnavailable:
-    '这个服务端没有返回 {code}MEMORY USAGE{/code}，内存列因此为空 —— 常见原因是 ACL 限制或 {code}rename-command{/code}。 需要内存数据请用标签栏的「内存分析」，它走的是后端任务管线。',
+    '这个服务端没有返回 {code}MEMORY USAGE{/code}，内存列因此为空 —— 常见原因是 ACL 限制或 {code}rename-command{/code}。需要内存数据请用标签栏的「内存分析」，它走的是后端任务管线。',
   empty: '当前筛选下没有 Key',
   /** 勾选后浮出的操作条 */
   selection: {

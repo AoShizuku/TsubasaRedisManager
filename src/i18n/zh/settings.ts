@@ -119,8 +119,8 @@ export default {
 
   security: {
     lead: '凭据存储与已保存的连接。',
-    keychain: '密码、SSH 口令、哨兵节点密码都存在操作系统的密钥链里， 连接配置文件中只留一个「是否已保存」的标志。',
-    rsaUnsupported: 'RSA 私钥暂不可用：依赖的 Rust 加密库对 RUSTSEC-2023-0071 尚无修复版本。 SSH 请改用 Ed25519 或 ECDSA。',
+    keychain: '密码、SSH 口令、哨兵节点密码都存在操作系统的密钥链里，连接配置文件中只留一个「是否已保存」的标志。',
+    rsaUnsupported: 'RSA 私钥暂不可用：依赖的 Rust 加密库对 RUSTSEC-2023-0071 尚无修复版本。SSH 请改用 Ed25519 或 ECDSA。',
     savedConnections: (n: number) => `已保存的连接（${count(n)}）`,
     /** 连接行上的小标：已在密钥链里存了密码。只读用 `common.readonly`。 */
     passwordTag: '密码',
@@ -139,7 +139,7 @@ export default {
     notImplemented: '未实现',
     detectable: '在候选集里',
     manualOnly: '需手动指定',
-    note: '四种压缩算法可解可编。序列化格式里 MessagePack 与 Protobuf 没有可靠的 魔数 —— 任意字节都可能是合法的 MessagePack，所以它们不进自动识别的候选， 只能手动指定。Python pickle 与 Java 序列化只做纯字节结构解析：不加载类、 不实例化对象，也不调用反序列化钩子；出于安全考虑，它们永远不会编码写回。 未实现的一律置灰并注明，而不是等到点下去才报错。',
+    note: '四种压缩算法可解可编。序列化格式里 MessagePack 与 Protobuf 没有可靠的魔数 —— 任意字节都可能是合法的 MessagePack，所以它们不进自动识别的候选，只能手动指定。Python pickle 与 Java 序列化只做纯字节结构解析：不加载类、不实例化对象，也不调用反序列化钩子；出于安全考虑，它们永远不会编码写回。未实现的一律置灰并注明，而不是等到点下去才报错。',
   },
 
   formatter: {

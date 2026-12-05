@@ -39,7 +39,7 @@ export default {
     commands: '命令文件',
     /** 命令名用 `{code}` 标出，渲染成等宽。 */
     commandsHint:
-      '纯文本，每行一条 Redis 命令，按顺序执行；失败的行记一次失败，其余照跑。 会改变会话状态的命令一律拒绝（如 {code}SELECT{/code}、{code}MULTI{/code}、 {code}SUBSCRIBE{/code}），{code}MULTI{/code} 到 {code}EXEC{/code} 的整块都不执行',
+      '纯文本，每行一条 Redis 命令，按顺序执行；失败的行记一次失败，其余照跑。会改变会话状态的命令一律拒绝（如 {code}SELECT{/code}、{code}MULTI{/code}、{code}SUBSCRIBE{/code}），{code}MULTI{/code} 到 {code}EXEC{/code} 的整块都不执行',
     file: '文件',
     existing: '已存在的 Key',
     replace: '覆盖已存在的 Key',

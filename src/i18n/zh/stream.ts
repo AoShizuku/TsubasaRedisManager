@@ -101,7 +101,7 @@ export default {
     /** MAXLEN 的试算；`skipsUnacked`（acked 策略）时接上一句说明 */
     willDelete: (n: number, upTo: boolean, skipsUnacked: boolean) =>
       `将删除${upTo ? '最多' : ''} {b}${count(n)}{/b} 条` +
-      (skipsUnacked ? ' ；还有消费组没确认的跳过，裁剪后可能仍多于保留条数' : ''),
+      (skipsUnacked ? '；还有消费组没确认的跳过，裁剪后可能仍多于保留条数' : ''),
     lengthUnknown: '当前长度未知，无法试算删除条数',
     minIdNote: '早于该 ID 的条目全部删除，该 ID 本身保留。不试算条数。',
     earliestLoaded: (id: string) => `已加载范围内最早的是 {code}${id}{/code}。`,

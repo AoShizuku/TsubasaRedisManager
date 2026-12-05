@@ -30,7 +30,7 @@ export default {
     dryRunTitle: '扫一遍但不删任何东西，只数出会删掉多少个 Key',
     /** 模式恰好是 `*`：说的是清空哪个 DB，而不是一个数字。 */
     wipeDb: (db: number) => `删除 db${db} 的全部 Key`,
-    wipeCurrentDb: '删除 当前 DB 的全部 Key',
+    wipeCurrentDb: '删除当前 DB 的全部 Key',
     allMatching: '删除匹配的全部 Key（数量未知）',
     submit: (n: number) => `删除 ${count(n)} 个 Key`,
     /** 命令预览里模式还空着时的占位。 */

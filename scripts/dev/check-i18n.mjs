@@ -39,10 +39,6 @@ const PENDING = new Set([
   // sidebar 与 Key 浏览器
 
   // 连接、新建 / 克隆、批量、TTL 对话框
-  'src/components/dialogs/KeyWriteDialog.vue',
-  'src/components/dialogs/KeyBytesInput.vue',
-  'src/components/dialogs/ByteRowsEditor.vue',
-  'src/lib/keyCreation.ts',
 
   // 值查看器
   'src/components/keys/KeyTab.vue',

@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { encodeDraft, type ByteDraft } from '@/lib/keyCreation'
 import { STRICT_UTF8, bytesFromBase64 } from '@/lib/redisText'
+import { t } from '@/i18n'
 
 /**
  * 一格「字节」输入：textarea + 右上角一枚格式 chip（UTF-8 / Base64）。
@@ -35,7 +36,7 @@ function toggleEncoding() {
     draft.value = { encoding, text }
     error.value = ''
   } catch {
-    error.value = '内容无法转换，请检查 Base64；非 UTF-8 字节请保留 Base64 格式'
+    error.value = t.keyWrite.bytes.convertFailed
   }
 }
 </script>
@@ -56,8 +57,8 @@ function toggleEncoding() {
         <button
           type="button"
           class="chipbtn"
-          :aria-label="`${props.label}输入格式`"
-          :title="draft.encoding === 'text' ? '按 UTF-8 文本输入，点击改为 Base64' : '按 Base64 输入，点击改为 UTF-8 文本'"
+          :aria-label="t.keyWrite.bytes.formatLabel(props.label)"
+          :title="draft.encoding === 'text' ? t.keyWrite.bytes.textTitle : t.keyWrite.bytes.base64Title"
           @click="toggleEncoding"
         >
           {{ draft.encoding === 'text' ? 'UTF-8' : 'Base64' }}

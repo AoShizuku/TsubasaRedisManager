@@ -21,6 +21,8 @@ import { useTasksStore } from '@/stores/tasks'
 import { useSessionsStore } from '@/stores/sessions'
 import { useTabsStore } from '@/stores/tabs'
 import { useUiStore } from '@/stores/ui'
+import { splitBold } from '@/lib/boldMarks'
+import { t } from '@/i18n'
 
 /**
  * 新建 / 克隆 Key。
@@ -175,22 +177,22 @@ watch(job, applyJob)
 
 async function cancelClone() {
   if (!taskId.value) return
-  try { await tasks.cancel(taskId.value) } catch (cause) { ui.notifyError(cause, '停止克隆失败') }
+  try { await tasks.cancel(taskId.value) } catch (cause) { ui.notifyError(cause, t.keyWrite.stopFailed) }
 }
 
 async function targetSession(): Promise<string> {
   const origin = source.value
-  if (!origin) throw new Error('源会话已关闭，请重新连接')
-  if (!Number.isInteger(db.value) || db.value < 0 || (targetCluster.value && db.value !== 0)) throw new Error('目标数据库无效')
+  if (!origin) throw new Error(t.keyWrite.error.sourceClosed)
+  if (!Number.isInteger(db.value) || db.value < 0 || (targetCluster.value && db.value !== 0)) throw new Error(t.keyWrite.error.invalidDb)
   if (sameConnection.value && db.value === origin.db) return origin.id
-  if (!connectionKey.value) throw new Error('请选择目标连接')
+  if (!connectionKey.value) throw new Error(t.keyWrite.error.chooseConnection)
   return sessions.openDb(connectionKey.value, db.value)
 }
 
 async function showTarget() {
   const saved = submitted.value
   if (!saved) return
-  if (!sessions.sessions.has(saved.sessionId)) { error.value = '目标会话已关闭，请重新连接后查看 Key'; return }
+  if (!sessions.sessions.has(saved.sessionId)) { error.value = t.keyWrite.error.targetClosed; return }
   tabs.open({ kind: 'key', sessionId: saved.sessionId, key: saved.key, preview: false })
   open.value = false
 }
@@ -204,10 +206,10 @@ async function checkTarget() {
     if (!exists) {
       uncertain.value = false
       conflict.value = false
-      error.value = '目标 Key 当前不存在。可重新提交；若先前请求稍后完成，同名保护会阻止覆盖。'
+      error.value = t.keyWrite.error.targetMissing
     } else {
       conflict.value = true
-      error.value = '目标 Key 已存在，请打开检查内容；无法仅凭存在判断是否由本次操作创建。'
+      error.value = t.keyWrite.error.targetExists
     }
   } catch (cause) { error.value = toFault(cause).text }
   finally { busy.value = false }
@@ -226,7 +228,7 @@ async function submit() {
     const value = origin.mode === 'create' ? initialValue(type.value, string.value, rows.value) : null
     const sessionId = await targetSession()
     submitted.value = { sessionId, key }
-    if (sessions.sessions.get(sessionId)?.readonly) throw new Error('目标数据库会话为只读，无法写入')
+    if (sessions.sessions.get(sessionId)?.readonly) throw new Error(t.keyWrite.error.targetReadonly)
     writing = true
     if (origin.mode === 'clone') {
       await tasks.start()
@@ -243,19 +245,19 @@ async function submit() {
     const destinationSession = sessions.sessions.get(sessionId)
     if (destinationSession && (destinationSession.searchQuery || destinationSession.searchScope !== null || destinationSession.pattern)) {
       void sessions.rescan(sessionId)
-      ui.notify('info', '列表保留当前筛选条件；如未显示新 Key，请按完整 Key 名搜索')
+      ui.notify('info', t.keyWrite.filteredHint)
     } else {
       sessions.rememberKey(sessionId, key, result.keyType)
     }
     if (destinationSession?.connectionKey) void sessions.loadDbList(destinationSession.connectionKey, sessionId)
     tabs.open({ kind: 'key', sessionId, key, keyType: result.keyType, preview: false })
-    ui.notify('ok', '已创建 Key')
+    ui.notify('ok', t.keyWrite.created)
     ui.keyWriteDialog = null
   } catch (cause) {
     const fault = toFault(cause)
     if (written.value) {
       conflict.value = true
-      error.value = `Key 已写入，但界面刷新失败，请打开目标检查。${fault.text}`
+      error.value = t.keyWrite.error.writtenRefreshFailed(fault.text)
       return
     }
     conflict.value = fault.code === 'redis.key_exists'
@@ -263,46 +265,46 @@ async function submit() {
     uncertain.value = writing && !conflict.value && (
       fault.code === 'frontend.unexpected' || /timeout|timed out|connection|broken pipe|I\/O|network|closed|reset/i.test(fault.text)
     )
-    error.value = uncertain.value ? `结果待确认，请先检查目标 Key。${fault.text}` : fault.text
+    error.value = uncertain.value ? t.keyWrite.error.uncertain(fault.text) : fault.text
   } finally { busy.value = false }
 }
 </script>
 
 <template>
-  <Dlg v-model:open="open" :title="cloning ? '克隆 Key' : '新建 Key'" :description="scopeLabel" :busy="busy">
+  <Dlg v-model:open="open" :title="cloning ? t.keyWrite.titleClone : t.keyWrite.titleCreate" :description="scopeLabel" :busy="busy">
     <div class="form">
       <!-- 写入中、结果待确认、已写入：三种状态都不允许再改表单，fieldset 一次禁掉 -->
       <fieldset class="keywrite-fieldset" :disabled="busy || running || uncertain || written">
         <div v-if="target?.mode === 'clone'" class="form-sec">
-          <div class="cap">来源</div>
+          <div class="cap">{{ t.keyWrite.section.source }}</div>
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
               <span class="keywrite-key mono selectable">{{ keyLabel(target.key) }}</span>
-              <span v-if="isBinaryKey(target.key)" class="key-bin">二进制</span>
+              <span v-if="isBinaryKey(target.key)" class="key-bin">{{ t.common.binary }}</span>
               <TypeChip v-if="sourceType" :type="sourceType" />
             </div>
-            <p class="field-hint">复制执行时服务端的完整数据，未保存的编辑内容不会包含在副本中。</p>
+            <p class="field-hint">{{ t.keyWrite.sourceHint }}</p>
           </div>
         </div>
 
         <div class="form-sec">
-          <div class="cap">目标</div>
+          <div class="cap">{{ t.keyWrite.section.target }}</div>
           <div v-if="cloning" class="field">
-            <label for="keywrite-connection">连接</label>
+            <label for="keywrite-connection">{{ t.keyWrite.connection }}</label>
             <div class="field-ctl">
               <div class="select grow">
                 <select id="keywrite-connection" v-model="connectionKey" class="input">
-                  <option v-if="!source?.connectionKey" value="">{{ source?.name ?? '当前连接' }}</option>
+                  <option v-if="!source?.connectionKey" value="">{{ source?.name ?? t.keyWrite.currentConnection }}</option>
                   <option v-for="item in connections.items" :key="item.key" :value="item.key">{{ item.name }} · {{ item.host }}:{{ item.port }}</option>
                 </select>
                 <span class="caret"><Icon name="chevron-down" :size="12" /></span>
               </div>
             </div>
-            <p class="field-hint">目标收到完整数据后校验序列化格式。同名或不兼容时停止。</p>
+            <p class="field-hint">{{ t.keyWrite.connectionHint }}</p>
           </div>
           <div class="field">
-            <label>数据库</label>
+            <label>{{ t.keyWrite.db }}</label>
             <div class="field-ctl">
               <!-- 新建时 DB 由入口决定（doc/frontend/key-write-dialog.md「入口」），只有克隆可以改 -->
               <template v-if="cloning">
@@ -313,16 +315,16 @@ async function submit() {
                   min="0"
                   :max="targetCluster ? 0 : undefined"
                   :disabled="targetCluster"
-                  aria-label="目标数据库"
+                  :aria-label="t.keyWrite.targetDb"
                 />
-                <span v-if="targetCluster" class="muted" style="font-size: var(--fs-11)">集群模式只有 db0</span>
+                <span v-if="targetCluster" class="muted" style="font-size: var(--fs-11)">{{ t.keyWrite.clusterDbOnly }}</span>
               </template>
               <span v-else class="mono">db{{ db }}</span>
-              <span v-if="destination?.readonly" class="tag tag-danger">只读</span>
+              <span v-if="destination?.readonly" class="tag tag-danger">{{ t.common.readonly }}</span>
             </div>
           </div>
           <div class="field">
-            <label for="keywrite-name">Key 名</label>
+            <label for="keywrite-name">{{ t.keyWrite.keyName }}</label>
             <div class="field-ctl">
               <input
                 id="keywrite-name"
@@ -330,18 +332,18 @@ async function submit() {
                 v-model="name"
                 class="input mono"
                 spellcheck="false"
-                :placeholder="target?.mode === 'clone' && isBinaryKey(target.key) ? '新的 Key 名（文本）' : undefined"
+                :placeholder="target?.mode === 'clone' && isBinaryKey(target.key) ? t.keyWrite.binaryNamePlaceholder : undefined"
               />
             </div>
-            <p v-if="needsTargetName" class="field-hint">源 Key 是二进制，目标名不能沿用，请输入文本 Key 名。</p>
-            <p v-else-if="name === ''" class="field-hint">当前名称为空字符串，将创建空名称 Key。</p>
+            <p v-if="needsTargetName" class="field-hint">{{ t.keyWrite.binaryNameHint }}</p>
+            <p v-else-if="name === ''" class="field-hint">{{ t.keyWrite.emptyNameHint }}</p>
           </div>
         </div>
 
         <div v-if="!cloning" class="form-sec">
-          <div class="cap">初始内容</div>
+          <div class="cap">{{ t.keyWrite.section.content }}</div>
           <div class="field">
-            <label for="keywrite-type">类型</label>
+            <label for="keywrite-type">{{ t.keyWrite.type }}</label>
             <div class="field-ctl">
               <div class="select">
                 <select id="keywrite-type" v-model="type" class="input w-120">
@@ -353,9 +355,9 @@ async function submit() {
           </div>
 
           <div v-if="type === 'string'" class="field" style="align-items: start">
-            <label>初始值</label>
+            <label>{{ t.keyWrite.initialValue }}</label>
             <div class="field-ctl">
-              <KeyBytesInput v-model="string" label="初始值" :rows="6" />
+              <KeyBytesInput v-model="string" :label="t.keyWrite.initialValue" :rows="6" />
             </div>
           </div>
 
@@ -363,37 +365,37 @@ async function submit() {
             v-else
             v-model="rows"
             :shape="rowShape"
-            :hint="type === 'stream' ? '作为第一条消息写入，ID 由服务端生成' : `至少一行，最多 ${MAX_INITIAL_ROWS} 行`"
+            :hint="type === 'stream' ? t.keyWrite.streamHint : t.keyWrite.rowsHint(MAX_INITIAL_ROWS)"
           />
         </div>
 
         <div class="form-sec">
-          <div class="cap">过期时间</div>
+          <div class="cap">{{ t.ttl.heading }}</div>
           <div class="pop-body" style="padding: 0">
             <label v-if="cloning" class="pop-opt">
               <Cbx v-model="preserve" />
-              <span>{{ sameConnection ? '保留源 Key 的到期时刻（永久 Key 仍为永久）' : '保留剩余有效期，扣除传输耗时（永久 Key 仍为永久）' }}</span>
+              <span>{{ sameConnection ? t.keyWrite.preserveSame : t.keyWrite.preserveCross }}</span>
             </label>
             <!-- 不显示 PERSIST / EXPIRE 提示：TTL 和内容在同一个脚本里落地，
                  单独列一条命令名会让人以为会多发一条 -->
             <TtlModePicker v-if="customTtl" v-model="draft" hide-command-hints />
           </div>
           <p v-if="customTtl && resultAt" class="field-hint" style="grid-column: auto; margin-top: 6px">
-            到期于 <b class="num">{{ formatDateTime(resultAt) }}</b>
+            <template v-for="(seg, i) in splitBold(t.ttl.expiresAt(formatDateTime(resultAt)))" :key="i"><b v-if="seg.bold" class="num">{{ seg.text }}</b><template v-else>{{ seg.text }}</template></template>
           </p>
         </div>
 
         <div v-if="cloning" class="form-sec">
-          <div class="cap">完成后</div>
+          <div class="cap">{{ t.keyWrite.section.after }}</div>
           <label class="pop-opt">
             <Cbx v-model="openAfter" />
-            <span>打开副本</span>
+            <span>{{ t.keyWrite.openAfter }}</span>
           </label>
         </div>
       <div v-if="job" class="form-sec">
-        <div class="cap">克隆任务</div>
+        <div class="cap">{{ t.keyWrite.section.task }}</div>
         <div class="field">
-          <label>状态</label>
+          <label>{{ t.keyWrite.status }}</label>
           <div class="field-ctl">
             <Icon v-if="running" name="loader" :size="12" />
             <span>{{ job.message }}</span>
@@ -401,9 +403,9 @@ async function submit() {
           </div>
           <p v-if="jobTarget !== null" class="field-hint">
             {{ job.targetName }} ·
-            <span class="key-bin-pair"><span class="mono">{{ keyLabel(jobTarget) }}</span><span v-if="isBinaryKey(jobTarget)" class="key-bin">二进制</span></span>
+            <span class="key-bin-pair"><span class="mono">{{ keyLabel(jobTarget) }}</span><span v-if="isBinaryKey(jobTarget)" class="key-bin">{{ t.common.binary }}</span></span>
           </p>
-          <p v-if="running" class="field-hint">可关闭此窗口，稍后从状态栏「克隆任务」查看结果。</p>
+          <p v-if="running" class="field-hint">{{ t.keyWrite.runningHint }}</p>
         </div>
       </div>
       </fieldset>
@@ -411,11 +413,11 @@ async function submit() {
       <!-- 能力不足与失败都用横幅说，不要等按下去才知道（连接对话框同一做法） -->
       <div v-if="!source" class="banner banner-danger" style="margin-top: 14px">
         <Icon name="alert-triangle" :size="16" />
-        <span>源会话已关闭，请重新连接。</span>
+        <span>{{ t.keyWrite.sourceClosed }}</span>
       </div>
       <div v-else-if="destination?.readonly" class="banner banner-danger" style="margin-top: 14px">
         <Icon name="lock" :size="16" />
-        <span>目标会话为只读，无法写入。</span>
+        <span>{{ t.keyWrite.targetReadonly }}</span>
       </div>
       <div v-else-if="scriptingBlocked" class="banner banner-danger" style="margin-top: 14px">
         <Icon name="alert-triangle" :size="16" />
@@ -429,15 +431,15 @@ async function submit() {
 
     <template #footer>
       <!-- 页脚左侧：平时说后果；出了冲突或结果待确认，就换成对应的动作 -->
-      <Btn v-if="uncertain" :disabled="busy" @click="checkTarget">检查目标 Key</Btn>
-      <Btn v-if="conflict" :disabled="busy" @click="showTarget">打开已有 Key</Btn>
-      <Btn v-if="written && cloning" :disabled="busy" @click="showTarget">打开副本</Btn>
-      <span v-if="!uncertain && !conflict" class="bulk-note">目标已有同名 Key 时停止，不覆盖已有数据</span>
+      <Btn v-if="uncertain" :disabled="busy" @click="checkTarget">{{ t.keyWrite.checkTarget }}</Btn>
+      <Btn v-if="conflict" :disabled="busy" @click="showTarget">{{ t.keyWrite.openExisting }}</Btn>
+      <Btn v-if="written && cloning" :disabled="busy" @click="showTarget">{{ t.keyWrite.openCopy }}</Btn>
+      <span v-if="!uncertain && !conflict" class="bulk-note">{{ t.keyWrite.noOverwrite }}</span>
       <span class="spacer" />
-      <Btn v-if="running" :disabled="job?.phase === 'restoring'" @click="cancelClone">停止克隆</Btn>
-      <Btn :disabled="busy" @click="open = false">{{ running ? '后台运行' : taskId ? '关闭' : '取消' }}</Btn>
+      <Btn v-if="running" :disabled="job?.phase === 'restoring'" @click="cancelClone">{{ t.keyWrite.stopClone }}</Btn>
+      <Btn :disabled="busy" @click="open = false">{{ running ? t.keyWrite.background : taskId ? t.common.close : t.common.cancel }}</Btn>
       <Btn v-if="!running && !written" variant="primary" :disabled="!canSubmit" :icon="busy ? 'loader' : undefined" @click="submit">
-        {{ busy ? '处理中…' : cloning ? '克隆' : '创建并打开' }}
+        {{ busy ? t.common.processing : cloning ? t.keyWrite.clone : t.keyWrite.createAndOpen }}
       </Btn>
     </template>
   </Dlg>

@@ -2,6 +2,7 @@
 import Btn from '@/components/ui/Btn.vue'
 import KeyBytesInput from './KeyBytesInput.vue'
 import { MAX_INITIAL_ROWS, newInitialRow, type InitialRow } from '@/lib/keyCreation'
+import { t } from '@/i18n'
 
 /**
  * 可变行数的字节行编辑：每行是行号 + 若干 `KeyBytesInput` + 移除按钮，底下「添加一行」与提示。
@@ -23,11 +24,11 @@ const rows = defineModel<InitialRow[]>({ required: true })
   <div class="keywrite-rows">
     <div v-for="(row, index) in rows" :key="row.id" class="keywrite-row">
       <span class="keywrite-idx">{{ index + 1 }}</span>
-      <KeyBytesInput v-if="props.shape === 'pair'" v-model="row.field" :label="`字段 ${index + 1}`" placeholder="字段" />
+      <KeyBytesInput v-if="props.shape === 'pair'" v-model="row.field" :label="t.keyWrite.rows.fieldN(index + 1)" :placeholder="t.keyWrite.rows.field" />
       <KeyBytesInput
         v-model="row.value"
-        :label="`${props.shape === 'pair' ? '值' : '成员'} ${index + 1}`"
-        :placeholder="props.shape === 'pair' ? '值' : '成员'"
+        :label="props.shape === 'pair' ? t.keyWrite.rows.valueN(index + 1) : t.keyWrite.rows.memberN(index + 1)"
+        :placeholder="props.shape === 'pair' ? t.keyWrite.rows.value : t.keyWrite.rows.member"
       />
       <input
         v-if="props.shape === 'scored'"
@@ -41,14 +42,14 @@ const rows = defineModel<InitialRow[]>({ required: true })
         icon="x"
         icon-only
         size="sm"
-        :title="`移除第 ${index + 1} 行`"
+        :title="t.keyWrite.rows.remove(index + 1)"
         :disabled="rows.length === 1"
         @click="rows.splice(index, 1)"
       />
     </div>
   </div>
   <div class="keywrite-rows-ft">
-    <Btn size="sm" icon="plus" :disabled="rows.length >= MAX_INITIAL_ROWS" @click="rows.push(newInitialRow())">添加一行</Btn>
+    <Btn size="sm" icon="plus" :disabled="rows.length >= MAX_INITIAL_ROWS" @click="rows.push(newInitialRow())">{{ t.keyWrite.rows.add }}</Btn>
     <span class="field-hint">{{ props.hint }}</span>
   </div>
 </template>

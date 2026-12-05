@@ -43,7 +43,6 @@ const PENDING = new Set([
   // shell、store 与实时标签页
 
   // 设置、导入导出
-  'src/components/dialogs/SettingsDialog.vue',
 ])
 
 /* ── 收集 ─────────────────────────────────────────────── */

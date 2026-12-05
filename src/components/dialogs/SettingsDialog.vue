@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Dlg from '@/components/ui/Dlg.vue'
 import Icon from '@/components/ui/Icon.vue'
+import MarkedText from '@/components/ui/MarkedText.vue'
 import Seg from '@/components/ui/Seg.vue'
 import Sw from '@/components/ui/Sw.vue'
 import { checkUpdate, getFonts, openExternal, openLicenses, runFormatter } from '@/api/native'
@@ -14,20 +15,22 @@ import { useSettingsStore } from '@/stores/settings'
 import { useUiStore, type SettingsSection } from '@/stores/ui'
 import type { IconName } from '@/lib/icons'
 import type { UpdateCheckResult } from '@/types/ipc'
+import { t } from '@/i18n'
 
 const settings = useSettingsStore()
 const connections = useConnectionsStore()
 const ui = useUiStore()
 
-const SECTIONS: Array<{ key: SettingsSection; label: string; icon: IconName }> = [
-  { key: 'general', label: '通用', icon: 'sliders' },
-  { key: 'appearance', label: '外观', icon: 'palette' },
-  { key: 'editor', label: '编辑器', icon: 'file-text' },
-  { key: 'security', label: '连接与安全', icon: 'shield' },
-  { key: 'viewer', label: '数据查看器', icon: 'braces' },
-  { key: 'formatter', label: '格式化器', icon: 'wand' },
-  { key: 'shortcuts', label: '快捷键', icon: 'keyboard' },
-  { key: 'about', label: '关于', icon: 'info' },
+/** 导航项。名字在渲染时按 key 取（`settings.sections`），表里不存文案。 */
+const SECTIONS: Array<{ key: SettingsSection; icon: IconName }> = [
+  { key: 'general', icon: 'sliders' },
+  { key: 'appearance', icon: 'palette' },
+  { key: 'editor', icon: 'file-text' },
+  { key: 'security', icon: 'shield' },
+  { key: 'viewer', icon: 'braces' },
+  { key: 'formatter', icon: 'wand' },
+  { key: 'shortcuts', icon: 'keyboard' },
+  { key: 'about', icon: 'info' },
 ]
 
 const open = computed({
@@ -70,20 +73,20 @@ async function showLicenses() {
   try {
     await openLicenses()
   } catch (error) {
-    ui.notifyError(error, '打开第三方许可文件失败')
+    ui.notifyError(error, t.settings.about.openLicensesFailed)
   }
 }
 
-const densityOptions = [
-  { value: 'compact', label: '紧凑' },
-  { value: 'standard', label: '标准' },
-  { value: 'cozy', label: '宽松' },
-]
+const densityOptions = computed(() => [
+  { value: 'compact', label: t.settings.appearance.densities.compact },
+  { value: 'standard', label: t.settings.appearance.densities.standard },
+  { value: 'cozy', label: t.settings.appearance.densities.cozy },
+])
 
-const treeModeOptions = [
-  { value: 'tree', label: '树形' },
-  { value: 'list', label: '列表' },
-]
+const treeModeOptions = computed(() => [
+  { value: 'tree', label: t.settings.appearance.modes.tree },
+  { value: 'list', label: t.settings.appearance.modes.list },
+])
 
 /* 字体候选来自系统枚举，第一次打开外观分组时才去取 —— 这是个不便宜的调用 */
 watch(
@@ -116,11 +119,11 @@ async function testFormatter() {
     })
     formatterResult.value = {
       ok: !result.timedOut && (result.statusCode ?? 0) === 0,
-      text: result.stdout || result.stderr || '(无输出)',
+      text: result.stdout || result.stderr || t.settings.formatter.noOutput,
       preview: result.previewCommand,
     }
   } catch (error) {
-    const fault = ui.notifyError(error, '格式化器运行失败')
+    const fault = ui.notifyError(error, t.settings.formatter.runFailed)
     formatterResult.value = { ok: false, text: fault.text, preview: '' }
   } finally {
     formatterBusy.value = false
@@ -139,7 +142,7 @@ async function doCheckUpdate() {
       currentVersion: null,
     })
   } catch (error) {
-    ui.notifyError(error, '检查更新失败')
+    ui.notifyError(error, t.settings.update.checkFailed)
   } finally {
     updateBusy.value = false
   }
@@ -147,20 +150,20 @@ async function doCheckUpdate() {
 
 async function resetAll() {
   const ok = await ui.confirm({
-    title: '恢复默认设置',
-    body: '所有界面偏好会恢复到初始值。已保存的连接不受影响。',
-    confirmText: '恢复默认',
+    title: t.settings.reset.confirmTitle,
+    body: t.settings.reset.confirmBody,
+    confirmText: t.settings.reset.confirm,
     danger: true,
   })
   if (ok) {
     settings.reset()
-    ui.notify('ok', '已恢复默认设置')
+    ui.notify('ok', t.settings.reset.done)
   }
 }
 </script>
 
 <template>
-  <Dlg v-model:open="open" title="设置" :width="860">
+  <Dlg v-model:open="open" :title="t.settings.title" :width="860">
     <div class="dlg-split" style="height: 560px">
       <nav class="set-nav">
         <button
@@ -171,20 +174,20 @@ async function resetAll() {
           @click="section = item.key"
         >
           <Icon :name="item.icon" :size="16" />
-          {{ item.label }}
+          {{ t.settings.sections[item.key] }}
         </button>
       </nav>
 
       <div class="set-body">
         <!-- ── 通用 ── -->
         <template v-if="section === 'general'">
-          <h3>通用</h3>
-          <p class="lead">扫描行为与删除确认。</p>
+          <h3>{{ t.settings.sections.general }}</h3>
+          <p class="lead">{{ t.settings.general.lead }}</p>
           <div class="set-group">
             <div class="srow">
               <div class="srow-txt">
                 <b>SCAN COUNT</b>
-                <p>每批扫描的提示值。调大能减少往返次数，但单次阻塞时间更长。</p>
+                <p>{{ t.settings.general.scanCountHint }}</p>
               </div>
               <div class="srow-ctl">
                 <input v-model.number="settings.state.scanCount" class="input w-120" type="number" min="10" step="10" />
@@ -192,8 +195,8 @@ async function resetAll() {
             </div>
             <div class="srow">
               <div class="srow-txt">
-                <b>任务 SCAN COUNT</b>
-                <p>搜索与前缀扫描这类扫到底任务的每批提示值。命中稀疏时回包小，调大能省往返。</p>
+                <b>{{ t.settings.general.taskScanCount.label }}</b>
+                <p>{{ t.settings.general.taskScanCount.hint }}</p>
               </div>
               <div class="srow-ctl">
                 <input v-model.number="settings.state.taskScanCount" class="input w-120" type="number" min="100" step="100" />
@@ -201,8 +204,8 @@ async function resetAll() {
             </div>
             <div class="srow">
               <div class="srow-txt">
-                <b>树节点上限</b>
-                <p>已加载 Key 超过这个数就停止自动续扫，改为显示「加载更多」。</p>
+                <b>{{ t.settings.general.treeNodeLimit.label }}</b>
+                <p>{{ t.settings.general.treeNodeLimit.hint }}</p>
               </div>
               <div class="srow-ctl">
                 <input v-model.number="settings.state.treeNodeLimit" class="input w-120" type="number" min="1000" step="1000" />
@@ -210,19 +213,19 @@ async function resetAll() {
             </div>
             <div class="srow">
               <div class="srow-txt">
-                <b>删除前确认</b>
-                <p>关闭后，删除 Key 与集合成员将不再弹出确认。</p>
+                <b>{{ t.settings.general.confirmDelete.label }}</b>
+                <p>{{ t.settings.general.confirmDelete.hint }}</p>
               </div>
               <div class="srow-ctl"><Sw v-model="settings.state.confirmDelete" /></div>
             </div>
             <div class="srow">
               <div class="srow-txt">
-                <b>即将过期阈值</b>
-                <p>TTL 低于这个秒数时，标签变成琥珀色。</p>
+                <b>{{ t.settings.general.ttlSoon.label }}</b>
+                <p>{{ t.settings.general.ttlSoon.hint }}</p>
               </div>
               <div class="srow-ctl">
                 <input v-model.number="settings.state.ttlSoonThreshold" class="input w-88" type="number" min="1" />
-                <span class="muted" style="font-size: var(--fs-11)">秒</span>
+                <span class="muted" style="font-size: var(--fs-11)">{{ t.settings.general.seconds }}</span>
               </div>
             </div>
           </div>
@@ -230,32 +233,32 @@ async function resetAll() {
 
         <!-- ── 外观 ── -->
         <template v-else-if="section === 'appearance'">
-          <h3>外观</h3>
-          <p class="lead">密度、字体与缩放。</p>
+          <h3>{{ t.settings.sections.appearance }}</h3>
+          <p class="lead">{{ t.settings.appearance.lead }}</p>
           <div class="set-group">
             <div class="srow is-disabled">
               <div class="srow-txt">
-                <b>深色主题</b>
-                <p>v0.1 只提供浅色主题。</p>
+                <b>{{ t.settings.appearance.darkTheme.label }}</b>
+                <p>{{ t.settings.appearance.darkTheme.hint }}</p>
               </div>
               <div class="srow-ctl"><Sw :model-value="false" disabled /></div>
             </div>
             <div class="srow">
               <div class="srow-txt">
-                <b>行高密度</b>
-                <p>影响 Key 树与数据表的行高。</p>
+                <b>{{ t.settings.appearance.density.label }}</b>
+                <p>{{ t.settings.appearance.density.hint }}</p>
               </div>
               <div class="srow-ctl"><Seg v-model="settings.state.density" :options="densityOptions" /></div>
             </div>
             <div class="srow">
               <div class="srow-txt">
-                <b>界面字体</b>
-                <p>用于按钮、菜单、说明文字这类标注性内容。</p>
+                <b>{{ t.settings.appearance.uiFont.label }}</b>
+                <p>{{ t.settings.appearance.uiFont.hint }}</p>
               </div>
               <div class="srow-ctl">
                 <div class="select">
                   <select v-model="settings.state.uiFont" class="input w-160">
-                    <option value="">默认</option>
+                    <option value="">{{ t.settings.appearance.defaultFont }}</option>
                     <option v-for="font in settings.fontCandidates" :key="font" :value="font">{{ font }}</option>
                   </select>
                   <span class="caret"><Icon name="chevron-down" :size="12" /></span>
@@ -264,13 +267,13 @@ async function resetAll() {
             </div>
             <div class="srow">
               <div class="srow-txt">
-                <b>等宽字体</b>
-                <p>用于 Key 名、字段、值、Stream ID 这类数据。</p>
+                <b>{{ t.settings.appearance.monoFont.label }}</b>
+                <p>{{ t.settings.appearance.monoFont.hint }}</p>
               </div>
               <div class="srow-ctl">
                 <div class="select">
                   <select v-model="settings.state.monoFont" class="input w-160">
-                    <option value="">默认</option>
+                    <option value="">{{ t.settings.appearance.defaultFont }}</option>
                     <option v-for="font in settings.fontCandidates" :key="font" :value="font">{{ font }}</option>
                   </select>
                   <span class="caret"><Icon name="chevron-down" :size="12" /></span>
@@ -279,8 +282,8 @@ async function resetAll() {
             </div>
             <div class="srow">
               <div class="srow-txt">
-                <b>界面缩放</b>
-                <p>当前 {{ Math.round(settings.state.zoom * 100) }}%</p>
+                <b>{{ t.settings.appearance.zoom.label }}</b>
+                <p>{{ t.settings.appearance.zoom.current(Math.round(settings.state.zoom * 100)) }}</p>
               </div>
               <div class="srow-ctl">
                 <Btn size="sm" icon="minus" icon-only @click="settings.setZoom(settings.state.zoom - 0.1)" />
@@ -291,32 +294,32 @@ async function resetAll() {
           </div>
 
           <div class="set-group">
-            <div class="cap">Key 树</div>
+            <div class="cap">{{ t.settings.appearance.keyTree }}</div>
             <div class="srow">
               <div class="srow-txt">
-                <b>默认视图</b>
-                <p>列表模式去掉缩进，只显示 Key 名与类型点。</p>
+                <b>{{ t.settings.appearance.defaultView.label }}</b>
+                <p>{{ t.settings.appearance.defaultView.hint }}</p>
               </div>
               <div class="srow-ctl"><Seg v-model="settings.state.defaultTreeMode" :options="treeModeOptions" /></div>
             </div>
             <div class="srow">
               <div class="srow-txt">
-                <b>紧凑路径</b>
-                <p>把只有一个子节点的层级合并成一行，直到第一个有多个子节点的层级为止。</p>
+                <b>{{ t.settings.appearance.compactPaths.label }}</b>
+                <p>{{ t.settings.appearance.compactPaths.hint }}</p>
               </div>
               <div class="srow-ctl"><Sw v-model="settings.state.compactPaths" /></div>
             </div>
             <div class="srow">
               <div class="srow-txt">
-                <b>缩进参考线</b>
-                <p>深度 ≥ 3 时靠它判断从属关系。</p>
+                <b>{{ t.settings.appearance.indentGuides.label }}</b>
+                <p>{{ t.settings.appearance.indentGuides.hint }}</p>
               </div>
               <div class="srow-ctl"><Sw v-model="settings.state.indentGuides" /></div>
             </div>
             <div class="srow">
               <div class="srow-txt">
-                <b>显示 TTL 标记</b>
-                <p>每个 key 多一条 TTL 命令，与 TYPE 同批 pipeline。快过期的会标成琥珀色。</p>
+                <b>{{ t.settings.appearance.treeTtl.label }}</b>
+                <p>{{ t.settings.appearance.treeTtl.hint }}</p>
               </div>
               <div class="srow-ctl"><Sw v-model="settings.state.treeTtl" /></div>
             </div>
@@ -325,27 +328,33 @@ async function resetAll() {
 
         <!-- ── 编辑器 ── -->
         <template v-else-if="section === 'editor'">
-          <h3>编辑器</h3>
-          <p class="lead">STRING 值编辑器的行为。</p>
+          <h3>{{ t.settings.sections.editor }}</h3>
+          <p class="lead">{{ t.settings.editor.lead }}</p>
           <div class="set-group">
             <div class="srow">
-              <div class="srow-txt"><b>自动换行</b><p>长行折回，不出现横向滚动。</p></div>
+              <div class="srow-txt">
+                <b>{{ t.settings.editor.wordWrap.label }}</b>
+                <p>{{ t.settings.editor.wordWrap.hint }}</p>
+              </div>
               <div class="srow-ctl"><Sw v-model="settings.state.editorWordWrap" /></div>
             </div>
             <div class="srow">
-              <div class="srow-txt"><b>缩略图</b><p>右侧的代码缩略图，窄窗口下建议关闭。</p></div>
+              <div class="srow-txt">
+                <b>{{ t.settings.editor.minimap.label }}</b>
+                <p>{{ t.settings.editor.minimap.hint }}</p>
+              </div>
               <div class="srow-ctl"><Sw v-model="settings.state.editorMinimap" /></div>
             </div>
             <div class="srow">
-              <div class="srow-txt"><b>缩进宽度</b></div>
+              <div class="srow-txt"><b>{{ t.settings.editor.tabSize }}</b></div>
               <div class="srow-ctl">
                 <input v-model.number="settings.state.editorTabSize" class="input w-64" type="number" min="1" max="8" />
               </div>
             </div>
             <div class="srow">
               <div class="srow-txt">
-                <b>打开时格式化 JSON</b>
-                <p>识别出 JSON 时自动缩进。不会写回服务端，除非你点保存。</p>
+                <b>{{ t.settings.editor.formatJson.label }}</b>
+                <p>{{ t.settings.editor.formatJson.hint }}</p>
               </div>
               <div class="srow-ctl"><Sw v-model="settings.state.formatJsonOnOpen" /></div>
             </div>
@@ -354,36 +363,30 @@ async function resetAll() {
 
         <!-- ── 连接与安全 ── -->
         <template v-else-if="section === 'security'">
-          <h3>连接与安全</h3>
-          <p class="lead">凭据存储与已保存的连接。</p>
+          <h3>{{ t.settings.sections.security }}</h3>
+          <p class="lead">{{ t.settings.security.lead }}</p>
           <div class="banner banner-info" style="margin-top: 12px">
             <Icon name="lock" :size="16" />
-            <span>
-              密码、SSH 口令、哨兵节点密码都存在操作系统的密钥链里，
-              连接配置文件中只留一个「是否已保存」的标志。
-            </span>
+            <span>{{ t.settings.security.keychain }}</span>
           </div>
           <div class="banner banner-warn" style="margin-top: 10px">
             <Icon name="shield" :size="16" />
-            <span>
-              RSA 私钥暂不可用：依赖的 Rust 加密库对 RUSTSEC-2023-0071 尚无修复版本。
-              SSH 请改用 Ed25519 或 ECDSA。
-            </span>
+            <span>{{ t.settings.security.rsaUnsupported }}</span>
           </div>
 
           <div class="set-group">
-            <div class="cap">已保存的连接（{{ connections.items.length }}）</div>
+            <div class="cap">{{ t.settings.security.savedConnections(connections.items.length) }}</div>
             <div v-for="item in connections.items" :key="item.key" class="srow">
               <div class="srow-txt">
                 <b>{{ item.name }}</b>
                 <p class="mono">{{ item.host }}:{{ item.port }}</p>
               </div>
               <div class="srow-ctl">
-                <span v-if="item.readonly" class="tag tag-danger">只读</span>
-                <span v-if="item.hasAuth" class="tag tag-ok">密码</span>
+                <span v-if="item.readonly" class="tag tag-danger">{{ t.common.readonly }}</span>
+                <span v-if="item.hasAuth" class="tag tag-ok">{{ t.settings.security.passwordTag }}</span>
                 <span v-if="item.tlsEnabled" class="tag">TLS</span>
                 <span v-if="item.sshEnabled" class="tag">SSH</span>
-                <Btn size="sm" icon="pencil" icon-only title="编辑" @click="ui.openConnectionDialog(item.key)" />
+                <Btn size="sm" icon="pencil" icon-only :title="t.common.edit" @click="ui.openConnectionDialog(item.key)" />
               </div>
             </div>
           </div>
@@ -391,16 +394,16 @@ async function resetAll() {
 
         <!-- ── 数据查看器 ── -->
         <template v-else-if="section === 'viewer'">
-          <h3>数据查看器</h3>
-          <p class="lead">值的编解码能力。</p>
+          <h3>{{ t.settings.sections.viewer }}</h3>
+          <p class="lead">{{ t.settings.viewer.lead }}</p>
           <table class="dt" style="margin-top: 12px">
             <thead>
               <tr>
-                <th style="width: 180px">编解码器</th>
-                <th style="width: 160px">声明能力</th>
-                <th style="width: 120px">当前状态</th>
+                <th style="width: 180px">{{ t.settings.viewer.columns.codec }}</th>
+                <th style="width: 160px">{{ t.settings.viewer.columns.declared }}</th>
+                <th style="width: 120px">{{ t.settings.viewer.columns.status }}</th>
                 <!-- 「能不能跑」与「能不能自动识别」是两个维度，摆成两列才看得出来 -->
-                <th>自动识别</th>
+                <th>{{ t.settings.viewer.columns.detect }}</th>
               </tr>
             </thead>
             <tbody>
@@ -408,74 +411,71 @@ async function resetAll() {
                 <td>{{ codec.label }}</td>
                 <td class="muted">{{ CONCLUSION_LABEL[codec.conclusion] }}</td>
                 <td>
-                  <span v-if="isImplemented(codec.name)" class="tag tag-ok">可用</span>
-                  <span v-else class="tag tag-warn">未实现</span>
+                  <span v-if="isImplemented(codec.name)" class="tag tag-ok">{{ t.settings.viewer.implemented }}</span>
+                  <span v-else class="tag tag-warn">{{ t.settings.viewer.notImplemented }}</span>
                 </td>
-                <td class="muted">{{ codec.detectable ? '在候选集里' : '需手动指定' }}</td>
+                <td class="muted">{{ codec.detectable ? t.settings.viewer.detectable : t.settings.viewer.manualOnly }}</td>
               </tr>
             </tbody>
           </table>
           <!-- 声明的能力和已实现的能力是两回事，别让用户点到一个必然报错的选项 -->
           <div class="banner banner-info" style="margin-top: 12px">
             <Icon name="info" :size="16" />
-            <span>
-              四种压缩算法可解可编。序列化格式里 MessagePack 与 Protobuf 没有可靠的
-              魔数 —— 任意字节都可能是合法的 MessagePack，所以它们不进自动识别的候选，
-              只能手动指定。Python pickle 与 Java 序列化只做纯字节结构解析：不加载类、
-              不实例化对象，也不调用反序列化钩子；出于安全考虑，它们永远不会编码写回。
-              未实现的一律置灰并注明，而不是等到点下去才报错。
-            </span>
+            <span>{{ t.settings.viewer.note }}</span>
           </div>
         </template>
 
         <!-- ── 格式化器 ── -->
         <template v-else-if="section === 'formatter'">
-          <h3>格式化器</h3>
-          <p class="lead">用外部程序处理值。值以十六进制写进临时文件后传给它。</p>
+          <h3>{{ t.settings.sections.formatter }}</h3>
+          <p class="lead">{{ t.settings.formatter.lead }}</p>
           <div class="set-group">
             <div class="srow">
-              <div class="srow-txt"><b>命令</b><p>可执行文件的路径。</p></div>
+              <div class="srow-txt">
+                <b>{{ t.settings.formatter.command.label }}</b>
+                <p>{{ t.settings.formatter.command.hint }}</p>
+              </div>
               <div class="srow-ctl">
                 <input v-model="settings.state.formatterCommand" class="input mono w-160" placeholder="C:\tools\fmt.exe" />
               </div>
             </div>
             <div class="srow">
               <div class="srow-txt">
-                <b>参数模板</b>
-                <p>支持 {file} {key} {field} {score} {member} 占位符。</p>
+                <b>{{ t.settings.formatter.params.label }}</b>
+                <p>{{ t.settings.formatter.params.hint }}</p>
               </div>
               <div class="srow-ctl">
                 <input v-model="settings.state.formatterParams" class="input mono w-160" placeholder="--input {file}" />
               </div>
             </div>
             <div class="srow">
-              <div class="srow-txt"><b>超时</b></div>
+              <div class="srow-txt"><b>{{ t.settings.formatter.timeout }}</b></div>
               <div class="srow-ctl">
                 <input v-model.number="settings.state.formatterTimeoutMs" class="input w-120" type="number" min="100" step="100" />
-                <span class="muted" style="font-size: var(--fs-11)">毫秒</span>
+                <span class="muted" style="font-size: var(--fs-11)">{{ t.settings.formatter.ms }}</span>
               </div>
             </div>
             <div class="srow">
-              <div class="srow-txt"><b>输出上限</b><p>超出部分会被截断。</p></div>
+              <div class="srow-txt">
+                <b>{{ t.settings.formatter.maxOutput.label }}</b>
+                <p>{{ t.settings.formatter.maxOutput.hint }}</p>
+              </div>
               <div class="srow-ctl">
                 <input v-model.number="settings.state.formatterMaxOutputBytes" class="input w-120" type="number" min="1024" step="1024" />
-                <span class="muted" style="font-size: var(--fs-11)">字节</span>
+                <span class="muted" style="font-size: var(--fs-11)">{{ t.settings.formatter.bytes }}</span>
               </div>
             </div>
           </div>
 
           <div class="banner banner-warn" style="margin-top: 12px">
             <Icon name="shield" :size="16" />
-            <span>
-              Windows 上 <code>.bat</code> 与 <code>.cmd</code> 会被后端直接拒绝 ——
-              它们的参数转义规则容易被构造成命令注入。这条限制不可绕过。
-            </span>
+            <span><MarkedText :text="t.settings.formatter.batRejected" /></span>
           </div>
 
           <div class="set-group">
-            <div class="cap">试运行</div>
+            <div class="cap">{{ t.settings.formatter.trial }}</div>
             <div class="field" style="grid-template-columns: 80px minmax(0, 1fr)">
-              <label>示例值</label>
+              <label>{{ t.settings.formatter.sample }}</label>
               <div class="field-ctl">
                 <input v-model="formatterSample" class="input mono grow" />
                 <Btn
@@ -483,7 +483,7 @@ async function resetAll() {
                   :disabled="!settings.state.formatterCommand || formatterBusy"
                   @click="testFormatter"
                 >
-                  运行
+                  {{ t.settings.formatter.run }}
                 </Btn>
               </div>
             </div>
@@ -501,35 +501,53 @@ async function resetAll() {
 
         <!-- ── 快捷键 ── -->
         <template v-else-if="section === 'shortcuts'">
-          <h3>快捷键</h3>
-          <p class="lead">v0.1 的快捷键是固定的，尚不支持自定义。</p>
+          <h3>{{ t.settings.sections.shortcuts }}</h3>
+          <p class="lead">{{ t.settings.shortcuts.lead }}</p>
           <table class="dt" style="margin-top: 12px">
             <thead>
-              <tr><th style="width: 200px">操作</th><th>按键</th></tr>
+              <tr>
+                <th style="width: 200px">{{ t.settings.shortcuts.columns.action }}</th>
+                <th>{{ t.settings.shortcuts.columns.keys }}</th>
+              </tr>
             </thead>
             <tbody>
-              <tr><td>新建 Key 浏览器</td><td><span class="kbd">Ctrl</span> <span class="kbd">B</span></td></tr>
-              <tr><td>新建命令行</td><td><span class="kbd">Ctrl</span> <span class="kbd">`</span></td></tr>
-              <tr><td>关闭当前标签页</td><td><span class="kbd">Ctrl</span> <span class="kbd">W</span>（输入框内不生效）</td></tr>
-              <tr><td>刷新当前视图</td><td><span class="kbd">F5</span></td></tr>
-              <tr><td>树内导航</td><td><span class="kbd">↑</span> <span class="kbd">↓</span> <span class="kbd">←</span> <span class="kbd">→</span></td></tr>
-              <tr><td>命令历史</td><td><span class="kbd">↑</span> <span class="kbd">↓</span>（CLI 内）</td></tr>
-              <tr><td>删除前一个词</td><td><span class="kbd">Ctrl</span> <span class="kbd">W</span>（CLI 内）</td></tr>
-              <tr><td>清屏</td><td><span class="kbd">Ctrl</span> <span class="kbd">L</span>（CLI 内）</td></tr>
+              <tr><td>{{ t.settings.shortcuts.newKeyBrowser }}</td><td><span class="kbd">Ctrl</span> <span class="kbd">B</span></td></tr>
+              <tr><td>{{ t.settings.shortcuts.newCli }}</td><td><span class="kbd">Ctrl</span> <span class="kbd">`</span></td></tr>
+              <tr>
+                <td>{{ t.settings.shortcuts.closeTab }}</td>
+                <td><span class="kbd">Ctrl</span> <span class="kbd">W</span>{{ t.settings.shortcuts.notInInputs }}</td>
+              </tr>
+              <tr><td>{{ t.settings.shortcuts.refresh }}</td><td><span class="kbd">F5</span></td></tr>
+              <tr>
+                <td>{{ t.settings.shortcuts.treeNavigation }}</td>
+                <td><span class="kbd">↑</span> <span class="kbd">↓</span> <span class="kbd">←</span> <span class="kbd">→</span></td>
+              </tr>
+              <tr>
+                <td>{{ t.settings.shortcuts.cliHistory }}</td>
+                <td><span class="kbd">↑</span> <span class="kbd">↓</span>{{ t.settings.shortcuts.inCli }}</td>
+              </tr>
+              <tr>
+                <td>{{ t.settings.shortcuts.deleteWord }}</td>
+                <td><span class="kbd">Ctrl</span> <span class="kbd">W</span>{{ t.settings.shortcuts.inCli }}</td>
+              </tr>
+              <tr>
+                <td>{{ t.settings.shortcuts.clearScreen }}</td>
+                <td><span class="kbd">Ctrl</span> <span class="kbd">L</span>{{ t.settings.shortcuts.inCli }}</td>
+              </tr>
             </tbody>
           </table>
         </template>
 
         <!-- ── 关于 ── -->
         <template v-else>
-          <h3>关于</h3>
+          <h3>{{ t.settings.sections.about }}</h3>
           <p class="lead">Tsubasa Redis Manager · {{ version }}</p>
 
           <div class="set-group">
-            <div class="cap">项目</div>
+            <div class="cap">{{ t.settings.about.project }}</div>
             <div class="srow">
               <div class="srow-txt">
-                <b>项目主页</b>
+                <b>{{ t.settings.about.homepage }}</b>
                 <p>github.com/AoShizuku/TsubasaRedisManager</p>
               </div>
               <div class="srow-ctl">
@@ -539,24 +557,24 @@ async function resetAll() {
                   icon="external-link"
                   @click="openExternal('https://github.com/AoShizuku/TsubasaRedisManager')"
                 >
-                  打开
+                  {{ t.common.open }}
                 </Btn>
               </div>
             </div>
           </div>
 
           <div class="set-group">
-            <div class="cap">许可</div>
+            <div class="cap">{{ t.settings.about.license }}</div>
             <div class="srow">
               <div class="srow-txt">
                 <b>MIT License</b>
-                <p>Copyright © 2026 AoShizuku。本程序按「原样」提供，不附带任何担保。</p>
+                <p>{{ t.settings.about.mitNotice }}</p>
               </div>
             </div>
             <div class="srow">
               <div class="srow-txt">
-                <b>第三方组件</b>
-                <p>下列组件各自的许可与版权声明随本程序一同分发。</p>
+                <b>{{ t.settings.about.thirdParty.label }}</b>
+                <p>{{ t.settings.about.thirdParty.hint }}</p>
                 <dl class="credits">
                   <template v-for="item in CREDITS" :key="item.name">
                     <dt>{{ item.name }}</dt>
@@ -565,17 +583,15 @@ async function resetAll() {
                 </dl>
               </div>
               <div class="srow-ctl">
-                <Btn size="sm" icon="file-text" @click="showLicenses">查看全文</Btn>
+                <Btn size="sm" icon="file-text" @click="showLicenses">{{ t.settings.about.viewLicenses }}</Btn>
               </div>
             </div>
             <!-- CC BY 4.0 要求署名必须传达给接收者，所以它得出现在这里而不是
                  只躺在仓库的声明文件里。monaco 自己的 LICENSE 没提这件事。 -->
             <div class="srow">
               <div class="srow-txt">
-                <b>Codicon 图标字体</b>
-                <p>
-                  © Microsoft Corporation，依据 CC BY 4.0 授权，随 Monaco Editor 一同分发。
-                </p>
+                <b>{{ t.settings.about.codicon.label }}</b>
+                <p>{{ t.settings.about.codicon.hint }}</p>
               </div>
               <div class="srow-ctl">
                 <Btn
@@ -584,33 +600,37 @@ async function resetAll() {
                   icon="external-link"
                   @click="openExternal('https://creativecommons.org/licenses/by/4.0/')"
                 >
-                  许可条款
+                  {{ t.settings.about.licenseTerms }}
                 </Btn>
               </div>
             </div>
           </div>
 
           <div class="set-group">
-            <div class="cap">更新与重置</div>
+            <div class="cap">{{ t.settings.update.heading }}</div>
             <div class="srow">
               <div class="srow-txt">
-                <b>更新检查地址</b>
-                <p>留空则不检查更新。</p>
+                <b>{{ t.settings.update.endpoint.label }}</b>
+                <p>{{ t.settings.update.endpoint.hint }}</p>
               </div>
               <div class="srow-ctl">
                 <input v-model="settings.state.updateEndpoint" class="input mono w-160" placeholder="https://…" />
-                <Btn size="sm" :disabled="updateBusy" @click="doCheckUpdate">检查</Btn>
+                <Btn size="sm" :disabled="updateBusy" @click="doCheckUpdate">{{ t.settings.update.check }}</Btn>
               </div>
             </div>
             <div v-if="update" class="srow">
               <div class="srow-txt">
                 <b>
-                  <template v-if="update.status === 'available'">有新版本 {{ update.latestVersion }}</template>
-                  <template v-else-if="update.status === 'notAvailable'">已是最新版本</template>
-                  <template v-else-if="update.status === 'notConfigured'">未配置更新地址</template>
-                  <template v-else>检查失败</template>
+                  <template v-if="update.status === 'available'">
+                    {{ t.settings.update.status.available(update.latestVersion ?? '') }}
+                  </template>
+                  <template v-else-if="update.status === 'notAvailable'">{{ t.settings.update.status.notAvailable }}</template>
+                  <template v-else-if="update.status === 'notConfigured'">{{ t.settings.update.status.notConfigured }}</template>
+                  <template v-else>{{ t.settings.update.status.failed }}</template>
                 </b>
-                <p>当前版本 {{ update.currentVersion }}{{ update.message ? ` · ${update.message}` : '' }}</p>
+                <p>
+                  {{ t.settings.update.currentVersion(update.currentVersion) }}{{ update.message ? ` · ${update.message}` : '' }}
+                </p>
               </div>
               <div class="srow-ctl">
                 <Btn
@@ -619,16 +639,16 @@ async function resetAll() {
                   icon="external-link"
                   @click="openExternal(update.releaseUrl)"
                 >
-                  查看
+                  {{ t.settings.update.view }}
                 </Btn>
               </div>
             </div>
             <div class="srow">
               <div class="srow-txt">
-                <b>恢复默认设置</b>
-                <p>只影响界面偏好，不会动已保存的连接。</p>
+                <b>{{ t.settings.reset.label }}</b>
+                <p>{{ t.settings.reset.hint }}</p>
               </div>
-              <div class="srow-ctl"><Btn size="sm" variant="danger" @click="resetAll">恢复默认</Btn></div>
+              <div class="srow-ctl"><Btn size="sm" variant="danger" @click="resetAll">{{ t.settings.reset.button }}</Btn></div>
             </div>
           </div>
         </template>

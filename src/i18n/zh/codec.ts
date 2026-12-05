@@ -15,7 +15,6 @@ export default {
     /** `shown` / `total` 是 `formatBytes` 的读数。 */
     truncated: (shown: string, total: string) =>
       `值已截断（前 ${shown} / 共 ${total}），压缩与序列化格式都要完整字节才解得开`,
-    lossyPrefix,
     saveLossy: (reason: string) => `${lossyPrefix}（${reason}），照这份呈现保存会改写这个值。`,
     saveNoEncoder: (reason: string) =>
       `${reason}。这个值本身没有问题，能解开看，但本工具不提供写回这一步。`,

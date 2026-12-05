@@ -170,8 +170,8 @@ cache backend 默认就是 zlib 压缩 + pickle。
 | `ok: false, kind: 'noEncoder'` | **格式**：我们不给这个格式写编码器 | 这是安全决策；值本身没有问题，能看，但不提供写回 |
 | `ok: true` | **工具**：结构完整可逆，缺的是结构编辑器 | 数据本身没有问题，缺的是编辑器 |
 
-用户看到「只读」会以为是自己的数据有问题，而答案常常相反，所以要照实说。`noEncoder` 尤其不能落进
-`STRUCT_LOSSY_PREFIX`（「解出来的结构编不回原来的字节」）：对 pickle 那是假话，它编得回去，是我们不编。
+用户看到「只读」会以为是自己的数据有问题，而答案常常相反，所以要照实说。`noEncoder` 尤其不能套用
+lossy 的那句「解出来的结构编不回原来的字节」：对 pickle 那是假话，它编得回去，是我们不编。
 
 - `StringViewer` 的保存理由由 `chain.ts` 的 `saveBlockedReason` 给，三种各一句。
 - `ValueDrawer` 的横幅**只给 `lossy`**：它说的是「下面这份呈现是有损的」。`noEncoder` 的呈现完整准确，

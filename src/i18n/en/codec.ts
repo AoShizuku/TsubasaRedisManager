@@ -15,7 +15,6 @@ const codec: Messages['codec'] = {
       "Already decoded into a structure. A structure isn't bytes, so no further codec can be applied; to decode it differently, undo this step first.",
     truncated: (shown, total) =>
       `The value is truncated (first ${shown} of ${total}); compressed and serialized formats need the complete bytes to decode`,
-    lossyPrefix,
     saveLossy: (reason) => `${lossyPrefix} (${reason}); saving this view would rewrite the value.`,
     saveNoEncoder: (reason) =>
       `${reason}. The value itself is fine and can be decoded for viewing, but this tool doesn't write it back.`,

@@ -1,4 +1,3 @@
-import { computed } from 'vue'
 import { codecEncode } from '@/api/native'
 import { t } from '@/i18n'
 import { codecLabel, conclusionOf } from '@/lib/codecs'
@@ -137,13 +136,6 @@ export function resetChain(chain: CodecChain): CodecChain {
 /* ── 反向 encode ─────────────────────────────────────── */
 
 /**
- * 「解出来的结构编不回原来的字节」，`saveBlockedReason` 的 lossy 句与 ValueDrawer 的有损横幅共用。
- * 是 `computed` 而不是字符串常量：模块顶层取的文案切换语言后不会变
- * （doc/frontend/i18n.md「文案必须在渲染时取」），模板里会自动解包。
- */
-export const STRUCT_LOSSY_PREFIX = computed(() => t.codec.chain.lossyPrefix)
-
-/**
  * 为什么不能保存，`null` = 可以保存。
  *
  * **压缩类的链是可以保存的**（gzip 解开 → 改 JSON → 存回去仍然是 gzip），
@@ -154,7 +146,7 @@ export const STRUCT_LOSSY_PREFIX = computed(() => t.codec.chain.lossyPrefix)
  *     （PHP 的 `R:` / `C:`、msgpack 的非最短编码、protobuf 的非最短 varint）
  *   - `kind: 'noEncoder'` —— **格式的性质**：我们不给这个格式写编码器。
  *     注意它跟上一条**处境相反** —— pickle 编得回去，是我们不编，见
- *     doc/backend/codec.md「Readonly 安全边界」。套 `STRUCT_LOSSY_PREFIX` 就成了
+ *     doc/backend/codec.md「Readonly 安全边界」。套 lossy 的那句「编不回原来的字节」就成了
  *     假话，让用户以为是他的数据有问题
  *   - `editable.ok === true` —— **工具的能力**：结构是完整可逆的，缺的是
  *     结构编辑器。`render.ts` 产出的是带类型标注的展示文本（`i64 123` / `~msg`

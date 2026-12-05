@@ -5,6 +5,7 @@ import type {
   ConnectionStoreSshDraft,
   SslOptions,
 } from '@/types/ipc'
+import { t } from '@/i18n'
 
 /** 连接对话框的表单模型。比 ConnectionSaveDraft 多几个开关位，提交时再收敛回去。 */
 export interface ConnectionForm {
@@ -178,24 +179,24 @@ export function validate(form: ConnectionForm): ValidationIssue[] {
   const issues: ValidationIssue[] = []
 
   if (!form.host.trim()) {
-    issues.push({ tab: 'general', message: '必须填写 Redis 主机地址' })
+    issues.push({ tab: 'general', message: t.connection.issue.hostRequired })
   }
   if (form.cluster && form.sentinelEnabled) {
-    issues.push({ tab: 'advanced', message: '集群与哨兵不能同时启用' })
+    issues.push({ tab: 'advanced', message: t.connection.issue.clusterWithSentinel })
   }
   if (form.sentinelEnabled && !form.sentinel.masterName.trim()) {
-    issues.push({ tab: 'sentinel', message: '必须填写哨兵的 master name' })
+    issues.push({ tab: 'sentinel', message: t.connection.issue.masterNameRequired })
   }
   if (form.sshEnabled) {
     if (!form.ssh.host.trim() || !form.ssh.username.trim()) {
-      issues.push({ tab: 'ssh', message: 'SSH 必须填写主机与用户名' })
+      issues.push({ tab: 'ssh', message: t.connection.issue.sshHostAndUser })
     }
     const hasSecret =
       !!form.ssh.password?.trim() ||
       !!form.ssh.privatekey?.trim() ||
       form.hasSshPassword
     if (!hasSecret) {
-      issues.push({ tab: 'ssh', message: 'SSH 必须提供密码或私钥' })
+      issues.push({ tab: 'ssh', message: t.connection.issue.sshSecret })
     }
   }
   return issues

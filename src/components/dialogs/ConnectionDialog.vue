@@ -19,6 +19,7 @@ import { useConnectionsStore } from '@/stores/connections'
 import { useSessionsStore } from '@/stores/sessions'
 import { useTabsStore } from '@/stores/tabs'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 
 const connections = useConnectionsStore()
 const sessions = useSessionsStore()
@@ -27,13 +28,8 @@ const ui = useUiStore()
 
 type TabKey = 'general' | 'tls' | 'ssh' | 'sentinel' | 'advanced'
 
-const TABS: Array<{ key: TabKey; label: string }> = [
-  { key: 'general', label: '常规' },
-  { key: 'tls', label: 'TLS' },
-  { key: 'ssh', label: 'SSH' },
-  { key: 'sentinel', label: '哨兵' },
-  { key: 'advanced', label: '高级' },
-]
+/** 分页名在渲染时按 key 取（`t.connection.tab`）。 */
+const TABS: readonly TabKey[] = ['general', 'tls', 'ssh', 'sentinel', 'advanced']
 
 const tab = ref<TabKey>('general')
 const form = ref<ConnectionForm>(emptyForm())
@@ -65,7 +61,7 @@ watch(
     try {
       form.value = formFromDraft(await getConnection(state.key))
     } catch (error) {
-      ui.notifyError(error, '读取连接配置失败')
+      ui.notifyError(error, t.connection.loadFailed)
       ui.closeConnectionDialog()
     }
   },
@@ -116,9 +112,9 @@ async function test() {
         : null,
     })
     await closeConnection(opened.connectionId)
-    testResult.value = { ok: true, text: `连接成功：${opened.connectionName}` }
+    testResult.value = { ok: true, text: t.connection.testOk(opened.connectionName) }
   } catch (error) {
-    const fault = ui.notifyError(error, '连接测试失败')
+    const fault = ui.notifyError(error, t.connection.testFailed)
     testResult.value = { ok: false, text: fault.text }
   } finally {
     testing.value = false
@@ -147,13 +143,13 @@ async function save() {
     await sessions.closeConnection(saved.key)
 
     if (affected.length) {
-      ui.notify('warn', '配置已更新，该连接已断开，请重新连接')
+      ui.notify('warn', t.connection.savedReconnect)
     } else {
-      ui.notify('ok', isEdit.value ? '连接已更新' : '连接已保存')
+      ui.notify('ok', isEdit.value ? t.connection.updated : t.connection.saved)
     }
     ui.closeConnectionDialog()
   } catch (error) {
-    ui.notifyError(error, '保存失败')
+    ui.notifyError(error, t.common.saveFailed)
   } finally {
     saving.value = false
   }
@@ -163,8 +159,8 @@ async function save() {
 <template>
   <Dlg
     v-model:open="open"
-    :title="isEdit ? '编辑连接' : '新建连接'"
-    :description="isEdit ? form.name || form.host : '密码与私钥口令保存在系统密钥链，不写进配置文件'"
+    :title="isEdit ? t.connection.titleEdit : t.connection.titleNew"
+    :description="isEdit ? form.name || form.host : t.connection.keychainNote"
     :width="620"
     :busy="saving"
   >
@@ -172,16 +168,16 @@ async function save() {
       <div class="dlg-tabs">
         <button
           v-for="item in TABS"
-          :key="item.key"
+          :key="item"
           class="dlg-tab"
-          :class="{ 'is-active': tab === item.key }"
-          @click="tab = item.key"
+          :class="{ 'is-active': tab === item }"
+          @click="tab = item"
         >
-          {{ item.label }}
-          <span v-if="issuesFor(item.key).length" class="tag tag-danger">!</span>
-          <span v-else-if="item.key === 'tls' && form.tlsEnabled" class="tag tag-ok">开</span>
-          <span v-else-if="item.key === 'ssh' && form.sshEnabled" class="tag tag-ok">开</span>
-          <span v-else-if="item.key === 'sentinel' && form.sentinelEnabled" class="tag tag-ok">开</span>
+          {{ t.connection.tab[item] }}
+          <span v-if="issuesFor(item).length" class="tag tag-danger">!</span>
+          <span v-else-if="item === 'tls' && form.tlsEnabled" class="tag tag-ok">{{ t.connection.tabOn }}</span>
+          <span v-else-if="item === 'ssh' && form.sshEnabled" class="tag tag-ok">{{ t.connection.tabOn }}</span>
+          <span v-else-if="item === 'sentinel' && form.sentinelEnabled" class="tag tag-ok">{{ t.connection.tabOn }}</span>
         </button>
       </div>
     </template>
@@ -189,37 +185,37 @@ async function save() {
     <!-- ── 常规 ── -->
     <div v-if="tab === 'general'" class="form">
       <div class="field">
-        <label>名称</label>
+        <label>{{ t.connection.name }}</label>
         <div class="field-ctl">
-          <input v-model="form.name" class="input" placeholder="留空则用 主机:端口/db" />
+          <input v-model="form.name" class="input" :placeholder="t.connection.namePlaceholder" />
         </div>
       </div>
       <div class="field">
-        <label>主机</label>
+        <label>{{ t.connection.host }}</label>
         <div class="field-ctl">
           <input v-model="form.host" class="input mono grow" placeholder="127.0.0.1" />
           <input v-model.number="form.port" class="input mono w-88" type="number" min="1" max="65535" />
         </div>
       </div>
       <div class="field">
-        <label>用户名</label>
+        <label>{{ t.connection.username }}</label>
         <div class="field-ctl">
-          <input v-model="form.username" class="input" placeholder="Redis 6 之前留空" />
+          <input v-model="form.username" class="input" :placeholder="t.connection.usernamePlaceholder" />
         </div>
       </div>
       <div class="field">
-        <label>密码</label>
+        <label>{{ t.connection.password }}</label>
         <div class="field-ctl">
           <input
             v-model="form.auth"
             class="input grow"
             type="password"
-            :placeholder="form.hasAuth ? '已保存，留空则保持不变' : ''"
+            :placeholder="form.hasAuth ? t.connection.savedSecretPlaceholder : ''"
             :disabled="form.clearAuth"
           />
-          <span v-if="form.hasAuth" class="tag tag-ok" title="保存在系统密钥链">
+          <span v-if="form.hasAuth" class="tag tag-ok" :title="t.connection.keychainTitle">
             <Icon name="lock" :size="12" />
-            密钥链
+            {{ t.connection.keychain }}
           </span>
         </div>
       </div>
@@ -227,18 +223,18 @@ async function save() {
         <label />
         <div class="field-ctl">
           <Cbx v-model="form.clearAuth" />
-          <span style="font-size: var(--fs-12)">从密钥链中删除已保存的密码</span>
+          <span style="font-size: var(--fs-12)">{{ t.connection.clearAuth }}</span>
         </div>
       </div>
       <div class="field">
-        <label>数据库</label>
+        <label>{{ t.connection.db }}</label>
         <div class="field-ctl">
           <input v-model.number="form.db" class="input w-88" type="number" min="0" :disabled="form.cluster" />
-          <span v-if="form.cluster" class="muted" style="font-size: var(--fs-11)">集群模式只有 db0</span>
+          <span v-if="form.cluster" class="muted" style="font-size: var(--fs-11)">{{ t.connection.clusterDbOnly }}</span>
         </div>
       </div>
       <div class="field">
-        <label>标记颜色</label>
+        <label>{{ t.connection.color }}</label>
         <div class="field-ctl swatches">
           <button
             v-for="color in CONNECTION_COLORS"
@@ -246,17 +242,17 @@ async function save() {
             class="swatch"
             :class="{ 'is-on': form.color === color }"
             :style="{ background: color || 'var(--bg-inset)' }"
-            :title="color || '不标记'"
+            :title="color || t.connection.noColor"
             @click="form.color = color"
           />
         </div>
       </div>
       <div class="field">
-        <label>只读模式</label>
+        <label>{{ t.connection.readonly }}</label>
         <div class="field-ctl">
           <Sw v-model="form.readonly" />
           <span class="muted" style="font-size: var(--fs-11)">
-            拦截所有写命令。生产库建议开启。
+            {{ t.connection.readonlyHint }}
           </span>
         </div>
       </div>
@@ -265,43 +261,43 @@ async function save() {
     <!-- ── TLS ── -->
     <div v-else-if="tab === 'tls'" class="form">
       <div class="field">
-        <label>启用 TLS</label>
+        <label>{{ t.connection.tls.enable }}</label>
         <div class="field-ctl"><Sw v-model="form.tlsEnabled" /></div>
       </div>
       <template v-if="form.tlsEnabled">
         <div class="field">
-          <label>CA 证书</label>
+          <label>{{ t.connection.tls.ca }}</label>
           <div class="field-ctl">
-            <input v-model="form.tls.ca" class="input mono" placeholder="ca.crt 的路径" />
+            <input v-model="form.tls.ca" class="input mono" :placeholder="t.connection.tls.caPlaceholder" />
           </div>
         </div>
         <div class="field">
-          <label>客户端证书</label>
+          <label>{{ t.connection.tls.cert }}</label>
           <div class="field-ctl">
-            <input v-model="form.tls.cert" class="input mono" placeholder="client.crt 的路径" />
+            <input v-model="form.tls.cert" class="input mono" :placeholder="t.connection.tls.certPlaceholder" />
           </div>
         </div>
         <div class="field">
-          <label>客户端私钥</label>
+          <label>{{ t.connection.tls.key }}</label>
           <div class="field-ctl">
-            <input v-model="form.tls.key" class="input mono" placeholder="client.key 的路径" />
+            <input v-model="form.tls.key" class="input mono" :placeholder="t.connection.tls.keyPlaceholder" />
           </div>
         </div>
         <div class="field">
-          <label>SNI 主机名</label>
+          <label>{{ t.connection.tls.servername }}</label>
           <div class="field-ctl">
-            <input v-model="form.tls.servername" class="input mono" placeholder="证书里的主机名与连接地址不同时填写" />
+            <input v-model="form.tls.servername" class="input mono" :placeholder="t.connection.tls.servernamePlaceholder" />
           </div>
         </div>
         <div class="field">
-          <label>跳过证书校验</label>
+          <label>{{ t.connection.tls.insecure }}</label>
           <div class="field-ctl">
             <Sw v-model="form.tls.insecure as boolean" />
           </div>
         </div>
         <div v-if="form.tls.insecure" class="banner banner-danger" style="margin-top: 10px">
           <Icon name="alert-triangle" :size="16" />
-          <span>关闭证书校验后，连接可被中间人劫持。只在自签测试环境里用。</span>
+          <span>{{ t.connection.tls.insecureWarning }}</span>
         </div>
       </template>
     </div>
@@ -309,72 +305,69 @@ async function save() {
     <!-- ── SSH ── -->
     <div v-else-if="tab === 'ssh'" class="form">
       <div class="field">
-        <label>启用 SSH 隧道</label>
+        <label>{{ t.connection.ssh.enable }}</label>
         <div class="field-ctl"><Sw v-model="form.sshEnabled" /></div>
       </div>
       <template v-if="form.sshEnabled">
         <div class="field">
-          <label>跳板机</label>
+          <label>{{ t.connection.ssh.host }}</label>
           <div class="field-ctl">
             <input v-model="form.ssh.host" class="input mono grow" placeholder="bastion.example.com" />
             <input v-model.number="form.ssh.port" class="input mono w-88" type="number" min="1" max="65535" />
           </div>
         </div>
         <div class="field">
-          <label>用户名</label>
+          <label>{{ t.connection.username }}</label>
           <div class="field-ctl"><input v-model="form.ssh.username" class="input" /></div>
         </div>
         <div class="field">
-          <label>密码</label>
+          <label>{{ t.connection.password }}</label>
           <div class="field-ctl">
             <input
               v-model="form.ssh.password"
               class="input grow"
               type="password"
-              :placeholder="form.hasSshPassword ? '已保存，留空则保持不变' : ''"
+              :placeholder="form.hasSshPassword ? t.connection.savedSecretPlaceholder : ''"
             />
             <span v-if="form.hasSshPassword" class="tag tag-ok">
               <Icon name="lock" :size="12" />
-              密钥链
+              {{ t.connection.keychain }}
             </span>
           </div>
         </div>
         <div class="field">
-          <label>私钥</label>
+          <label>{{ t.connection.ssh.privateKey }}</label>
           <div class="field-ctl">
             <input v-model="form.ssh.privatekey" class="input mono" placeholder="~/.ssh/id_ed25519" />
           </div>
         </div>
         <div class="field">
-          <label>私钥口令</label>
+          <label>{{ t.connection.ssh.passphrase }}</label>
           <div class="field-ctl">
             <input
               v-model="form.ssh.passphrase"
               class="input grow"
               type="password"
-              :placeholder="form.hasSshPassphrase ? '已保存，留空则保持不变' : ''"
+              :placeholder="form.hasSshPassphrase ? t.connection.savedSecretPlaceholder : ''"
             />
             <span v-if="form.hasSshPassphrase" class="tag tag-ok">
               <Icon name="lock" :size="12" />
-              密钥链
+              {{ t.connection.keychain }}
             </span>
           </div>
         </div>
         <div class="field">
-          <label>超时</label>
+          <label>{{ t.connection.ssh.timeout }}</label>
           <div class="field-ctl">
             <input v-model.number="form.ssh.timeout" class="input w-88" type="number" min="1" />
-            <span class="muted" style="font-size: var(--fs-11)">秒</span>
+            <span class="muted" style="font-size: var(--fs-11)">{{ t.connection.ssh.seconds }}</span>
           </div>
         </div>
 
         <!-- 这条限制来自依赖而不是产品选择，必须写清楚出处 -->
         <div class="banner banner-warn" style="margin-top: 12px">
           <Icon name="shield" :size="16" />
-          <span>
-            RSA 私钥暂不可用：所依赖的 Rust 加密库对 RUSTSEC-2023-0071 尚无修复版本。
-            请改用 Ed25519 或 ECDSA 私钥。
-          </span>
+          <span>{{ t.connection.ssh.rsaUnsupported }}</span>
         </div>
       </template>
     </div>
@@ -382,11 +375,11 @@ async function save() {
     <!-- ── 哨兵 ── -->
     <div v-else-if="tab === 'sentinel'" class="form">
       <div class="field">
-        <label>启用哨兵</label>
+        <label>{{ t.connection.sentinel.enable }}</label>
         <div class="field-ctl">
           <Sw v-model="form.sentinelEnabled" :disabled="form.cluster" />
           <span v-if="form.cluster" class="muted" style="font-size: var(--fs-11)">
-            已启用集群模式
+            {{ t.connection.sentinel.clusterOn }}
           </span>
         </div>
       </div>
@@ -398,22 +391,22 @@ async function save() {
           </div>
         </div>
         <div class="field">
-          <label>节点密码</label>
+          <label>{{ t.connection.sentinel.nodePassword }}</label>
           <div class="field-ctl">
             <input
               v-model="form.sentinel.nodePassword"
               class="input grow"
               type="password"
-              :placeholder="form.hasSentinelNodePassword ? '已保存，留空则保持不变' : '数据节点与哨兵密码不同时填写'"
+              :placeholder="form.hasSentinelNodePassword ? t.connection.savedSecretPlaceholder : t.connection.sentinel.nodePasswordPlaceholder"
             />
             <span v-if="form.hasSentinelNodePassword" class="tag tag-ok">
               <Icon name="lock" :size="12" />
-              密钥链
+              {{ t.connection.keychain }}
             </span>
           </div>
         </div>
         <div class="field-hint">
-          上面「常规」里填的主机与密码用于连接哨兵本身，这里填的是它管理的数据节点。
+          {{ t.connection.sentinel.hint }}
         </div>
       </template>
     </div>
@@ -421,34 +414,34 @@ async function save() {
     <!-- ── 高级 ── -->
     <div v-else class="form">
       <div class="field">
-        <label>集群模式</label>
+        <label>{{ t.connection.advanced.cluster }}</label>
         <div class="field-ctl">
           <Sw v-model="form.cluster" :disabled="form.sentinelEnabled" />
           <span v-if="form.sentinelEnabled" class="muted" style="font-size: var(--fs-11)">
-            已启用哨兵
+            {{ t.connection.advanced.sentinelOn }}
           </span>
         </div>
       </div>
       <div class="field">
-        <label>命名空间分隔符</label>
+        <label>{{ t.connection.advanced.separator }}</label>
         <div class="field-ctl">
           <input v-model="form.separator" class="input mono w-88" maxlength="4" />
           <span class="muted" style="font-size: var(--fs-11)">
-            决定 Key 树怎么折叠层级；留空则不折叠
+            {{ t.connection.advanced.separatorHint }}
           </span>
         </div>
       </div>
 
       <div v-if="form.cluster && form.sentinelEnabled" class="banner banner-danger" style="margin-top: 12px">
         <Icon name="alert-triangle" :size="16" />
-        <span>集群与哨兵不能同时启用 —— 后端在建立连接计划时会直接拒绝这种组合。</span>
+        <span>{{ t.connection.advanced.conflict }}</span>
       </div>
     </div>
 
     <template #footer>
       <Btn :disabled="testing || saving" @click="test">
         <Icon v-if="testing" name="loader" :size="16" />
-        测试连接
+        {{ t.connection.test }}
       </Btn>
       <span
         v-if="testResult"
@@ -461,8 +454,8 @@ async function save() {
       <span v-if="issues.length" class="muted" style="font-size: var(--fs-11); color: var(--brand)">
         {{ issues[0].message }}
       </span>
-      <Btn @click="open = false">取消</Btn>
-      <Btn variant="primary" :disabled="saving || issues.length > 0" @click="save">保存</Btn>
+      <Btn @click="open = false">{{ t.common.cancel }}</Btn>
+      <Btn variant="primary" :disabled="saving || issues.length > 0" @click="save">{{ t.common.save }}</Btn>
     </template>
   </Dlg>
 </template>

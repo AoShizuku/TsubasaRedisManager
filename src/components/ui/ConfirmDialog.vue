@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import Btn from './Btn.vue'
 import Dlg from './Dlg.vue'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 
 const ui = useUiStore()
 
@@ -25,7 +26,7 @@ const open = computed({
     </div>
     <template #footer>
       <span class="spacer" />
-      <Btn @click="ui.resolveConfirm(false)">取消</Btn>
+      <Btn @click="ui.resolveConfirm(false)">{{ t.common.cancel }}</Btn>
       <Btn
         :variant="ui.confirmState.danger ? 'dangerSolid' : 'primary'"
         @click="ui.resolveConfirm(true)"

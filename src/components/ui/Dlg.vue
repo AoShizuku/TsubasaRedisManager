@@ -5,6 +5,7 @@
  */
 import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
 import Icon from './Icon.vue'
+import { t } from '@/i18n'
 
 withDefaults(
   defineProps<{
@@ -35,7 +36,7 @@ const open = defineModel<boolean>('open', { required: true })
             <DialogTitle as="h3">{{ title }}</DialogTitle>
             <DialogDescription v-if="description" as="p">{{ description }}</DialogDescription>
           </div>
-          <button class="btn btn-ghost btn-icon btn-sm" title="关闭" :disabled="busy" @click="open = false">
+          <button class="btn btn-ghost btn-icon btn-sm" :title="t.common.close" :disabled="busy" @click="open = false">
             <Icon name="x" :size="16" />
           </button>
         </div>

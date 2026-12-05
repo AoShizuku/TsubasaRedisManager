@@ -7,6 +7,7 @@ import { useTasksStore } from './tasks'
 import { useUiStore } from './ui'
 import type { CloneTaskSnapshot } from '@/types/ipc'
 import { keyId, keyLabel } from '@/lib/redisKey'
+import { t } from '@/i18n'
 
 export const cloneRunning = (phase: CloneTaskSnapshot['phase']) => ['queued', 'connecting', 'reading', 'restoring'].includes(phase)
 const order = { queued: 0, connecting: 1, reading: 2, restoring: 3, completed: 4, cancelled: 4, failed: 4, uncertain: 4 }
@@ -43,11 +44,11 @@ export const useClonesStore = defineStore('clones', () => {
           if (session.connectionKey) void sessions.loadDbList(session.connectionKey, id)
           if (openAfter) tabs.open({ kind: 'key', sessionId: id, key: target, keyType: detail.keyType, preview: false })
         }
-        ui.notify('ok', `已克隆至 ${detail.targetName}`, keyLabel(target))
+        ui.notify('ok', t.shell.clone.done(detail.targetName), keyLabel(target))
       } else if (detail.phase === 'cancelled') {
-        ui.notify('info', '已取消克隆，目标未写入')
+        ui.notify('info', t.tasks.clone.cancelled)
       } else {
-        ui.notify('danger', `克隆至 ${detail.targetName}：${detail.message}`, keyLabel(keyId(detail.targetKey)))
+        ui.notify('danger', t.common.withDetail(t.shell.clone.failed(detail.targetName), detail.message), keyLabel(keyId(detail.targetKey)))
       }
       // 只保留最近 20 个终态记录，进行中的任务不裁剪。
       const settled = [...jobs.values()].filter(job => !cloneRunning(job.phase))

@@ -5,6 +5,7 @@ import type { UnlistenFn } from '@tauri-apps/api/event'
 import { hideWindow, minimizeWindow, toggleMaximize } from '@/api/native'
 import Icon from '@/components/ui/Icon.vue'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 // 应用图标源稿；与安装包图标同一份，改图标只改这一个文件（生成步骤见文件内注释）
 import appIcon from '../../../src-tauri/icons/icon.svg'
 
@@ -52,23 +53,23 @@ async function onToggleMaximize() {
     </div>
 
     <!-- 命令面板是 v0.1 之后的功能，这里先占住入口与快捷键位置 -->
-    <button class="omnibar" title="命令面板将在后续版本提供" disabled>
+    <button class="omnibar" :title="t.shell.titleBar.commandPaletteSoon" disabled>
       <Icon name="search" :size="12" />
-      <span>搜索命令、连接与 Key</span>
+      <span>{{ t.shell.titleBar.commandPalette }}</span>
       <span class="kbd">Ctrl ⇧ P</span>
     </button>
 
     <div class="wctl">
-      <button title="设置" @click="ui.openSettings()">
+      <button :title="t.shell.titleBar.settings" @click="ui.openSettings()">
         <Icon name="settings" :size="16" />
       </button>
-      <button title="最小化" @click="minimizeWindow()">
+      <button :title="t.shell.titleBar.minimize" @click="minimizeWindow()">
         <Icon name="minus" :size="16" />
       </button>
-      <button :title="maximized ? '向下还原' : '最大化'" @click="onToggleMaximize">
+      <button :title="maximized ? t.shell.titleBar.restore : t.shell.titleBar.maximize" @click="onToggleMaximize">
         <Icon :name="maximized ? 'copy' : 'square'" :size="12" />
       </button>
-      <button class="close" title="关闭" @click="hideWindow()">
+      <button class="close" :title="t.common.close" @click="hideWindow()">
         <Icon name="x" :size="16" />
       </button>
     </div>

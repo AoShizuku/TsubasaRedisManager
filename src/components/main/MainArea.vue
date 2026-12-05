@@ -9,6 +9,7 @@ import PubSubTab from '@/components/stream/PubSubTab.vue'
 import MemoryTab from '@/components/stream/MemoryTab.vue'
 import { useSessionsStore } from '@/stores/sessions'
 import { useTabsStore } from '@/stores/tabs'
+import { t } from '@/i18n'
 
 const tabs = useTabsStore()
 const sessions = useSessionsStore()
@@ -31,10 +32,10 @@ const renderKey = computed(() =>
   <IdleState v-if="!tab" />
 
   <div v-else-if="!alive" class="emptystate">
-    <h3>连接已关闭</h3>
-    <p>这个标签页所属的会话已经断开。</p>
+    <h3>{{ t.shell.sessionClosed.title }}</h3>
+    <p>{{ t.shell.sessionClosed.body }}</p>
     <div style="margin-top: 16px">
-      <button class="btn" @click="tabs.close(tab.id)">关闭标签页</button>
+      <button class="btn" @click="tabs.close(tab.id)">{{ t.shell.tab.close }}</button>
     </div>
   </div>
 

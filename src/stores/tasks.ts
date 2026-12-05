@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, reactive, ref } from 'vue'
 import { onTaskProgress, type UnlistenFn } from '@/api/events'
 import { cancelTask, getTaskStatus } from '@/api/redis'
+import { t } from '@/i18n'
 import type { TaskEventItem, TaskProgressEvent, TaskStatus } from '@/types/ipc'
 
 /**
@@ -221,7 +222,7 @@ export const useTasksStore = defineStore('tasks', () => {
           failed: 0,
           total: null,
           estimatedProgress: null,
-          message: '任务状态已不可查',
+          message: t.shell.taskFault.statusLost,
         }
       }
       // 与事件路径竞争的裁判是 settledWaiters 条目本身：handle() 兑现时

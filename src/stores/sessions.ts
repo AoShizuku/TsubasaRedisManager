@@ -3,6 +3,7 @@ import { computed, reactive, ref, shallowRef, triggerRef, watch } from 'vue'
 import * as redis from '@/api/redis'
 import { getConnection } from '@/api/connections'
 import { AppFault, toFault } from '@/api/invoke'
+import { t } from '@/i18n'
 import {
   buildKeyTree,
   isPrefixCovered,
@@ -756,7 +757,7 @@ export const useSessionsStore = defineStore('sessions', () => {
           session.searchStatus = 'failed'
           session.error = new AppFault({
             code: 'task.search_failed',
-            message: summary.message ?? '搜索任务失败',
+            message: summary.message ?? t.shell.taskFault.searchFailed,
             detail: null,
             recoverable: true,
           })
@@ -1048,7 +1049,7 @@ export const useSessionsStore = defineStore('sessions', () => {
         } else if (summary.status === 'failed') {
           session.error = new AppFault({
             code: 'task.prefix_scan_failed',
-            message: summary.message ?? '前缀扫描任务失败',
+            message: summary.message ?? t.shell.taskFault.prefixScanFailed,
             detail: null,
             recoverable: true,
           })

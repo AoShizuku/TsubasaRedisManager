@@ -41,22 +41,6 @@ const PENDING = new Set([
   // 格式化与 codec 诊断
 
   // shell、store 与实时标签页
-  'src/components/shell/StatusBar.vue',
-  'src/components/shell/TabBar.vue',
-  'src/components/shell/TitleBar.vue',
-  'src/components/shell/useShortcuts.ts',
-  'src/components/main/IdleState.vue',
-  'src/components/main/MainArea.vue',
-  'src/components/ui/ConfirmDialog.vue',
-  'src/components/ui/Dlg.vue',
-  'src/components/ui/PromptDialog.vue',
-  'src/components/ui/Toasts.vue',
-  'src/components/ui/VirtualTable.vue',
-  'src/stores/tabs.ts',
-  'src/stores/clones.ts',
-  'src/stores/sessions.ts',
-  'src/stores/ui.ts',
-  'src/stores/tasks.ts',
   'src/components/cli/CliTab.vue',
   'src/components/stream/MemoryTab.vue',
   'src/components/stream/MonitorTab.vue',

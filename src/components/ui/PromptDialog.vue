@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import Btn from './Btn.vue'
 import Dlg from './Dlg.vue'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 
 const ui = useUiStore()
 
@@ -52,7 +53,7 @@ function submit() {
     </div>
     <template #footer>
       <span class="spacer" />
-      <Btn @click="ui.resolvePrompt(null)">取消</Btn>
+      <Btn @click="ui.resolvePrompt(null)">{{ t.common.cancel }}</Btn>
       <Btn variant="primary" @click="submit">{{ ui.promptState.confirmText }}</Btn>
     </template>
   </Dlg>

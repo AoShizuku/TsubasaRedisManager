@@ -1,6 +1,6 @@
 # 任务
 
-覆盖：`src-tauri/src/services/task.rs`（批量删除、批量 TTL、试算；位图计数：`start_bitcount_task`、`count_bits_in_chunks`；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`start_import_keys_task`、`import_keys_from_file`、`classify_restore_error`、`start_import_commands_task`、`import_commands_from_file`、`TransferCounts`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`ImportKeysTaskOptions`、`TaskEventItem::Key`、`TaskEventItem::BitCount`、`estimated_progress`、`TaskNotice`、`TaskFailure`、`FailureReason`）、`src/api/notices.ts`、`src-tauri/tests/redis_import_export.rs`、`src-tauri/tests/redis_bitmap.rs`、`src-tauri/tests/redis_binary_keys.rs`、`src/components/shell/StatusBar.vue`（`TASK_TYPE_LABEL`、近似进度）
+覆盖：`src-tauri/src/services/task.rs`（批量删除、批量 TTL、试算；位图计数：`start_bitcount_task`、`count_bits_in_chunks`；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`start_import_keys_task`、`import_keys_from_file`、`classify_restore_error`、`start_import_commands_task`、`import_commands_from_file`、`TransferCounts`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`ImportKeysTaskOptions`、`TaskEventItem::Key`、`TaskEventItem::BitCount`、`estimated_progress`、`TaskNotice`、`TaskFailure`、`FailureReason`）、`src/api/notices.ts`、`src-tauri/tests/redis_import_export.rs`、`src-tauri/tests/redis_bitmap.rs`、`src-tauri/tests/redis_binary_keys.rs`、`src/components/shell/StatusBar.vue`（`taskLabel`、近似进度）、`src/i18n/*/shell.ts`（`taskType`）
 
 长耗时、可取消、带进度的操作是**任务**：`redis_start_*` 注册一个任务、立即返回 `task_id`，
 之后的进度与结局都走 `redis://task-progress` 事件，快照是 `TaskStatusSnapshot`。
@@ -158,7 +158,7 @@ e2e：`tests/redis_phase5b.rs` 的 `dry_run_counts_without_deleting_anything`（
 
 ### 试算是独立的任务类型
 
-试算注册成 `batch_delete_dry_run` / `batch_ttl_dry_run`（`batch_task_type`），前端 `TASK_TYPE_LABEL`
+试算注册成 `batch_delete_dry_run` / `batch_ttl_dry_run`（`batch_task_type`），前端词典的任务名（`shell.taskType`）
 给它们配「（试算）」。共用一个类型的话，点一下「试算」，状态栏就亮起「批量删除 正在运行」——
 那一秒用户会以为自己点错按钮把库删了。代价是一个 `format!`。
 

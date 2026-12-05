@@ -9,7 +9,8 @@ import { useSessionsStore } from '@/stores/sessions'
 import { useTabsStore, type TabKind } from '@/stores/tabs'
 import { useUiStore } from '@/stores/ui'
 import type { IconName } from '@/lib/icons'
-import { isBinaryKey, keyLabel } from '@/lib/redisKey'
+import { isBinaryKey, keyLabel, type KeyId } from '@/lib/redisKey'
+import { t } from '@/i18n'
 
 /**
  * 标签栏。`+` 下拉是全部非 key 标签页的**唯一主入口** ——
@@ -41,12 +42,20 @@ const scopeSession = computed(() =>
   scopeSessionId.value ? sessions.sessions.get(scopeSessionId.value) ?? null : null,
 )
 const scopeText = computed(() =>
-  scopeSessionId.value ? tabs.scopeLabel(scopeSessionId.value) : '未连接',
+  scopeSessionId.value ? tabs.scopeLabel(scopeSessionId.value) : t.shell.notConnected,
 )
+
+/** key 标签页的悬停提示：key 名（二进制的注明）、完整作用域，预览页再加一行说明。 */
+function keyTabTitle(key: KeyId, sessionId: string, preview: boolean | undefined): string {
+  const name = isBinaryKey(key) ? t.common.binaryKeyDetail(keyLabel(key)) : keyLabel(key)
+  const lines = [name, tabs.scopeLabel(sessionId)]
+  if (preview) lines.push(t.shell.tab.previewHint)
+  return lines.join('\n')
+}
 
 function requireScope(): string | null {
   const sessionId = scopeSessionId.value
-  if (!sessionId) ui.notify('warn', '请先在左侧打开一个数据库')
+  if (!sessionId) ui.notify('warn', t.shell.openDbFirst)
   return sessionId
 }
 
@@ -81,7 +90,7 @@ function openImport() {
             :class="{ 'is-active': tab.id === tabs.activeId, 'is-preview': tab.preview }"
             :title="
               tab.kind === 'key'
-                ? `${keyLabel(tab.key!)}${isBinaryKey(tab.key!) ? '（二进制）' : ''}\n${tabs.scopeLabel(tab.sessionId)}${tab.preview ? '\n预览页 · 双击固定' : ''}`
+                ? keyTabTitle(tab.key!, tab.sessionId, tab.preview)
                 : `${tabs.kindLabel(tab)} · ${tabs.scopeLabel(tab.sessionId)}`
             "
             @click="tabs.activate(tab.id)"
@@ -99,59 +108,59 @@ function openImport() {
               <span class="tab-scope">· {{ tabs.shortScope(tab.sessionId) }}</span>
             </template>
 
-            <button class="tab-x" title="关闭标签页" @click.stop="tabs.close(tab.id)">
+            <button class="tab-x" :title="t.shell.tab.close" @click.stop="tabs.close(tab.id)">
               <Icon name="x" :size="12" />
             </button>
           </div>
         </template>
 
         <MenuItem v-if="tab.preview" icon="plug" @select="tabs.promote(tab.id)">
-          固定此标签页
+          {{ t.shell.tab.keepOpen }}
         </MenuItem>
-        <MenuItem icon="x" shortcut="Ctrl W" @select="tabs.close(tab.id)">关闭</MenuItem>
-        <MenuItem icon="minus" @select="tabs.closeOthers(tab.id)">关闭其他</MenuItem>
-        <MenuItem icon="chevron-right" @select="tabs.closeRight(tab.id)">关闭右侧</MenuItem>
+        <MenuItem icon="x" shortcut="Ctrl W" @select="tabs.close(tab.id)">{{ t.common.close }}</MenuItem>
+        <MenuItem icon="minus" @select="tabs.closeOthers(tab.id)">{{ t.shell.tab.closeOthers }}</MenuItem>
+        <MenuItem icon="chevron-right" @select="tabs.closeRight(tab.id)">{{ t.shell.tab.closeRight }}</MenuItem>
         <div class="menu-sep" />
-        <MenuItem icon="trash" danger @select="tabs.closeAll()">全部关闭</MenuItem>
+        <MenuItem icon="trash" danger @select="tabs.closeAll()">{{ t.shell.tab.closeAll }}</MenuItem>
       </CtxMenu>
     </div>
 
     <Menu align="start" :width="252">
       <template #trigger>
-        <button class="btn btn-ghost btn-icon btn-sm tabadd" title="新建标签页">
+        <button class="btn btn-ghost btn-icon btn-sm tabadd" :title="t.shell.newTab.title">
           <Icon name="plus" :size="16" />
         </button>
       </template>
 
-      <div class="menu-cap">新建标签页</div>
+      <div class="menu-cap">{{ t.shell.newTab.title }}</div>
       <MenuItem icon="list-tree" shortcut="Ctrl B" @select="openTab('browser')">
-        Key 浏览器
+        {{ t.shell.newTab.browser }}
       </MenuItem>
-      <MenuItem icon="terminal" shortcut="Ctrl `" @select="openTab('cli')">命令行</MenuItem>
-      <MenuItem icon="activity" @select="openTab('monitor')">Monitor</MenuItem>
-      <MenuItem icon="bell" @select="openTab('pubsub')">订阅 (Pub/Sub)</MenuItem>
+      <MenuItem icon="terminal" shortcut="Ctrl `" @select="openTab('cli')">{{ t.shell.newTab.cli }}</MenuItem>
+      <MenuItem icon="activity" @select="openTab('monitor')">{{ t.shell.newTab.monitor }}</MenuItem>
+      <MenuItem icon="bell" @select="openTab('pubsub')">{{ t.shell.newTab.pubsub }}</MenuItem>
       <div class="menu-sep" />
-      <MenuItem icon="chart" @select="openTab('memory')">内存分析</MenuItem>
+      <MenuItem icon="chart" @select="openTab('memory')">{{ t.shell.newTab.memory }}</MenuItem>
       <div class="menu-sep" />
-      <MenuItem icon="download" @select="openExport">导出…</MenuItem>
+      <MenuItem icon="download" @select="openExport">{{ t.common.export }}</MenuItem>
       <!-- 只读连接下只有导入需要置灰：浏览器、Monitor、订阅、内存分析、导出都是读操作 -->
       <MenuItem
         icon="upload"
         :disabled="!!scopeSession?.readonly"
-        :title="scopeSession?.readonly ? '该连接为只读模式，无法导入' : undefined"
+        :title="scopeSession?.readonly ? t.shell.newTab.importReadonly : undefined"
         @select="openImport"
       >
-        导入…
+        {{ t.shell.newTab.import }}
       </MenuItem>
 
       <div class="menu-foot">
-        <span>新标签页作用域</span>
+        <span>{{ t.shell.newTab.scope }}</span>
         <span class="mono clip">{{ scopeText }}</span>
       </div>
     </Menu>
 
     <div class="tabtools">
-      <button class="btn btn-ghost btn-icon btn-sm" title="分割视图将在后续版本提供" disabled>
+      <button class="btn btn-ghost btn-icon btn-sm" :title="t.shell.splitViewSoon" disabled>
         <Icon name="panel-left" :size="16" />
       </button>
     </div>

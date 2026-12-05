@@ -3,6 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import Icon from './Icon.vue'
 import { useSettingsStore } from '@/stores/settings'
+import { t } from '@/i18n'
 
 /**
  * 虚拟化数据表。
@@ -162,7 +163,7 @@ defineExpose({
           <th
             v-if="selectable"
             class="dt-check"
-            title="全选/全不选已加载的行"
+            :title="t.shell.selectAllLoaded"
             @click="toggleAll"
           >
             <span

@@ -163,6 +163,7 @@ export const useUiStore = defineStore('ui', () => {
   } | null>(null)
   let confirmResolve: ((value: boolean) => void) | null = null
 
+  /** 文案由调用方在调用时取；`confirmText` 的默认值同样在调用时取。 */
   function confirm(options: {
     title: string
     body: string
@@ -178,7 +179,7 @@ export const useUiStore = defineStore('ui', () => {
       title: options.title,
       body: options.body,
       detail: options.detail ?? null,
-      confirmText: options.confirmText ?? '确定',
+      confirmText: options.confirmText ?? t.common.ok,
       danger: options.danger ?? false,
     }
     return new Promise<boolean>((resolve) => {
@@ -217,7 +218,7 @@ export const useUiStore = defineStore('ui', () => {
       open: true,
       title: options.title,
       fields: options.fields.map((field) => ({ ...field, value: field.value ?? '' })),
-      confirmText: options.confirmText ?? '保存',
+      confirmText: options.confirmText ?? t.common.save,
       note: options.note ?? null,
     }
     return new Promise((resolve) => {

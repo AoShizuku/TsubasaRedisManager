@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
+import { t } from '@/i18n'
 import type { KeyId } from '@/lib/redisKey'
 import { useSessionsStore } from './sessions'
 
@@ -37,15 +38,6 @@ export interface Tab {
   preview?: boolean
 }
 
-const KIND_LABEL: Record<TabKind, string> = {
-  key: '',
-  browser: 'Key 浏览器',
-  cli: 'CLI',
-  monitor: 'Monitor',
-  pubsub: '订阅',
-  memory: '内存分析',
-}
-
 let counter = 0
 function nextId(kind: TabKind) {
   counter += 1
@@ -59,10 +51,15 @@ export const useTabsStore = defineStore('tabs', () => {
 
   const active = computed(() => tabs.value.find((tab) => tab.id === activeId.value) ?? null)
 
+  /*
+   * 标题的各段都在渲染时取（模板里调这几个函数），不存进 Tab：已开的标签页切换语言后标题随之变化，
+   * 见 doc/frontend/i18n.md「文案必须在渲染时取」。
+   */
+
   /** `prod-east / db0`。找不到会话时给个占位，不要让标题变成裸 id。 */
   function scopeLabel(sessionId: string): string {
     const session = sessions.sessions.get(sessionId)
-    if (!session) return '已断开'
+    if (!session) return t.shell.tab.disconnected
     return session.cluster ? session.name : `${session.name} / db${session.db}`
   }
 
@@ -75,13 +72,14 @@ export const useTabsStore = defineStore('tabs', () => {
 
   function shortScope(sessionId: string): string {
     const session = sessions.sessions.get(sessionId)
-    if (!session) return '已断开'
+    if (!session) return t.shell.tab.disconnected
     if (session.cluster) return session.name
     return multiConnection.value ? `${session.name} / db${session.db}` : `db${session.db}`
   }
 
+  /** 非 key 标签页的类型词；key 标签页的标题是 key 名，没有类型词。 */
   function kindLabel(tab: Tab): string {
-    return KIND_LABEL[tab.kind]
+    return tab.kind === 'key' ? '' : t.shell.tabKind[tab.kind]
   }
 
   function activate(id: string) {

@@ -5,6 +5,7 @@ import { formatRelativeTime } from '@/lib/format'
 import { useConnectionsStore } from '@/stores/connections'
 import { useSessionsStore } from '@/stores/sessions'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 
 /** 未选中任何实例时的主区。对应原型 01-main-idle.html。 */
 const connections = useConnectionsStore()
@@ -15,7 +16,7 @@ async function open(key: string) {
   try {
     await sessions.openConnection(key)
   } catch (error) {
-    ui.notifyError(error, '连接失败')
+    ui.notifyError(error, t.shell.idle.connectFailed)
   }
 }
 </script>
@@ -24,17 +25,17 @@ async function open(key: string) {
   <div class="emptystate">
     <span class="emptystate-mark" />
     <h3>Tsubasa Redis Manager</h3>
-    <p>从左侧选择一个连接，或新建一个。</p>
+    <p>{{ t.shell.idle.hint }}</p>
 
     <div v-if="connections.recentConnections.length" class="recent">
-      <div class="cap">最近打开</div>
+      <div class="cap">{{ t.shell.idle.recent }}</div>
       <ul>
         <li v-for="entry in connections.recentConnections" :key="entry.connection.key">
           <button @click="open(entry.connection.key)">
             <span class="cdot" :style="{ background: entry.connection.color || 'var(--fg-3)' }" />
             <span class="clip">{{ entry.connection.name }}</span>
             <span class="muted mono clip">{{ entry.connection.host }}:{{ entry.connection.port }}</span>
-            <span v-if="entry.connection.readonly" class="tag tag-danger">只读</span>
+            <span v-if="entry.connection.readonly" class="tag tag-danger">{{ t.common.readonly }}</span>
             <span class="when">{{ formatRelativeTime(entry.at) }}</span>
           </button>
         </li>
@@ -42,16 +43,16 @@ async function open(key: string) {
     </div>
 
     <div v-else-if="!connections.items.length" class="recent">
-      <div class="cap">还没有连接</div>
+      <div class="cap">{{ t.shell.idle.noConnections }}</div>
       <div style="padding: 8px">
-        <Btn variant="primary" icon="plus" @click="ui.openConnectionDialog()">新建连接</Btn>
+        <Btn variant="primary" icon="plus" @click="ui.openConnectionDialog()">{{ t.shell.idle.newConnection }}</Btn>
       </div>
     </div>
 
     <div class="hintbar">
-      <span><Icon name="plus" :size="12" /> 新建标签页</span>
-      <span><span class="kbd">Ctrl B</span> Key 浏览器</span>
-      <span><span class="kbd">Ctrl `</span> 命令行</span>
+      <span><Icon name="plus" :size="12" /> {{ t.shell.newTab.title }}</span>
+      <span><span class="kbd">Ctrl B</span> {{ t.shell.newTab.browser }}</span>
+      <span><span class="kbd">Ctrl `</span> {{ t.shell.newTab.cli }}</span>
     </div>
   </div>
 </template>

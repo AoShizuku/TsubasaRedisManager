@@ -1,4 +1,5 @@
 import { onBeforeUnmount, onMounted } from 'vue'
+import { t } from '@/i18n'
 import { useSessionsStore } from '@/stores/sessions'
 import { useTabsStore } from '@/stores/tabs'
 import { useUiStore } from '@/stores/ui'
@@ -29,14 +30,14 @@ export function useShortcuts() {
         case 'b': {
           if (typing) return
           const sessionId = scopeSessionId()
-          if (!sessionId) return ui.notify('warn', '请先在左侧打开一个数据库')
+          if (!sessionId) return ui.notify('warn', t.shell.openDbFirst)
           event.preventDefault()
           tabs.open({ kind: 'browser', sessionId })
           return
         }
         case '`': {
           const sessionId = scopeSessionId()
-          if (!sessionId) return ui.notify('warn', '请先在左侧打开一个数据库')
+          if (!sessionId) return ui.notify('warn', t.shell.openDbFirst)
           event.preventDefault()
           tabs.open({ kind: 'cli', sessionId })
           return

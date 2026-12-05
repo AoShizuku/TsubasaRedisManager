@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useUiStore } from '@/stores/ui'
 import Icon from './Icon.vue'
+import { t } from '@/i18n'
 import type { IconName } from '@/lib/icons'
 import type { ToastKind } from '@/stores/ui'
 
@@ -25,7 +26,7 @@ const ICON: Record<ToastKind, IconName> = {
       <button v-if="toast.action" class="toast-action" @click="ui.runAction(toast)">
         {{ toast.action.label }}
       </button>
-      <button class="btn btn-ghost btn-icon btn-sm" title="关闭" @click="ui.dismiss(toast.id)">
+      <button class="btn btn-ghost btn-icon btn-sm" :title="t.common.close" @click="ui.dismiss(toast.id)">
         <Icon name="x" :size="12" />
       </button>
     </div>

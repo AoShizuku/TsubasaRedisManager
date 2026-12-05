@@ -4,11 +4,13 @@ import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import Seg from '@/components/ui/Seg.vue'
+import MarkedText from '../MarkedText.vue'
 import { addHllElements, getHllCount, getStringValue, inspectHll } from '@/api/redis'
 import { toFault, type AppFault } from '@/api/invoke'
 import { formatBytes, formatCount } from '@/lib/format'
 import { base64FromText, bytesFromBase64, bytesOf } from '@/lib/redisText'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 import type { HllInspect, RedisText } from '@/types/ipc'
 
 /**
@@ -69,10 +71,10 @@ const errorAbs = computed(() => {
 
 const collapsed = ref(true)
 const view = ref<'parsed' | 'raw'>('parsed')
-const viewOptions = [
-  { value: 'parsed', label: '解析' },
-  { value: 'raw', label: '原始' },
-]
+const viewOptions = computed(() => [
+  { value: 'parsed', label: t.hll.viewParsed },
+  { value: 'raw', label: t.hll.viewRaw },
+])
 
 const inspect = shallowRef<HllInspect | null>(null)
 const inspectLoading = ref(false)
@@ -85,7 +87,7 @@ async function ensureInspect() {
   try {
     inspect.value = await inspectHll(props.sessionId, props.keyName)
   } catch (error) {
-    ui.notifyError(error, '结构读取失败')
+    ui.notifyError(error, t.hll.structLoadFailed)
   } finally {
     inspectLoading.value = false
   }
@@ -97,7 +99,7 @@ async function ensureRaw() {
   try {
     raw.value = await getStringValue(props.sessionId, props.keyName)
   } catch (error) {
-    ui.notifyError(error, '读取失败')
+    ui.notifyError(error, t.viewer.loadFailed)
   } finally {
     rawLoading.value = false
   }
@@ -211,11 +213,9 @@ const regionCaption = computed(() => {
   // 两个数字放一起是自相矛盾的
   const base =
     info.header?.encoding === 'sparse'
-      ? `${formatBytes(actual)} 操作码流 · 展开为 ${formatCount(info.totalRegisters)} 寄存器`
+      ? t.hll.sparseRegion(formatBytes(actual), info.totalRegisters)
       : `${formatBytes(actual)} · ${formatCount(info.totalRegisters)} × 6 bit`
-  return missingRegisters.value > 0
-    ? `${base} · 缺失 ${formatCount(missingRegisters.value)} 个寄存器`
-    : base
+  return missingRegisters.value > 0 ? `${base} · ${t.hll.missingRegisters(missingRegisters.value)}` : base
 })
 
 const heatmap = ref<HTMLCanvasElement | null>(null)
@@ -331,18 +331,18 @@ async function add() {
   try {
     const changed = await addHllElements(props.sessionId, props.keyName, [base64FromText(value)])
     element.value = ''
-    ui.notify('ok', changed ? '已添加，基数已变化' : '已添加，基数未变化（元素可能已计入）')
+    ui.notify('ok', changed ? t.hll.added : t.hll.addedUnchanged)
     emit('changed')
   } catch (error) {
-    ui.notifyError(error, '添加失败')
+    ui.notifyError(error, t.hll.addFailed)
   } finally {
     adding.value = false
   }
 }
 
 const addTitle = computed(() => {
-  if (props.readonly) return '该连接为只读模式'
-  if (corrupted.value) return '该值未通过 HyperLogLog 校验，无法添加元素'
+  if (props.readonly) return t.viewer.readonlyConnection
+  if (corrupted.value) return t.hll.addBlockedCorrupted
   return undefined
 })
 
@@ -358,7 +358,7 @@ onMounted(() => {
         v-model="element"
         class="input mono"
         :disabled="readonly || corrupted || adding"
-        :placeholder="corrupted ? 'PFADD 不可用' : '添加元素，回车提交 · PFADD'"
+        :placeholder="corrupted ? t.hll.addUnavailable : t.hll.addPlaceholder"
         :title="addTitle"
         @keydown.enter="add"
       />
@@ -370,14 +370,14 @@ onMounted(() => {
       :title="addTitle"
       @click="add"
     >
-      添加
+      {{ t.hll.add }}
     </Btn>
     <span class="spacer" />
     <span v-if="corrupted" class="tag tag-danger">
-      <Icon name="alert-triangle" :size="12" />校验失败
+      <Icon name="alert-triangle" :size="12" />{{ t.hll.validationFailed }}
     </span>
     <span v-else class="muted" style="font-size: var(--fs-11)">
-      已计入的元素重复添加不会改变计数
+      {{ t.hll.readdHint }}
     </span>
   </div>
 
@@ -385,24 +385,20 @@ onMounted(() => {
   <div v-if="otherFault" class="emptyline">
     <Icon name="alert-circle" :size="16" />
     <span>{{ otherFault.text }}</span>
-    <Btn size="sm" icon="refresh" style="margin-top: 10px" @click="loadCount">重试</Btn>
+    <Btn size="sm" icon="refresh" style="margin-top: 10px" @click="loadCount">{{ t.common.retry }}</Btn>
   </div>
 
   <template v-else>
     <!-- 健康态：基数仪表盘 -->
     <div v-if="!corrupted" class="hllboard">
-      <div class="hb-cap">估算基数</div>
+      <div class="hb-cap">{{ t.hll.estimated }}</div>
       <div class="hb-num">{{ countLoading || count === null ? '—' : formatCount(count) }}</div>
       <div class="hb-err">
-        标准误差 ±0.81%<template v-if="errorAbs !== null"> · 约 ±{{ formatCount(errorAbs) }}</template>
+        {{ t.hll.stdError }}<template v-if="errorAbs !== null"> · {{ t.hll.approx(errorAbs) }}</template>
       </div>
       <div class="hb-note">
         <Icon name="info" :size="12" />
-        <div>
-          HyperLogLog 以 16,384 个概率寄存器估算去重计数，<b>不存储元素本身</b> ——
-          无法列出、检索或删除已计入的成员，因此这里没有成员表。
-          合并多个 HLL 请在 CLI 中使用 <code>PFMERGE</code>。
-        </div>
+        <div><MarkedText :text="t.hll.note" /></div>
       </div>
     </div>
 
@@ -410,12 +406,9 @@ onMounted(() => {
     <div v-else class="banner banner-danger" style="margin: 10px 14px 0">
       <Icon name="alert-triangle" :size="16" />
       <div>
-        <b>服务端拒绝按 HyperLogLog 计数</b>
+        <b>{{ t.hll.rejectedTitle }}</b>
         <div class="mono" style="margin-top: 3px">{{ countFault?.text }}</div>
-        <div style="margin-top: 3px">
-          头部带有 HYLL 魔数，但数据未通过服务端校验 —— 该值可能已被其他客户端截断或改写。
-          以下按原始字节只读显示。
-        </div>
+        <div style="margin-top: 3px">{{ t.hll.rejectedBody }}</div>
       </div>
     </div>
 
@@ -430,8 +423,8 @@ onMounted(() => {
         @click="toggleDrawer"
       >
         <Icon v-if="!corrupted" :name="collapsed ? 'chevron-right' : 'chevron-down'" :size="12" />
-        <span class="t">结构与原始字节</span>
-        <span class="tag">只读</span>
+        <span class="t">{{ t.hll.structTitle }}</span>
+        <span class="tag">{{ t.common.readonly }}</span>
         <span v-if="inspect" class="tag num">{{ formatBytes(inspect.actualBytes) }}</span>
         <span class="spacer" />
         <span @click.stop>
@@ -444,11 +437,11 @@ onMounted(() => {
         <div v-if="view === 'parsed'" class="hxp">
           <div v-if="inspectLoading && !inspect" class="emptyline">
             <Icon name="loader" :size="16" />
-            <span>正在读取…</span>
+            <span>{{ t.viewer.reading }}</span>
           </div>
           <template v-else-if="inspect">
             <div class="hx-sec hx-header">
-              <div class="hx-cap">头部 · 16 B</div>
+              <div class="hx-cap">{{ t.hll.header }}</div>
               <template v-if="inspect.header && headerHex">
                 <div class="hx-line">
                   <span class="hxf hxf-magic">{{ headerHex.magic }}</span>
@@ -459,7 +452,7 @@ onMounted(() => {
                 <table class="hxt">
                   <tbody>
                     <tr>
-                      <td class="f"><span class="swb sw-magic" />魔数</td>
+                      <td class="f"><span class="swb sw-magic" />{{ t.hll.magic }}</td>
                       <td class="b">48 59 4c 4c</td>
                       <td class="v">"HYLL" ✓</td>
                     </tr>
@@ -468,32 +461,32 @@ onMounted(() => {
                       <td class="b">{{ headerHex.enc }}</td>
                       <td class="v">
                         {{ inspect.header.encoding }}
-                        {{ inspect.header.encoding === 'dense' ? '· 定长寄存器阵列' : '· 变长操作码流' }}
+                        {{ inspect.header.encoding === 'dense' ? t.hll.denseDesc : t.hll.sparseDesc }}
                       </td>
                     </tr>
                     <tr>
-                      <td class="f"><span class="swb sw-resv" />保留</td>
+                      <td class="f"><span class="swb sw-resv" />{{ t.hll.reserved }}</td>
                       <td class="b">00 00 00</td>
-                      <td class="v">全零 ✓</td>
+                      <td class="v">{{ t.hll.allZero }}</td>
                     </tr>
                     <tr>
-                      <td class="f"><span class="swb sw-card" />基数缓存</td>
+                      <td class="f"><span class="swb sw-card" />{{ t.hll.cachedCard }}</td>
                       <td class="b">{{ headerHex.card }}</td>
                       <td class="v">
-                        u64 小端 = {{ formatCount(inspect.header.cachedCard) }}
+                        {{ t.hll.u64le }} {{ formatCount(inspect.header.cachedCard) }}
                         <div class="hx-dim">
-                          失效位（最高 bit）=
-                          {{ inspect.header.cacheStale ? '1 · 缓存不可信' : '0 · 缓存可信' }}
+                          {{ t.hll.staleBit }}
+                          {{ inspect.header.cacheStale ? t.hll.cacheStale : t.hll.cacheValid }}
                         </div>
                       </td>
                     </tr>
                     <tr v-if="lengthCheck">
-                      <td class="f"><span class="swb" style="background: transparent" />寄存器区长度</td>
+                      <td class="f"><span class="swb" style="background: transparent" />{{ t.hll.registerLength }}</td>
                       <td class="b">—</td>
                       <td class="v" :style="lengthCheck.ok ? undefined : 'color: var(--brand)'">
                         {{ formatBytes(lengthCheck.actual)
                         }}<template v-if="lengthCheck.expected !== null">
-                          · 应为 {{ formatBytes(lengthCheck.expected) }}</template
+                          · {{ t.hll.expected(formatBytes(lengthCheck.expected)) }}</template
                         >
                         {{ lengthCheck.ok ? '✓' : '✗' }}
                       </td>
@@ -501,40 +494,42 @@ onMounted(() => {
                   </tbody>
                 </table>
               </template>
-              <div v-else class="hx-dim">头部未通过校验 —— 这可能不是 HyperLogLog，请看原始字节。</div>
+              <div v-else class="hx-dim">{{ t.hll.headerInvalid }}</div>
             </div>
 
             <div class="hx-sec">
-              <div class="hx-cap">寄存器区 · {{ regionCaption }}</div>
+              <div class="hx-cap">{{ t.hll.registerArea }} · {{ regionCaption }}</div>
               <div v-if="registers" class="hx-reg">
                 <div class="hmwrap">
                   <canvas ref="heatmap" width="128" height="128" class="hm" />
                 </div>
                 <div class="hx-stats">
                   <template v-if="regStats && inspect.validRegisters > 0">
-                    非零寄存器
+                    {{ t.hll.nonzero }}
                     <b class="num">
                       {{ formatCount(regStats.nonzero) }} / {{ formatCount(inspect.validRegisters) }}
                     </b>
                     <br />
                     <!-- 低基数时平均值四舍五入成 0.0，没有信息量，不显示 -->
-                    最大 <b class="num">{{ regStats.max }}</b>
+                    {{ t.hll.max }} <b class="num">{{ regStats.max }}</b>
                     <template v-if="!lowFill">
-                      · 平均 <b class="num">{{ regStats.mean.toFixed(1) }}</b>
+                      · {{ t.hll.mean }} <b class="num">{{ regStats.mean.toFixed(1) }}</b>
                     </template>
                     <br />
-                    <span class="hx-dim">亮度 = 寄存器值，0 为纯黑</span><br />
+                    <span class="hx-dim">{{ t.hll.brightness }}</span><br />
                     <span v-if="lowFill" class="hx-dim">
-                      基数远小于寄存器数，以纯黑为主是正常的；亮点 = 被命中的寄存器，应均匀散布
+                      {{ t.hll.lowFillHint }}
                     </span>
-                    <span v-else class="hx-dim">均匀噪点即健康；大块纯色或条纹是损坏的形状</span>
+                    <span v-else class="hx-dim">{{ t.hll.healthHint }}</span>
                   </template>
                   <div v-if="missingRegisters > 0" class="hx-dim" style="margin-top: 6px">
-                    斜纹带 = 截断缺失的 {{ formatCount(missingRegisters) }} 个寄存器
+                    {{ t.hll.hatched(missingRegisters) }}
                   </div>
                   <!-- 6-bit 打包只是 dense 的事实：sparse 的字节是操作码流，示意图对它是错的 -->
                   <div v-if="inspect.header?.encoding === 'dense'" class="bitwrap">
-                    <div class="bs-row"><span>字节 0</span><span>字节 1</span><span>字节 2</span></div>
+                    <div class="bs-row">
+                      <span v-for="index in 3" :key="index">{{ t.hll.byteN(index - 1) }}</span>
+                    </div>
                     <div class="bitstrip">
                       <i
                         v-for="n in 24"
@@ -543,14 +538,14 @@ onMounted(() => {
                       />
                     </div>
                     <div class="bs-row regs">
-                      <span>寄存器 0</span><span>1</span><span>2</span><span>3</span>
+                      <span>{{ t.hll.registerN(0) }}</span><span>1</span><span>2</span><span>3</span>
                     </div>
-                    <div class="hx-dim">每 3 字节装 4 个寄存器，边界每 24 bit 才对齐一次 —— hex 在这里天然不可读</div>
+                    <div class="hx-dim">{{ t.hll.packing }}</div>
                   </div>
                 </div>
               </div>
               <div v-else class="hx-dim">
-                寄存器无法展开（sparse 操作码损坏或长度异常），请看原始字节。
+                {{ t.hll.unexpandable }}
               </div>
             </div>
           </template>
@@ -560,7 +555,7 @@ onMounted(() => {
         <div v-else class="hxraw">
           <div v-if="rawLoading && !raw" class="emptyline">
             <Icon name="loader" :size="16" />
-            <span>正在读取…</span>
+            <span>{{ t.viewer.reading }}</span>
           </div>
           <template v-else-if="raw">
             <!-- 与正文完全同字号同结构；染色 span 在原始视图里没有水平 padding，
@@ -577,7 +572,7 @@ onMounted(() => {
               <span class="asc">{{ line.ascii }}</span>
             </div>
             <div v-if="rawTotal > rawShown" class="hxrow hx-dim">
-              <span>… 后续 {{ formatBytes(rawTotal - rawShown) }} 未显示（共 {{ formatBytes(rawTotal) }}）</span>
+              <span>{{ t.hll.rawMore(formatBytes(rawTotal - rawShown), formatBytes(rawTotal)) }}</span>
             </div>
           </template>
         </div>
@@ -587,18 +582,18 @@ onMounted(() => {
     <!-- 状态行：PFCOUNT 的副作用与「不提供保存」都如实写在界面上 -->
     <div class="hll-status">
       <template v-if="corrupted">
-        <span v-if="rawTotal > 0" class="num">显示前 {{ formatBytes(rawShown) }} / 共 {{ formatBytes(rawTotal) }}</span>
+        <span v-if="rawTotal > 0" class="num">{{ t.hll.rawShown(formatBytes(rawShown), formatBytes(rawTotal)) }}</span>
         <span class="spacer" />
-        <span class="hx-dim">查看器不提供保存 —— 改写原始字节请使用 CLI（GET / SET）</span>
+        <span class="hx-dim">{{ t.hll.noSave }}</span>
       </template>
       <template v-else>
-        <span>PFCOUNT · 打开与刷新时执行</span>
+        <span>{{ t.hll.pfcountNote }}</span>
         <span class="vsep" />
-        <span>计数会刷新服务端头部的 8 字节基数缓存：物理字节可能变化，逻辑值不变</span>
+        <span>{{ t.hll.cacheNote }}</span>
         <span class="spacer" />
         <!-- 只在只读会话渲染：对可写会话陈述「不可添加」是假命题。
              只读时它解释了为什么输入框禁用而基数照常显示 -->
-        <span v-if="readonly" class="tag">只读会话：可计数，不可添加</span>
+        <span v-if="readonly" class="tag">{{ t.hll.readonlyTag }}</span>
       </template>
     </div>
   </template>

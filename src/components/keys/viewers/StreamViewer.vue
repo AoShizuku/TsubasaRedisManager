@@ -14,6 +14,7 @@ import { toFault } from '@/api/invoke'
 import { deleteStreamEntries, deleteStreamEntriesByPolicy, getStreamEntries, getStreamGroups } from '@/api/redis'
 import { capabilityBlockedReason } from '@/lib/capabilities'
 import { formatBytes, formatCount } from '@/lib/format'
+import { markedParts } from '@/lib/inlineMarks'
 import { base64Of, bytesOf, textOf } from '@/lib/redisText'
 import { STREAM_KEY_MISSING, type GroupsState } from '@/lib/streamGroups'
 import {
@@ -26,6 +27,7 @@ import {
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 import type { RedisText, StreamDeleteOutcome, StreamEntry, StreamPage, ValueRef } from '@/types/ipc'
 
 /**
@@ -88,11 +90,11 @@ const selectedEntry = computed(() => entries.value.find((entry) => entry.id === 
 /** XDEL / XTRIM 删到 0 条，key 仍然在、类型仍是 stream —— 不能当成 key 消失了。 */
 const emptyStream = computed(() => total.value === 0 && entries.value.length === 0)
 
-const entryColumns: Column[] = [
+const entryColumns = computed<Column[]>(() => [
   { key: 'id', label: 'ID', width: 200 },
-  { key: 'fields', label: '字段', grow: true },
-  { key: 'count', label: '字段数', width: 80, align: 'right' },
-]
+  { key: 'fields', label: t.stream.columns.fields, grow: true },
+  { key: 'count', label: t.stream.columns.fieldCount, width: 80, align: 'right' },
+])
 
 async function loadMore() {
   if (loading.value || complete.value) return
@@ -120,7 +122,7 @@ async function loadMore() {
     complete.value = page.entries.length < PAGE
   } catch (error) {
     if (mine !== epoch) return
-    ui.notifyError(error, '读取条目失败')
+    ui.notifyError(error, t.stream.loadFailed)
     // 不置 complete：「加载更多」留着可以重试。置了它，最早在前时 XADD 会把新条目
     // 接到这一页后面，中间没读到的条目就成了看不见的缺口
   } finally {
@@ -166,12 +168,12 @@ const groups = computed(() => (groupsState.value.status === 'ok' ? groupsState.v
 const pendingWarning = computed(() => warningOf(groupsState.value))
 
 function warningOf(state: GroupsState): string | null {
-  if (state.status === 'error') return '消费组信息读取失败，无法确认是否会影响待确认消息'
+  if (state.status === 'error') return t.stream.pendingWarning.unknown
   if (state.status !== 'ok') return null
   const pending = state.groups.filter((group) => group.pending > 0)
   if (!pending.length) return null
   const messages = pending.reduce((sum, group) => sum + group.pending, 0)
-  return `${pending.length} 个消费组共有 ${formatCount(messages)} 条待确认消息，删除后它们会悬空`
+  return t.stream.pendingWarning.dangling(pending.length, messages)
 }
 
 /** 后端单次 XDEL 的上限，见 `values::MAX_STREAM_BATCH_IDS`。勾选只来自已加载的行，到这个量级已是误操作。 */
@@ -274,8 +276,10 @@ function fieldBytes(value: RedisText): number {
 
 const drawerTitle = computed(() => {
   const entry = selectedEntry.value
-  if (!entry) return '条目详情'
-  return selectedField.value ? `条目 ${entry.id} · ${textOf(selectedField.value.field)}` : `条目 ${entry.id}`
+  if (!entry) return t.stream.drawer.title
+  return selectedField.value
+    ? t.stream.drawer.entryField(entry.id, textOf(selectedField.value.field))
+    : t.stream.drawer.entry(entry.id)
 })
 
 /**
@@ -303,7 +307,7 @@ const drawerTarget = computed<ValueRef | null>(() => {
 /** 确认框里的 ID 清单：几千个 ID 全列出来没人看，只列开头几个。 */
 function idsPreview(ids: string[]): string {
   const head = ids.slice(0, 5).join('  ')
-  return ids.length > 5 ? `${head}  …另 ${formatCount(ids.length - 5)} 条` : head
+  return ids.length > 5 ? t.stream.idsPreviewMore(head, ids.length - 5) : head
 }
 
 /** 删掉了的行从表里拿走，勾选与当前行里的也拿走。 */
@@ -320,7 +324,7 @@ async function deleteChecked() {
   const ids = entries.value.filter((entry) => checked.value.has(entry.id)).map((entry) => entry.id)
   if (!ids.length) return
   if (ids.length > MAX_DELETE_IDS) {
-    ui.notify('warn', `一次最多删除 ${formatCount(MAX_DELETE_IDS)} 条消息`, '请减少勾选，或用「裁剪…」按范围删除。')
+    ui.notify('warn', t.stream.delete.tooMany(MAX_DELETE_IDS), t.stream.delete.tooManyHint)
     return
   }
 
@@ -338,14 +342,14 @@ async function deleteChecked() {
       // 没有消费组时三种策略结果一样，同 XDEL 跟随 confirmDelete
       const hasGroups = state.status !== 'ok' || state.groups.length > 0
       if (settings.state.confirmDelete || warning || hasGroups) {
-        deleteTarget.value = { ids, warning }
+        deleteTarget.value = { ids, groups: state }
         return
       }
       let outcomes: StreamDeleteOutcome[]
       try {
         outcomes = await deleteStreamEntriesByPolicy(props.sessionId, props.keyName, ids, 'keepRef')
       } catch (error) {
-        ui.notifyError(error, '删除失败')
+        ui.notifyError(error, t.common.deleteFailed)
         if (!REJECTED_BEFORE_DELETE.has(toFault(error).code)) await reload()
         return
       }
@@ -356,10 +360,10 @@ async function deleteChecked() {
     // 有待确认消息（或者不知道有没有）时，不论设置都要确认：这句话必须被看到
     if (settings.state.confirmDelete || warning) {
       const ok = await ui.confirm({
-        title: '删除消息',
-        body: warning ? `删除后无法恢复。${warning}。` : '删除后无法恢复。',
+        title: t.stream.delete.title,
+        body: warning ? t.stream.delete.irreversibleWithWarning(warning) : t.stream.delete.irreversible,
         detail: idsPreview(ids),
-        confirmText: `删除 ${formatCount(ids.length)} 条消息`,
+        confirmText: t.stream.delete.submit(ids.length),
         danger: true,
       })
       if (!ok) return
@@ -369,7 +373,7 @@ async function deleteChecked() {
     try {
       deleted = await deleteStreamEntries(props.sessionId, props.keyName, ids)
     } catch (error) {
-      ui.notifyError(error, '删除失败')
+      ui.notifyError(error, t.common.deleteFailed)
       // 分块删除可能中途失败（或第一块超时却已在服务端执行），表里哪些还在说不准，整体重读
       if (!REJECTED_BEFORE_DELETE.has(toFault(error).code)) await reload()
       return
@@ -381,13 +385,9 @@ async function deleteChecked() {
     if (total.value !== null) total.value = Math.max(0, total.value - deleted)
 
     if (deleted < ids.length) {
-      ui.notify(
-        'warn',
-        `已删除 ${formatCount(deleted)} 条消息`,
-        `另外 ${formatCount(ids.length - deleted)} 条已经不存在，可能刚被别处删除。`,
-      )
+      ui.notify('warn', t.stream.deleted(deleted), t.stream.delete.othersGone(ids.length - deleted))
     } else {
-      ui.notify('ok', `已删除 ${formatCount(deleted)} 条消息`)
+      ui.notify('ok', t.stream.deleted(deleted))
     }
     emit('changedInPlace')
   } finally {
@@ -395,8 +395,11 @@ async function deleteChecked() {
   }
 }
 
-/** 带策略的删除对话框的快照：勾选的 ID（表里的顺序）与确认前重读得到的警告。 */
-const deleteTarget = shallowRef<{ ids: string[]; warning: string | null } | null>(null)
+/**
+ * 带策略的删除对话框的快照：勾选的 ID（表里的顺序）与确认前重读得到的消费组状态。
+ * 存状态而不是警告的句子：警告在渲染时由它生成（`warningOf`）。
+ */
+const deleteTarget = shallowRef<{ ids: string[]; groups: GroupsState } | null>(null)
 
 /**
  * XDELEX 成功：只移除真正不在了的行（`deleted`，以及 `missing` —— 已经被别处删掉，服务端上同样没有了），
@@ -447,7 +450,7 @@ const addOpen = ref(false)
  */
 async function onAdded(id: string) {
   addOpen.value = false
-  ui.notify('ok', '已追加消息', id)
+  ui.notify('ok', t.stream.add.added, id)
 
   const mine = epoch
   let page: StreamPage | null = null
@@ -502,7 +505,7 @@ async function openTrim() {
 
 function onTrimmed(deleted: number) {
   trimOpen.value = false
-  ui.notify('ok', deleted ? `已删除 ${formatCount(deleted)} 条消息` : '裁剪完成，没有删除任何条目')
+  ui.notify('ok', deleted ? t.stream.deleted(deleted) : t.stream.trim.nothingDeleted)
   emit('changed')
 }
 </script>
@@ -510,14 +513,14 @@ function onTrimmed(deleted: number) {
 <template>
   <div class="subtabs">
     <button class="subtab" :class="{ 'is-active': tab === 'entries' }" @click="tab = 'entries'">
-      条目
+      {{ t.stream.tabs.entries }}
       <!-- 总数是 XLEN；还没取到时退回已加载数，没读完要带 + -->
       <span class="count-pill">
         {{ total !== null ? formatCount(total) : `${formatCount(entries.length)}${complete ? '' : '+'}` }}
       </span>
     </button>
     <button class="subtab" :class="{ 'is-active': tab === 'groups' }" @click="tab = 'groups'">
-      消费组
+      {{ t.stream.tabs.groups }}
       <span v-if="groupsState.status === 'ok'" class="count-pill">{{ groups.length }}</span>
     </button>
   </div>
@@ -525,10 +528,14 @@ function onTrimmed(deleted: number) {
   <template v-if="tab === 'entries'">
     <div class="toolbar">
       <Btn size="sm" :icon="reversed ? 'arrow-down' : 'arrow-up'" @click="toggleOrder">
-        {{ reversed ? '最新在前' : '最早在前' }}
+        {{ reversed ? t.stream.toolbar.newestFirst : t.stream.toolbar.oldestFirst }}
       </Btn>
       <span class="muted num" style="font-size: var(--fs-11)">
-        已加载 {{ formatCount(entries.length) }}<template v-if="total !== null"> / 共 {{ formatCount(total) }}</template>
+        {{
+          total !== null
+            ? t.stream.toolbar.loadedOfTotal(entries.length, total)
+            : t.stream.toolbar.loaded(entries.length)
+        }}
       </span>
       <Btn
         v-if="!complete"
@@ -537,34 +544,34 @@ function onTrimmed(deleted: number) {
         :disabled="loading"
         @click="loadMore"
       >
-        {{ loading ? '加载中…' : '加载更多' }}
+        {{ loading ? t.common.loading : t.common.loadMore }}
       </Btn>
       <span class="spacer" />
-      <Btn size="sm" icon="refresh" @click="reload">刷新</Btn>
+      <Btn size="sm" icon="refresh" @click="reload">{{ t.common.refresh }}</Btn>
       <!-- 写入口与其它视图一致：只读会话下置灰并说明，不隐藏 -->
       <Btn
         size="sm"
         :icon="trimOpening ? 'loader' : 'scissors'"
         :disabled="readonly || trimOpening"
-        :title="readonly ? '该连接为只读模式' : undefined"
+        :title="readonly ? t.stream.readonlyHint : undefined"
         @click="openTrim"
       >
-        裁剪…
+        {{ t.stream.toolbar.trim }}
       </Btn>
       <Btn
         size="sm"
         icon="plus"
         :disabled="readonly"
-        :title="readonly ? '该连接为只读模式' : undefined"
+        :title="readonly ? t.stream.readonlyHint : undefined"
         @click="addOpen = true"
       >
-        追加消息
+        {{ t.stream.toolbar.add }}
       </Btn>
     </div>
 
     <div v-if="emptyStream" class="emptyline">
       <Icon name="list" :size="16" />
-      <span>空 Stream（key 仍存在）</span>
+      <span>{{ t.stream.emptyStream }}</span>
     </div>
 
     <template v-else>
@@ -591,21 +598,21 @@ function onTrimmed(deleted: number) {
 
       <!-- 插在表格与抽屉之间，不是浮层。只读会话下勾选照常可用（选中不是写操作），只有删除置灰。 -->
       <div v-if="checked.size" class="dt-bulkbar">
-        <span class="count">已选 <b>{{ formatCount(checked.size) }}</b> 条</span>
+        <span class="count"><template v-for="(part, i) in markedParts(t.stream.bulk.selected(checked.size))" :key="i"><b v-if="part.mark">{{ part.text }}</b><template v-else>{{ part.text }}</template></template></span>
         <!-- 勾的只可能是已加载的行 -->
-        <span class="scope">仅限已加载的 {{ formatCount(entries.length) }} 条</span>
+        <span class="scope">{{ t.stream.bulk.scope(entries.length) }}</span>
         <span class="spacer" />
         <Btn
           size="sm"
           variant="dangerSolid"
           icon="trash"
           :disabled="readonly || deleting"
-          :title="readonly ? '该连接为只读模式' : undefined"
+          :title="readonly ? t.stream.readonlyHint : undefined"
           @click="deleteChecked"
         >
-          删除 {{ formatCount(checked.size) }} 条消息
+          {{ t.stream.delete.submit(checked.size) }}
         </Btn>
-        <Btn size="sm" variant="ghost" @click="checked = new Set()">取消选择</Btn>
+        <Btn size="sm" variant="ghost" @click="checked = new Set()">{{ t.common.clearSelection }}</Btn>
       </div>
 
       <!-- 解码只解不编：Stream 不能改已有条目，抽屉里没有编辑入口 -->
@@ -620,9 +627,9 @@ function onTrimmed(deleted: number) {
           <table v-if="selectedEntry" class="dt stream-fields">
             <thead>
               <tr>
-                <th class="sf-name">字段</th>
-                <th>值</th>
-                <th class="sf-size r">大小</th>
+                <th class="sf-name">{{ t.stream.drawer.field }}</th>
+                <th>{{ t.stream.drawer.value }}</th>
+                <th class="sf-size r">{{ t.stream.drawer.size }}</th>
               </tr>
             </thead>
             <tbody>
@@ -669,7 +676,7 @@ function onTrimmed(deleted: number) {
     :session-id="sessionId"
     :key-name="keyName"
     :ids="deleteTarget.ids"
-    :pending-warning="deleteTarget.warning"
+    :pending-warning="warningOf(deleteTarget.groups)"
     @close="deleteTarget = null"
     @deleted="onPolicyDeleted"
     @failed="onPolicyDeleteFailed"

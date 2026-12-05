@@ -238,8 +238,8 @@
 
 | 入口 | 命令 | 能力 | 选项（文案） | 默认 |
 |---|---|---|---|---|
-| 条目页「删除勾选」 | `XDELEX` | `streamRefPolicy` | `ENTRY_REF_POLICIES` | `keepRef` |
-| 条目页「裁剪…」 | `XTRIM … POLICY` | `streamRefPolicy` | `ENTRY_REF_POLICIES` | `keepRef` |
+| 条目页「删除勾选」 | `XDELEX` | `streamRefPolicy` | `entryRefPolicies()` | `keepRef` |
+| 条目页「裁剪…」 | `XTRIM … POLICY` | `streamRefPolicy` | `entryRefPolicies()` | `keepRef` |
 | 待确认消息「确认并删除…」 | `XACKDEL` | `xackdel` | `ACK_REF_POLICIES` | `acked` |
 
 - **同一个策略，两套文案。** 条目页说的是对「所有消费组」引用的处理；确认并删除先在这个组里确认，三者只差在条目删不删、
@@ -424,7 +424,7 @@
 - `MINID` 的阈值接受 `<ms>` 或 `<ms>-<seq>`（`parseMinId`），只写毫秒时服务端按 `<ms>-0` 处理；该 ID 本身保留。
 - `MINID` 依赖能力 `xtrimMinId`：不可用时该选项置灰，提示原样用后端的 `reason`，
   见 [backend/capabilities](../backend/capabilities.md)「功能入口守卫」。
-- 「消费组里的引用」一节：能力 `streamRefPolicy` 可用时是策略单选（`ENTRY_REF_POLICIES`，默认 `keepRef`，见「引用策略」），
+- 「消费组里的引用」一节：能力 `streamRefPolicy` 可用时是策略单选（`entryRefPolicies()`，默认 `keepRef`，见「引用策略」），
   不可用时只写后端的 `reason`、不发策略。选 `acked` 时 `MAXLEN` 的试算只能给上限（同近似模式），试算句后面说明
   「还有消费组没确认的跳过，裁剪后可能仍多于保留条数」——`acked` 跳过还有引用的条目，不在第一条处停住。
 - 近似（`~`）可选，默认精确：界面上的裁剪要可预期，`~` 的价值在高频写入路径上，不在这里。

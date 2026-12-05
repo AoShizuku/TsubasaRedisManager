@@ -9,9 +9,10 @@ import StreamRefPolicyPicker from './StreamRefPolicyPicker.vue'
 import { getStreamEntries, trimStream } from '@/api/redis'
 import { toFault } from '@/api/invoke'
 import { capabilityBlockedReason } from '@/lib/capabilities'
-import { formatCount } from '@/lib/format'
-import { ENTRY_REF_POLICIES, estimateMaxLenTrim, parseMaxLen, parseMinId } from '@/lib/streamWrite'
+import { markedParts, splitAtInput } from '@/lib/inlineMarks'
+import { entryRefPolicies, estimateMaxLenTrim, parseMaxLen, parseMinId } from '@/lib/streamWrite'
 import { useSessionsStore } from '@/stores/sessions'
+import { t } from '@/i18n'
 import type { StreamRefPolicy, StreamTrimStrategy } from '@/types/ipc'
 
 /**
@@ -68,7 +69,10 @@ const policy = ref<StreamRefPolicy>('keepRef')
 const sentPolicy = computed(() => (policyBlocked.value ? null : policy.value))
 /** 悬空只在保留引用时发生；选了别的策略，警告就不成立了。 */
 const showWarning = computed(() => !!props.pendingWarning && (sentPolicy.value === null || sentPolicy.value === 'keepRef'))
-const delRefLabel = ENTRY_REF_POLICIES.find((option) => option.value === 'delRef')?.label ?? ''
+const refPolicies = computed(entryRefPolicies)
+/** 两种方式的句子，中间是输入框 */
+const maxLenSentence = computed(() => splitAtInput(t.stream.trim.maxLen.sentence))
+const minIdSentence = computed(() => splitAtInput(t.stream.trim.minId.sentence))
 
 const parsedMaxLen = computed(() => parseMaxLen(maxLen.value))
 const parsedMinId = computed(() => parseMinId(minId.value))
@@ -88,11 +92,12 @@ const estimate = computed(() =>
 const canSubmit = computed(() => !busy.value && threshold.value !== null)
 
 const submitLabel = computed(() => {
-  if (strategy.value === 'minId') return '删除早于该 ID 的全部条目'
+  const labels = t.stream.trim.submit
+  if (strategy.value === 'minId') return labels.minId
   const current = estimate.value
-  if (!current) return '删除超出保留条数的条目'
-  if (current.count === 0) return approximate.value ? '裁剪（预计不删除）' : '裁剪（不会删除任何条目）'
-  return current.upperBound ? `删除最早的至多 ${formatCount(current.count)} 条` : `删除最早的 ${formatCount(current.count)} 条`
+  if (!current) return labels.maxLen
+  if (current.count === 0) return approximate.value ? labels.likelyNothing : labels.nothing
+  return current.upperBound ? labels.oldestUpTo(current.count) : labels.oldest(current.count)
 })
 /**
  * 精确模式不写 `=`：后端也不发（`=` 与 MINID 同在 6.2 加入，老版本不认）；策略写在阈值之后。
@@ -132,59 +137,61 @@ async function submit() {
 </script>
 
 <template>
-  <Dlg v-model:open="open" title="裁剪 Stream" :description="scopeLabel" :width="520" :busy="busy">
+  <Dlg v-model:open="open" :title="t.stream.trim.title" :description="scopeLabel" :width="520" :busy="busy">
     <div class="form">
       <div v-if="showWarning" class="banner banner-warn" style="margin-bottom: 14px" role="alert">
         <Icon name="alert-triangle" :size="16" />
         <span>
-          {{ pendingWarning }}<template v-if="!policyBlocked">。要连引用一起移除，选「{{ delRefLabel }}」</template>
+          {{ policyBlocked ? pendingWarning : t.stream.trim.warning(pendingWarning ?? '', t.stream.refPolicy.delRef.label) }}
         </span>
       </div>
 
       <fieldset class="keywrite-fieldset" :disabled="busy">
         <div class="form-sec">
-          <div class="cap">目标</div>
+          <div class="cap">{{ t.stream.target }}</div>
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
               <span class="keywrite-key mono selectable">{{ keyLabel(keyName) }}</span>
-              <span v-if="isBinaryKey(keyName)" class="key-bin">二进制</span>
+              <span v-if="isBinaryKey(keyName)" class="key-bin">{{ t.common.binary }}</span>
             </div>
           </div>
           <div class="field">
-            <label>当前长度</label>
+            <label>{{ t.stream.trim.length }}</label>
             <div class="field-ctl">
-              <span v-if="length !== null" class="num">{{ formatCount(length) }} 条</span>
-              <span v-else-if="lengthError" class="streamtrim-err">读取失败：{{ lengthError }}</span>
-              <span v-else class="muted"><Icon name="loader" :size="12" /> 读取中…</span>
+              <span v-if="length !== null" class="num">{{ t.stream.entryCount(length) }}</span>
+              <span v-else-if="lengthError" class="streamtrim-err">{{ t.common.withDetail(t.stream.trim.lengthFailed, lengthError) }}</span>
+              <span v-else class="muted"><Icon name="loader" :size="12" /> {{ t.stream.trim.lengthLoading }}</span>
             </div>
           </div>
         </div>
 
         <div class="form-sec">
-          <div class="cap">方式</div>
+          <div class="cap">{{ t.stream.trim.strategy }}</div>
 
           <label class="pop-opt">
-            <button type="button" class="radio" :class="{ on: strategy === 'maxLen' }" :aria-pressed="strategy === 'maxLen'" aria-label="保留最新" @click="strategy = 'maxLen'" />
-            <span>保留最新</span>
+            <button type="button" class="radio" :class="{ on: strategy === 'maxLen' }" :aria-pressed="strategy === 'maxLen'" :aria-label="t.stream.trim.maxLen.label" @click="strategy = 'maxLen'" />
+            <span>{{ maxLenSentence.before }}</span>
             <input
               v-model="maxLen"
               class="input num w-120"
               inputmode="numeric"
-              aria-label="保留条数"
+              :aria-label="t.stream.trim.maxLen.input"
               @focus="strategy = 'maxLen'"
               @input="error = ''"
             />
-            <span>条，删除更早的</span>
+            <span v-if="maxLenSentence.after">{{ maxLenSentence.after }}</span>
           </label>
           <p v-if="strategy === 'maxLen'" class="streamtrim-note" :class="{ 'is-err': !parsedMaxLen.ok }">
             <template v-if="!parsedMaxLen.ok">{{ parsedMaxLen.reason }}</template>
-            <template v-else-if="estimate && estimate.count === 0">当前长度不超过保留条数，不会删除任何条目</template>
+            <template v-else-if="estimate && estimate.count === 0">{{ t.stream.trim.nothingToDelete }}</template>
             <template v-else-if="estimate">
-              将删除{{ estimate.upperBound ? '最多' : '' }} <b class="num">{{ formatCount(estimate.count) }}</b> 条
-              <template v-if="sentPolicy === 'acked'">；还有消费组没确认的跳过，裁剪后可能仍多于保留条数</template>
+              <template
+                v-for="(part, i) in markedParts(t.stream.trim.willDelete(estimate.count, estimate.upperBound, sentPolicy === 'acked'))"
+                :key="i"
+              ><b v-if="part.mark" class="num">{{ part.text }}</b><template v-else>{{ part.text }}</template></template>
             </template>
-            <template v-else>当前长度未知，无法试算删除条数</template>
+            <template v-else>{{ t.stream.trim.lengthUnknown }}</template>
           </p>
 
           <label class="pop-opt">
@@ -193,47 +200,50 @@ async function submit() {
               class="radio"
               :class="{ on: strategy === 'minId' }"
               :aria-pressed="strategy === 'minId'"
-              aria-label="删除早于"
+              :aria-label="t.stream.trim.minId.label"
               :disabled="!!minIdBlocked"
               @click="selectMinId"
             />
-            <span :class="{ muted: !!minIdBlocked }">删除早于</span>
+            <span :class="{ muted: !!minIdBlocked }">{{ minIdSentence.before }}</span>
             <input
               v-model="minId"
               class="input mono num grow"
               spellcheck="false"
-              placeholder="<毫秒>-<序号>"
-              aria-label="最小保留 ID"
+              :placeholder="t.stream.trim.minId.placeholder"
+              :aria-label="t.stream.trim.minId.input"
               :disabled="!!minIdBlocked"
               @focus="selectMinId"
               @input="error = ''"
             />
-            <span :class="{ muted: !!minIdBlocked }">的条目</span>
+            <span v-if="minIdSentence.after" :class="{ muted: !!minIdBlocked }">{{ minIdSentence.after }}</span>
           </label>
           <p v-if="minIdBlocked" class="streamtrim-note">{{ minIdBlocked }}</p>
           <p v-else-if="strategy === 'minId'" class="streamtrim-note" :class="{ 'is-err': minId.trim() !== '' && !parsedMinId.ok }">
             <template v-if="minId.trim() !== '' && !parsedMinId.ok">{{ parsedMinId.reason }}</template>
             <template v-else>
-              早于该 ID 的条目全部删除，该 ID 本身保留。不试算条数。
-              <template v-if="earliestLoadedId">已加载范围内最早的是 <span class="mono">{{ earliestLoadedId }}</span>。</template>
+              {{ t.stream.trim.minIdNote }}
+              <template v-if="earliestLoadedId">
+                <template v-for="(part, i) in markedParts(t.stream.trim.earliestLoaded(earliestLoadedId))" :key="i"
+                ><span v-if="part.mark" class="mono">{{ part.text }}</span><template v-else>{{ part.text }}</template></template>
+              </template>
             </template>
           </p>
         </div>
 
         <div class="form-sec">
-          <div class="cap">消费组里的引用</div>
+          <div class="cap">{{ t.stream.refsSection }}</div>
           <p v-if="policyBlocked" class="streamtrim-note streamclaim-idle-note">{{ policyBlocked }}</p>
-          <StreamRefPolicyPicker v-else v-model="policy" :options="ENTRY_REF_POLICIES" />
+          <StreamRefPolicyPicker v-else v-model="policy" :options="refPolicies" />
         </div>
 
         <div class="form-sec">
-          <div class="cap">精度</div>
+          <div class="cap">{{ t.stream.trim.precision }}</div>
           <label class="pop-opt">
             <Cbx v-model="approximate" />
-            <span>近似裁剪（<span class="mono">~</span>）</span>
+            <span><template v-for="(part, i) in markedParts(t.stream.trim.approximate)" :key="i"><span v-if="part.mark" class="mono">{{ part.text }}</span><template v-else>{{ part.text }}</template></template></span>
           </label>
           <p class="streamtrim-note">
-            {{ approximate ? '服务端只按整个内部节点删除，实际删除数可能少于试算，也可能为 0。' : '精确删除到指定位置。' }}
+            {{ approximate ? t.stream.trim.approximateNote : t.stream.trim.exactNote }}
           </p>
         </div>
       </fieldset>
@@ -248,15 +258,15 @@ async function submit() {
       <div class="bulk-note">
         <span class="bulk-danger">
           <Icon name="alert-triangle" :size="12" />
-          删除的条目不可恢复
+          {{ t.stream.trim.footer }}
         </span>
         <span class="bulk-cmd mono">{{ preview }}</span>
       </div>
       <span class="spacer" />
-      <Btn :disabled="busy" @click="open = false">取消</Btn>
+      <Btn :disabled="busy" @click="open = false">{{ t.common.cancel }}</Btn>
       <!-- 整句包一个 .num：.btn 是 flex，把数字单独拆成一个子元素会被 gap 撑开 -->
       <Btn variant="dangerSolid" :disabled="!canSubmit" :icon="busy ? 'loader' : undefined" @click="submit">
-        <span class="num">{{ busy ? '处理中…' : submitLabel }}</span>
+        <span class="num">{{ busy ? t.common.processing : submitLabel }}</span>
       </Btn>
     </template>
   </Dlg>

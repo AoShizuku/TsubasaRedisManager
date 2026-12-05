@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   compareStreamIds,
   countOutcomes,
-  ENTRY_REF_POLICIES,
+  entryRefPolicies,
   entryDeleteNote,
   estimateMaxLenTrim,
   idsWithOutcome,
@@ -172,7 +172,7 @@ describe('compareStreamIds', () => {
 
 describe('ref-policy deletes', () => {
   it('defaults to keepRef, the same thing XDEL does', () => {
-    expect(ENTRY_REF_POLICIES.map((option) => option.value)).toEqual(['keepRef', 'delRef', 'acked'])
+    expect(entryRefPolicies().map((option) => option.value)).toEqual(['keepRef', 'delRef', 'acked'])
   })
   it('counts outcomes and picks ids by outcome in request order', () => {
     const ids = ['1-1', '2-1', '3-1', '4-1']

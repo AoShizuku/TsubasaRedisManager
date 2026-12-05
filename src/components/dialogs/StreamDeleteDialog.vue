@@ -7,9 +7,9 @@ import Icon from '@/components/ui/Icon.vue'
 import StreamRefPolicyPicker from './StreamRefPolicyPicker.vue'
 import { deleteStreamEntriesByPolicy } from '@/api/redis'
 import { toFault } from '@/api/invoke'
-import { formatCount } from '@/lib/format'
-import { ENTRY_REF_POLICIES } from '@/lib/streamWrite'
+import { entryRefPolicies } from '@/lib/streamWrite'
 import { useSessionsStore } from '@/stores/sessions'
+import { t } from '@/i18n'
 import type { StreamDeleteOutcome, StreamRefPolicy } from '@/types/ipc'
 
 /**
@@ -46,13 +46,13 @@ const policy = ref<StreamRefPolicy>('keepRef')
 /** 只列开头几个：几千个 ID 全列出来没人看。 */
 const idsPreview = computed(() => {
   const head = props.ids.slice(0, 5).join('  ')
-  return props.ids.length > 5 ? `${head}  …另 ${formatCount(props.ids.length - 5)} 条` : head
+  return props.ids.length > 5 ? t.stream.idsPreviewMore(head, props.ids.length - 5) : head
 })
 
-const delRefLabel = ENTRY_REF_POLICIES.find((option) => option.value === 'delRef')?.label ?? ''
+const refPolicies = computed(entryRefPolicies)
 
 const preview = computed(
-  () => `XDELEX <key> ${policy.value.toUpperCase()} IDS ${props.ids.length} <${formatCount(props.ids.length)} 个 ID>`,
+  () => `XDELEX <key> ${policy.value.toUpperCase()} IDS ${props.ids.length} ${t.stream.delete.idsArg(props.ids.length)}`,
 )
 
 async function submit() {
@@ -73,36 +73,36 @@ async function submit() {
 </script>
 
 <template>
-  <Dlg v-model:open="open" title="删除消息" :description="scopeLabel" :width="540" :busy="busy">
+  <Dlg v-model:open="open" :title="t.stream.delete.title" :description="scopeLabel" :width="540" :busy="busy">
     <div class="form">
       <!-- 悬空只在保留引用时发生；换成别的策略，这句话就不成立了 -->
       <div v-if="pendingWarning && policy === 'keepRef'" class="banner banner-warn" style="margin-bottom: 14px" role="alert">
         <Icon name="alert-triangle" :size="16" />
-        <span>{{ pendingWarning }}。要连引用一起移除，选「{{ delRefLabel }}」。</span>
+        <span>{{ t.stream.delete.warning(pendingWarning, t.stream.refPolicy.delRef.label) }}</span>
       </div>
 
       <fieldset class="keywrite-fieldset" :disabled="busy">
         <div class="form-sec">
-          <div class="cap">目标</div>
+          <div class="cap">{{ t.stream.target }}</div>
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
               <span class="keywrite-key mono selectable">{{ keyLabel(keyName) }}</span>
-              <span v-if="isBinaryKey(keyName)" class="key-bin">二进制</span>
+              <span v-if="isBinaryKey(keyName)" class="key-bin">{{ t.common.binary }}</span>
             </div>
           </div>
           <div class="field">
-            <label>消息</label>
+            <label>{{ t.stream.delete.entries }}</label>
             <div class="field-ctl streamclaim-ids">
-              <span class="num">{{ formatCount(ids.length) }} 条</span>
+              <span class="num">{{ t.stream.entryCount(ids.length) }}</span>
               <span class="mono selectable streamclaim-id-list">{{ idsPreview }}</span>
             </div>
           </div>
         </div>
 
         <div class="form-sec">
-          <div class="cap">消费组里的引用</div>
-          <StreamRefPolicyPicker v-model="policy" :options="ENTRY_REF_POLICIES" />
+          <div class="cap">{{ t.stream.refsSection }}</div>
+          <StreamRefPolicyPicker v-model="policy" :options="refPolicies" />
         </div>
       </fieldset>
 
@@ -116,15 +116,21 @@ async function submit() {
       <div class="bulk-note">
         <span class="bulk-danger">
           <Icon name="alert-triangle" :size="12" />
-          删除后无法恢复
+          {{ t.stream.delete.footer }}
         </span>
         <span class="bulk-cmd mono">{{ preview }}</span>
       </div>
       <span class="spacer" />
-      <Btn :disabled="busy" @click="open = false">取消</Btn>
+      <Btn :disabled="busy" @click="open = false">{{ t.common.cancel }}</Btn>
       <Btn variant="dangerSolid" :disabled="busy || !ids.length" :icon="busy ? 'loader' : undefined" @click="submit">
         <span class="num">
-          {{ busy ? '删除中…' : `删除${policy === 'acked' ? '至多' : ''} ${formatCount(ids.length)} 条消息` }}
+          {{
+            busy
+              ? t.stream.delete.deleting
+              : policy === 'acked'
+                ? t.stream.delete.submitUpTo(ids.length)
+                : t.stream.delete.submit(ids.length)
+          }}
         </span>
       </Btn>
     </template>

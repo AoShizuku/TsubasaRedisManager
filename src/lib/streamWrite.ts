@@ -1,5 +1,5 @@
 import { encodeDraft, MAX_INITIAL_ROWS, type InitialRow } from './keyCreation'
-import { formatCount } from './format'
+import { t } from '@/i18n'
 import type { StreamDeleteOutcome, StreamFieldInput, StreamRefPolicy } from '@/types/ipc'
 
 /**
@@ -27,15 +27,15 @@ function parseDecimal(text: string, max: bigint): bigint | 'format' | 'range' {
 /** `<ms>-<seq>` 或（`allowBare` 时）`<ms>`，规范化成去掉前导零的形式。 */
 function parseIdParts(text: string, allowBare: boolean): ParseResult<string> {
   const parts = text.split('-')
-  const shape = allowBare ? '<毫秒> 或 <毫秒>-<序号>' : '<毫秒>-<序号>'
+  const formatError = allowBare ? t.stream.validate.idFormatOrMs : t.stream.validate.idFormat
   if (parts.length > 2 || (!allowBare && parts.length !== 2)) {
-    return { ok: false, reason: `ID 格式应为 ${shape}，两段都是非负整数` }
+    return { ok: false, reason: formatError }
   }
   const values: bigint[] = []
   for (const part of parts) {
     const parsed = parseDecimal(part, STREAM_ID_PART_MAX)
-    if (parsed === 'format') return { ok: false, reason: `ID 格式应为 ${shape}，两段都是非负整数` }
-    if (parsed === 'range') return { ok: false, reason: `ID 的每一段不能超过 ${STREAM_ID_PART_MAX}` }
+    if (parsed === 'format') return { ok: false, reason: formatError }
+    if (parsed === 'range') return { ok: false, reason: t.stream.validate.idPartTooLarge(String(STREAM_ID_PART_MAX)) }
     values.push(parsed)
   }
   return { ok: true, value: values.map(String).join('-') }
@@ -49,17 +49,17 @@ function parseIdParts(text: string, allowBare: boolean): ParseResult<string> {
  */
 export function parseXaddId(input: string): ParseResult<string> {
   const text = input.trim()
-  if (text === '') return { ok: false, reason: '请输入 ID；填 * 由服务端生成' }
+  if (text === '') return { ok: false, reason: t.stream.validate.xaddIdEmpty }
   if (text === '*') return { ok: true, value: '*' }
   const parsed = parseIdParts(text, false)
-  if (parsed.ok && parsed.value === '0-0') return { ok: false, reason: 'ID 必须大于 0-0' }
+  if (parsed.ok && parsed.value === '0-0') return { ok: false, reason: t.stream.validate.idZero }
   return parsed
 }
 
 /** 完整的 `<ms>-<seq>`（`0-0` 也收）。首尾空白忽略。消费组的建组起点与读取位置用它。 */
 export function parseStreamId(input: string): ParseResult<string> {
   const text = input.trim()
-  if (text === '') return { ok: false, reason: '请输入 ID' }
+  if (text === '') return { ok: false, reason: t.stream.validate.idEmpty }
   return parseIdParts(text, false)
 }
 
@@ -75,17 +75,17 @@ export function compareStreamIds(a: string, b: string): -1 | 0 | 1 {
 /** XTRIM MINID 的阈值：`<ms>` 或 `<ms>-<seq>`。首尾空白忽略。 */
 export function parseMinId(input: string): ParseResult<string> {
   const text = input.trim()
-  if (text === '') return { ok: false, reason: '请输入 ID' }
+  if (text === '') return { ok: false, reason: t.stream.validate.idEmpty }
   return parseIdParts(text, true)
 }
 
 /** XTRIM MAXLEN 的 N：非负整数，规范化成十进制串。 */
 export function parseMaxLen(input: string): ParseResult<bigint> {
   const text = input.trim()
-  if (text === '') return { ok: false, reason: '请输入要保留的条数' }
+  if (text === '') return { ok: false, reason: t.stream.validate.maxLenEmpty }
   const parsed = parseDecimal(text, MAXLEN_MAX)
-  if (parsed === 'format') return { ok: false, reason: '保留条数必须是非负整数' }
-  if (parsed === 'range') return { ok: false, reason: `保留条数不能超过 ${MAXLEN_MAX}` }
+  if (parsed === 'format') return { ok: false, reason: t.stream.validate.maxLenFormat }
+  if (parsed === 'range') return { ok: false, reason: t.stream.validate.maxLenTooLarge(String(MAXLEN_MAX)) }
   return { ok: true, value: parsed }
 }
 
@@ -133,7 +133,7 @@ export function insertStreamEntry<T extends { id: string }>(
 /** 行编辑的内容转成 XADD 的字段对。字段允许重名，至少一行。 */
 export function streamFieldInputs(rows: InitialRow[]): StreamFieldInput[] {
   if (rows.length === 0 || rows.length > MAX_INITIAL_ROWS) {
-    throw new Error(`消息需要 1 至 ${MAX_INITIAL_ROWS} 个字段`)
+    throw new Error(t.stream.validate.fieldCount(MAX_INITIAL_ROWS))
   }
   return rows.map(row => ({ fieldBase64: encodeDraft(row.field), valueBase64: encodeDraft(row.value) }))
 }
@@ -147,27 +147,19 @@ export interface RefPolicyOption {
   effect: string
 }
 
+const ENTRY_POLICY_ORDER: readonly StreamRefPolicy[] = ['keepRef', 'delRef', 'acked']
+
 /**
  * 条目页「删除勾选」与「裁剪…」的三种策略（XDELEX、XTRIM）。默认 `keepRef`：与能力不可用时的
  * XDEL / 不带策略的 XTRIM 行为一致，有没有这项能力，默认删出来的结果都一样。
+ * 是函数而不是常量：选项文案按当前语言取，在渲染时调用（`computed` 或模板里）。
  */
-export const ENTRY_REF_POLICIES: readonly RefPolicyOption[] = [
-  {
-    value: 'keepRef',
-    label: '只删条目，保留引用',
-    effect: '与 XDEL 相同：消费组待确认列表里对它们的引用留着，消费者之后认领到的是空条目。',
-  },
-  {
-    value: 'delRef',
-    label: '删除条目，并移除所有消费组里的引用',
-    effect: '各消费组待确认列表里对它们的引用一并移除：没处理完的这些消息不会再投递，也不会悬空。',
-  },
-  {
-    value: 'acked',
-    label: '只删所有消费组都已确认的',
-    effect: '还有消费组没读到或没确认的条目跳过、不删，其余照删。',
-  },
-]
+export function entryRefPolicies(): RefPolicyOption[] {
+  return ENTRY_POLICY_ORDER.map((value) => {
+    const text = t.stream.refPolicy[value]
+    return { value, label: text.label, effect: text.effect }
+  })
+}
 
 export interface OutcomeCounts {
   deleted: number
@@ -214,14 +206,12 @@ export function outcomeLevel(counts: OutcomeCounts): OutcomeNote['level'] {
 
 /** 条目页按策略删除（XDELEX）之后的通知：删了几条、几条因为还有引用没删、几条已不存在。 */
 export function entryDeleteNote(counts: OutcomeCounts): OutcomeNote {
-  const parts: string[] = []
-  if (counts.referenced) {
-    parts.push(`${formatCount(counts.referenced)} 条还有消费组没读到或没确认，按策略保留。`)
-  }
-  if (counts.missing) parts.push(`${formatCount(counts.missing)} 条已经不存在，可能刚被别处删除。`)
   return {
     level: outcomeLevel(counts),
-    title: `已删除 ${formatCount(counts.deleted)} 条消息`,
-    detail: parts.length ? parts.join('') : undefined,
+    title: t.stream.deleted(counts.deleted),
+    detail:
+      counts.referenced || counts.missing
+        ? t.stream.delete.outcomeDetail(counts.referenced, counts.missing)
+        : undefined,
   }
 }

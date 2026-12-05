@@ -74,11 +74,6 @@ const PENDING = new Set([
   'src/lib/keyTypes.ts',
 
   // Stream：消息
-  'src/components/keys/viewers/StreamViewer.vue',
-  'src/components/dialogs/StreamAddDialog.vue',
-  'src/components/dialogs/StreamTrimDialog.vue',
-  'src/components/dialogs/StreamDeleteDialog.vue',
-  'src/lib/streamWrite.ts',
 
   // Stream：消费组
   'src/components/keys/viewers/StreamGroupsPanel.vue',

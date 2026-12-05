@@ -10,6 +10,7 @@ import { toFault } from '@/api/invoke'
 import { MAX_INITIAL_BYTES, MAX_INITIAL_ROWS, newInitialRow, type InitialRow } from '@/lib/keyCreation'
 import { parseXaddId, streamFieldInputs } from '@/lib/streamWrite'
 import { useSessionsStore } from '@/stores/sessions'
+import { t } from '@/i18n'
 
 /**
  * Stream「追加消息」（XADD）。
@@ -32,7 +33,7 @@ const rows = ref<InitialRow[]>([newInitialRow()])
 const error = ref('')
 const parsedId = computed(() => parseXaddId(id.value))
 const canSubmit = computed(() => !busy.value && parsedId.value.ok)
-const rowsHint = `字段允许重名，至少一行，最多 ${MAX_INITIAL_ROWS} 行，合计不超过 ${MAX_INITIAL_BYTES / 1024 / 1024} MiB`
+const rowsHint = computed(() => t.stream.add.rowsHint(MAX_INITIAL_ROWS, MAX_INITIAL_BYTES / 1024 / 1024))
 
 async function submit() {
   const parsed = parsedId.value
@@ -51,16 +52,16 @@ async function submit() {
 </script>
 
 <template>
-  <Dlg v-model:open="open" title="追加消息" :description="scopeLabel" :busy="busy">
+  <Dlg v-model:open="open" :title="t.stream.add.title" :description="scopeLabel" :busy="busy">
     <div class="form">
       <fieldset class="keywrite-fieldset" :disabled="busy">
         <div class="form-sec">
-          <div class="cap">目标</div>
+          <div class="cap">{{ t.stream.target }}</div>
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
               <span class="keywrite-key mono selectable">{{ keyLabel(keyName) }}</span>
-              <span v-if="isBinaryKey(keyName)" class="key-bin">二进制</span>
+              <span v-if="isBinaryKey(keyName)" class="key-bin">{{ t.common.binary }}</span>
             </div>
           </div>
           <div class="field">
@@ -78,14 +79,12 @@ async function submit() {
               />
             </div>
             <p v-if="!parsedId.ok" class="field-err">{{ parsedId.reason }}</p>
-            <p v-else class="field-hint">
-              * 由服务端生成。显式 ID 必须大于该 Stream 生成过的最大 ID，已删除的条目也算。
-            </p>
+            <p v-else class="field-hint">{{ t.stream.add.idHint }}</p>
           </div>
         </div>
 
         <div class="form-sec">
-          <div class="cap">字段</div>
+          <div class="cap">{{ t.stream.add.fields }}</div>
           <ByteRowsEditor v-model="rows" shape="pair" :hint="rowsHint" />
         </div>
       </fieldset>
@@ -97,11 +96,11 @@ async function submit() {
     </div>
 
     <template #footer>
-      <span class="bulk-note">追加到 Stream 末尾；Key 不存在时会新建</span>
+      <span class="bulk-note">{{ t.stream.add.footer }}</span>
       <span class="spacer" />
-      <Btn :disabled="busy" @click="open = false">取消</Btn>
+      <Btn :disabled="busy" @click="open = false">{{ t.common.cancel }}</Btn>
       <Btn variant="primary" :disabled="!canSubmit" :icon="busy ? 'loader' : undefined" @click="submit">
-        {{ busy ? '处理中…' : '追加' }}
+        {{ busy ? t.common.processing : t.stream.add.submit }}
       </Btn>
     </template>
   </Dlg>

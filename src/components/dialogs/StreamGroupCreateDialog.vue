@@ -4,8 +4,10 @@ import { computed, ref } from 'vue'
 import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
+import StreamGroupsMarkup from './StreamGroupsMarkup.vue'
 import { createStreamGroup } from '@/api/redis'
 import { toFault } from '@/api/invoke'
+import { t } from '@/i18n'
 import { base64FromText } from '@/lib/redisText'
 import { groupNamed, positionArg, type GroupPosition } from '@/lib/streamGroups'
 import { parseStreamId } from '@/lib/streamWrite'
@@ -52,7 +54,7 @@ const position = computed<GroupPosition | null>(() => {
 const canSubmit = computed(() => !busy.value && nameBase64.value !== null && !taken.value && position.value !== null)
 
 const preview = computed(() => {
-  const group = name.value === '' ? '<组名>' : name.value
+  const group = name.value === '' ? t.streamGroups.command.group : name.value
   return `XGROUP CREATE <key> ${group} ${position.value ? positionArg(position.value) : '…'}`
 })
 
@@ -76,68 +78,66 @@ async function submit() {
 </script>
 
 <template>
-  <Dlg v-model:open="open" title="新建消费组" :description="scopeLabel" :width="520" :busy="busy">
+  <Dlg v-model:open="open" :title="t.streamGroups.create.title" :description="scopeLabel" :width="520" :busy="busy">
     <div class="form">
       <fieldset class="keywrite-fieldset" :disabled="busy">
         <div class="form-sec">
-          <div class="cap">目标</div>
+          <div class="cap">{{ t.streamGroups.form.target }}</div>
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
               <span class="keywrite-key mono selectable">{{ keyLabel(keyName) }}</span>
-              <span v-if="isBinaryKey(keyName)" class="key-bin">二进制</span>
+              <span v-if="isBinaryKey(keyName)" class="key-bin">{{ t.common.binary }}</span>
             </div>
           </div>
           <div class="field">
-            <label>组名</label>
+            <label>{{ t.streamGroups.create.name }}</label>
             <div class="field-ctl">
               <input
                 v-model="name"
                 class="input mono grow"
                 spellcheck="false"
-                placeholder="消费组名"
-                aria-label="消费组名"
+                :placeholder="t.streamGroups.create.namePlaceholder"
+                :aria-label="t.streamGroups.create.namePlaceholder"
                 @input="error = ''"
               />
             </div>
-            <span v-if="taken" class="field-err">已有同名的消费组</span>
-            <span v-else class="field-hint">名字按 UTF-8 编码，首尾空格也算在名字里。</span>
+            <span v-if="taken" class="field-err">{{ t.streamGroups.create.nameTaken }}</span>
+            <span v-else class="field-hint">{{ t.streamGroups.create.nameHint }}</span>
           </div>
         </div>
 
         <div class="form-sec">
-          <div class="cap">从哪里开始投递</div>
+          <div class="cap">{{ t.streamGroups.create.start }}</div>
 
           <label class="pop-opt">
-            <button type="button" class="radio" :class="{ on: start === 'tail' }" :aria-pressed="start === 'tail'" aria-label="只收以后的新消息" @click="start = 'tail'" />
-            <span>只收以后的新消息（<span class="mono">$</span>）</span>
+            <button type="button" class="radio" :class="{ on: start === 'tail' }" :aria-pressed="start === 'tail'" :aria-label="t.streamGroups.create.tail" @click="start = 'tail'" />
+            <span><StreamGroupsMarkup :text="t.streamGroups.create.tailOption" /></span>
           </label>
-          <p v-if="start === 'tail'" class="streamtrim-note">Stream 里现有的消息都不会投递给这个组。</p>
+          <p v-if="start === 'tail'" class="streamtrim-note">{{ t.streamGroups.create.tailNote }}</p>
 
           <label class="pop-opt">
-            <button type="button" class="radio" :class="{ on: start === 'head' }" :aria-pressed="start === 'head'" aria-label="从头投递全部现有消息" @click="start = 'head'" />
-            <span>从头投递全部现有消息（<span class="mono">0</span>）</span>
+            <button type="button" class="radio" :class="{ on: start === 'head' }" :aria-pressed="start === 'head'" :aria-label="t.streamGroups.create.head" @click="start = 'head'" />
+            <span><StreamGroupsMarkup :text="t.streamGroups.create.headOption" /></span>
           </label>
-          <p v-if="start === 'head'" class="streamtrim-note">
-            Stream 里现有的全部消息都会投递给这个组的消费者，之后的新消息也照常投递。
-          </p>
+          <p v-if="start === 'head'" class="streamtrim-note">{{ t.streamGroups.create.headNote }}</p>
 
           <label class="pop-opt">
-            <button type="button" class="radio" :class="{ on: start === 'id' }" :aria-pressed="start === 'id'" aria-label="从指定 ID 之后" @click="start = 'id'" />
-            <span>从指定 ID 之后</span>
+            <button type="button" class="radio" :class="{ on: start === 'id' }" :aria-pressed="start === 'id'" :aria-label="t.streamGroups.create.after" @click="start = 'id'" />
+            <span>{{ t.streamGroups.create.after }}</span>
             <input
               v-model="afterId"
               class="input mono num grow"
               spellcheck="false"
-              placeholder="<毫秒>-<序号>"
-              aria-label="起始 ID"
+              :placeholder="t.streamGroups.form.idPlaceholder"
+              :aria-label="t.streamGroups.create.afterId"
               @focus="start = 'id'"
               @input="error = ''"
             />
           </label>
           <p v-if="start === 'id'" class="streamtrim-note" :class="{ 'is-err': afterId.trim() !== '' && !parsedAfter.ok }">
             <template v-if="afterId.trim() !== '' && !parsedAfter.ok">{{ parsedAfter.reason }}</template>
-            <template v-else>ID 大于它的消息会投递给这个组，它本身和更早的不会。</template>
+            <template v-else>{{ t.streamGroups.create.afterNote }}</template>
           </p>
         </div>
       </fieldset>
@@ -150,13 +150,13 @@ async function submit() {
 
     <template #footer>
       <div class="bulk-note">
-        <span>Key 不存在时报错，不会新建</span>
+        <span>{{ t.streamGroups.create.footer }}</span>
         <span class="bulk-cmd mono">{{ preview }}</span>
       </div>
       <span class="spacer" />
-      <Btn :disabled="busy" @click="open = false">取消</Btn>
+      <Btn :disabled="busy" @click="open = false">{{ t.common.cancel }}</Btn>
       <Btn variant="primary" :disabled="!canSubmit" :icon="busy ? 'loader' : undefined" @click="submit">
-        {{ busy ? '新建中…' : '新建消费组' }}
+        {{ busy ? t.streamGroups.create.creating : t.streamGroups.create.title }}
       </Btn>
     </template>
   </Dlg>

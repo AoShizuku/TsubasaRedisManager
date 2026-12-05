@@ -1,6 +1,7 @@
 import type { AppFault } from '@/api/invoke'
+import { t } from '@/i18n'
 import { base64Of } from './redisText'
-import { formatCount, formatDuration } from './format'
+import { formatDuration } from './format'
 import {
   compareStreamIds,
   outcomeLevel,
@@ -57,7 +58,7 @@ export function isReleasedEntry(entry: Pick<StreamPendingEntry, 'idleMs'>): bool
  */
 export function formatInactive(inactiveMs: number | null): string {
   if (inactiveMs === null) return '—'
-  if (inactiveMs < 0) return '从未'
+  if (inactiveMs < 0) return t.streamGroups.inactiveNever
   return formatDuration(inactiveMs)
 }
 
@@ -77,11 +78,14 @@ export function pendingTotal(
   return summary.consumers.find((consumer) => base64Of(consumer.name) === holderBase64)?.count ?? 0
 }
 
-/** 最小闲置时间的单位。内部一律毫秒（`XPENDING` 回的闲置、`XCLAIM` 的 min-idle 都是毫秒）。 */
+/**
+ * 最小闲置时间的单位。内部一律毫秒（`XPENDING` 回的闲置、`XCLAIM` 的 min-idle 都是毫秒）。
+ * `label` 是函数：模块顶层的文案表在渲染时才取，切换语言才跟着变。
+ */
 export const IDLE_UNITS = [
-  { value: 1_000, label: '秒' },
-  { value: 60_000, label: '分钟' },
-  { value: 3_600_000, label: '小时' },
+  { value: 1_000, label: () => t.streamGroups.idleUnit.seconds },
+  { value: 60_000, label: () => t.streamGroups.idleUnit.minutes },
+  { value: 3_600_000, label: () => t.streamGroups.idleUnit.hours },
 ] as const
 
 export type IdleFilter = { ok: true; ms: number | null } | { ok: false; reason: string }
@@ -93,9 +97,9 @@ export type IdleFilter = { ok: true; ms: number | null } | { ok: false; reason: 
 export function parseIdleFilter(text: string, unitMs: number): IdleFilter {
   const trimmed = text.trim()
   if (trimmed === '') return { ok: true, ms: null }
-  if (!/^[0-9]+$/.test(trimmed)) return { ok: false, reason: '闲置时间要填非负整数' }
+  if (!/^[0-9]+$/.test(trimmed)) return { ok: false, reason: t.streamGroups.parse.idleNotInteger }
   const ms = Number(trimmed) * unitMs
-  if (!Number.isSafeInteger(ms)) return { ok: false, reason: '闲置时间太大' }
+  if (!Number.isSafeInteger(ms)) return { ok: false, reason: t.streamGroups.parse.idleTooLarge }
   return { ok: true, ms: ms === 0 ? null : ms }
 }
 
@@ -155,16 +159,16 @@ export type ClaimIdle = { ok: true; ms: number } | { ok: false; reason: string }
 /** 认领的最小闲置时间（毫秒）。只认非负整数；0 = 不论闲置多久都认领。 */
 export function parseClaimIdle(text: string): ClaimIdle {
   const trimmed = text.trim()
-  if (!/^[0-9]+$/.test(trimmed)) return { ok: false, reason: '最小闲置时间要填非负整数（毫秒）' }
+  if (!/^[0-9]+$/.test(trimmed)) return { ok: false, reason: t.streamGroups.parse.claimIdleNotInteger }
   const ms = Number(trimmed)
-  if (!Number.isSafeInteger(ms)) return { ok: false, reason: '最小闲置时间太大' }
+  if (!Number.isSafeInteger(ms)) return { ok: false, reason: t.streamGroups.parse.minIdleTooLarge }
   return { ok: true, ms }
 }
 
 /** 确认数少于勾选数时，差额是怎么来的。XACK 只认 PEL 里还在的。 */
 export function ackShortfallNote(missing: number): string | null {
   if (missing <= 0) return null
-  return `另外 ${formatCount(missing)} 条已经不在待确认列表里：可能刚被别处确认，或条目已被删除、在别人认领时被服务端清掉。`
+  return t.streamGroups.shortfall.ack(missing)
 }
 
 /**
@@ -173,7 +177,7 @@ export function ackShortfallNote(missing: number): string | null {
  */
 export function claimShortfallNote(missing: number): string | null {
   if (missing <= 0) return null
-  return `另外 ${formatCount(missing)} 条没有认领到：可能已被确认，或在读取之后被重新投递、被别人认领（闲置时间因此清零，不满足最小闲置时间），也可能条目已被删除。`
+  return t.streamGroups.shortfall.claim(missing)
 }
 
 /* ── 恢复：批量认领闲置消息（XAUTOCLAIM）与释放（XNACK） ── */
@@ -189,10 +193,10 @@ export const AUTOCLAIM_DONE = '0-0'
  */
 export function parseMinIdle(text: string, unitMs: number): ClaimIdle {
   const trimmed = text.trim()
-  if (trimmed === '') return { ok: false, reason: '要填最小闲置时间' }
-  if (!/^[0-9]+$/.test(trimmed)) return { ok: false, reason: '最小闲置时间要填非负整数' }
+  if (trimmed === '') return { ok: false, reason: t.streamGroups.parse.minIdleRequired }
+  if (!/^[0-9]+$/.test(trimmed)) return { ok: false, reason: t.streamGroups.parse.minIdleNotInteger }
   const ms = Number(trimmed) * unitMs
-  if (!Number.isSafeInteger(ms)) return { ok: false, reason: '最小闲置时间太大' }
+  if (!Number.isSafeInteger(ms)) return { ok: false, reason: t.streamGroups.parse.minIdleTooLarge }
   return { ok: true, ms }
 }
 
@@ -201,7 +205,7 @@ export type AutoclaimLimit = { ok: true; value: number } | { ok: false; reason: 
 /** 最多认领条数：1 … `MAX_AUTOCLAIM_LIMIT` 的整数。 */
 export function parseAutoclaimLimit(text: string): AutoclaimLimit {
   const trimmed = text.trim()
-  const reason = `最多认领条数要填 1 至 ${formatCount(MAX_AUTOCLAIM_LIMIT)} 之间的整数`
+  const reason = t.streamGroups.parse.limitRange(MAX_AUTOCLAIM_LIMIT)
   if (!/^[0-9]+$/.test(trimmed)) return { ok: false, reason }
   const value = Number(trimmed)
   if (value < 1 || value > MAX_AUTOCLAIM_LIMIT) return { ok: false, reason }
@@ -211,29 +215,20 @@ export function parseAutoclaimLimit(text: string): AutoclaimLimit {
 /**
  * 释放的三种模式，只差在投递次数。文案方向见 doc/frontend/stream-viewer.md「释放」：
  * 按投递次数判断死信的消费者看到的是投递次数，所以每一项都写出它变成多少。
+ * 文案在词典 `streamGroups.nackModes`，`label` / `effect` 是函数，渲染时才取。
  */
-export const NACK_MODES: readonly { value: StreamNackMode; label: string; effect: string }[] = [
-  {
-    value: 'silent',
-    label: '释放，不计为失败',
-    effect: '投递次数减一，撤销这次投递：像从没投递过一样。',
-  },
-  {
-    value: 'fail',
-    label: '释放，计为一次失败',
-    effect: '投递次数不变：这次投递算数，按投递次数判断死信的消费者会把它计入重试。',
-  },
-  {
-    value: 'fatal',
-    label: '标记为永久失败',
-    effect: '投递次数置为最大值（表里显示「永久失败」）：按投递次数判断死信的消费者会把它当成已超过任何重试上限。',
-  },
-]
+export const NACK_MODES: readonly { value: StreamNackMode; label: () => string; effect: () => string }[] = (
+  ['silent', 'fail', 'fatal'] as const
+).map((value) => ({
+  value,
+  label: () => t.streamGroups.nackModes[value].label,
+  effect: () => t.streamGroups.nackModes[value].effect,
+}))
 
 /** 释放数少于勾选数时，差额是怎么来的。XNACK 只认 PEL 里还在的（已经释放过的照样计）。 */
 export function nackShortfallNote(missing: number): string | null {
   if (missing <= 0) return null
-  return `另外 ${formatCount(missing)} 条已经不在待确认列表里：可能刚被别处确认，没有释放。`
+  return t.streamGroups.shortfall.nack(missing)
 }
 
 /**
@@ -241,44 +236,30 @@ export function nackShortfallNote(missing: number): string | null {
  * **其他组**的引用怎么办，所以文案都写对其他组的影响。
  *
  * 默认 `acked`：三者里唯一不动其他组的 —— 别的组还没处理完的消息既不会悬空，也不会被一并丢弃。
+ * 是函数而不是常量：选项的文案在调用时按当前语言取，对话框放进 `computed`。
  */
-export const ACK_REF_POLICIES: readonly RefPolicyOption[] = [
-  {
-    value: 'acked',
-    label: '只删其他组也都已确认的',
-    effect: '其他消费组都已读到并确认的才删除；还有组没读到或没确认的，在这个组确认掉、条目留着，其他组不受影响。',
-  },
-  {
-    value: 'keepRef',
-    label: '确认并删除，保留其他组的引用',
-    effect: '条目一律删除；其他组待确认列表里对它们的引用留着，那些组的消费者之后认领到的是空条目。',
-  },
-  {
-    value: 'delRef',
-    label: '确认并删除，移除其他组的引用',
-    effect: '条目一律删除，并从所有组的待确认列表里移除对它们的引用：其他组还没处理完的这些消息一并丢弃，不会再投递。',
-  },
-]
+export function ackRefPolicies(): RefPolicyOption[] {
+  return (['acked', 'keepRef', 'delRef'] as const).map((value) => ({
+    value,
+    label: t.streamGroups.ackRefPolicies[value].label,
+    effect: t.streamGroups.ackRefPolicies[value].effect,
+  }))
+}
 
 /**
  * 确认并删除（XACKDEL）之后的通知。`deleted` 与 `referenced` 都在这个组里确认掉了，
  * `missing` 是这个组的待确认列表里本来就没有：既没确认也没删。
  */
 export function ackDeleteNote(counts: OutcomeCounts): OutcomeNote {
+  const text = t.streamGroups.ackDeleteNote
   const acked = counts.deleted + counts.referenced
   const parts: string[] = []
-  if (counts.referenced) {
-    parts.push(`${formatCount(counts.referenced)} 条已确认，但还有其他消费组没读到或没确认，按策略保留在 Stream 里。`)
-  }
-  if (counts.missing) {
-    parts.push(`${formatCount(counts.missing)} 条已经不在这个组的待确认列表里，没有确认也没有删除：可能刚被别处确认。`)
-  }
+  if (counts.referenced) parts.push(text.referenced(counts.referenced))
+  if (counts.missing) parts.push(text.missing(counts.missing))
   return {
     level: outcomeLevel(counts),
-    title: counts.referenced
-      ? `已确认 ${formatCount(acked)} 条消息，删除其中 ${formatCount(counts.deleted)} 条`
-      : `已确认并删除 ${formatCount(counts.deleted)} 条消息`,
-    detail: parts.length ? parts.join('') : undefined,
+    title: counts.referenced ? text.titleKept(acked, counts.deleted) : text.title(counts.deleted),
+    detail: parts.length ? parts.join(t.streamGroups.sentenceGap) : undefined,
   }
 }
 
@@ -331,4 +312,35 @@ export function readPositionEffect(current: string, target: GroupPosition): Posi
 /** 组表里字节与 `base64` 相同的组；建组前据此提示重名（服务端照样会拒，这里只是早说）。 */
 export function groupNamed(groups: readonly StreamGroup[], base64: string): StreamGroup | null {
   return groups.find((group) => base64Of(group.name) === base64) ?? null
+}
+
+/* ── 句中标记 ─────────────────────────────────────────── */
+
+/**
+ * 词典条目里的一段：`text` 原样作文本，`b` 加粗，`code` 等宽，`input` 是输入框的位置（`text` 为空）。
+ * 见 `src/i18n/zh/streamGroups.ts` 顶部注释。
+ */
+export interface MarkupPart {
+  kind: 'text' | 'b' | 'code' | 'input'
+  text: string
+}
+
+const MARKUP = /\{(b|code)\}([\s\S]*?)\{\/\1\}|\{input\}/g
+
+/**
+ * 把带 `{b}…{/b}`、`{code}…{/code}`、`{input}` 的整句切成段，渲染时用（`StreamGroupsMarkup`）。
+ * 句子在词典里始终是一个条目，语序与标点由词典决定；这里只认标记，不拼接。
+ * 认不出的花括号（没配对、不认识的名字）原样当文本。
+ */
+export function markupParts(text: string): MarkupPart[] {
+  const parts: MarkupPart[] = []
+  let last = 0
+  for (const match of text.matchAll(MARKUP)) {
+    if (match.index > last) parts.push({ kind: 'text', text: text.slice(last, match.index) })
+    const kind = match[1] as 'b' | 'code' | undefined
+    parts.push(kind ? { kind, text: match[2] ?? '' } : { kind: 'input', text: '' })
+    last = match.index + match[0].length
+  }
+  if (last < text.length) parts.push({ kind: 'text', text: text.slice(last) })
+  return parts
 }

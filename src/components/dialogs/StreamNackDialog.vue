@@ -6,7 +6,7 @@ import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import { nackStreamPending } from '@/api/redis'
 import { toFault, type AppFault } from '@/api/invoke'
-import { formatCount } from '@/lib/format'
+import { t } from '@/i18n'
 import { base64Of, textOf } from '@/lib/redisText'
 import { NACK_MODES, REJECTED_BEFORE_PEL_WRITE } from '@/lib/streamGroups'
 import { useSessionsStore } from '@/stores/sessions'
@@ -40,7 +40,7 @@ const ids = computed(() => props.entries.map((entry) => entry.id))
 /** 只列开头几个，同认领对话框。 */
 const idsPreview = computed(() => {
   const head = ids.value.slice(0, 5).join('  ')
-  return ids.value.length > 5 ? `${head}  …另 ${formatCount(ids.value.length - 5)} 条` : head
+  return ids.value.length > 5 ? t.streamGroups.idsPreview(head, ids.value.length - 5) : head
 })
 
 /** 默认「计为一次失败」：三者里唯一不改投递次数的。 */
@@ -48,7 +48,8 @@ const mode = ref<StreamNackMode>('fail')
 const fatal = computed(() => mode.value === 'fatal')
 
 const preview = computed(
-  () => `XNACK <key> ${textOf(props.groupName)} ${mode.value.toUpperCase()} IDS ${ids.value.length} <${formatCount(ids.value.length)} 个 ID>`,
+  () =>
+    `XNACK <key> ${textOf(props.groupName)} ${mode.value.toUpperCase()} IDS ${ids.value.length} ${t.streamGroups.command.ids(ids.value.length)}`,
 )
 
 function pick(value: StreamNackMode) {
@@ -75,35 +76,35 @@ async function submit() {
 </script>
 
 <template>
-  <Dlg v-model:open="open" title="释放待确认消息" :description="scopeLabel" :width="540" :busy="busy">
+  <Dlg v-model:open="open" :title="t.streamGroups.nack.title" :description="scopeLabel" :width="540" :busy="busy">
     <div class="form">
       <fieldset class="keywrite-fieldset" :disabled="busy">
         <div class="form-sec">
-          <div class="cap">目标</div>
+          <div class="cap">{{ t.streamGroups.form.target }}</div>
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
               <span class="keywrite-key mono selectable">{{ keyLabel(keyName) }}</span>
-              <span v-if="isBinaryKey(keyName)" class="key-bin">二进制</span>
+              <span v-if="isBinaryKey(keyName)" class="key-bin">{{ t.common.binary }}</span>
             </div>
           </div>
           <div class="field">
-            <label>消费组</label>
+            <label>{{ t.streamGroups.form.group }}</label>
             <div class="field-ctl">
               <span class="keywrite-key mono selectable">{{ textOf(groupName) }}</span>
             </div>
           </div>
           <div class="field">
-            <label>消息</label>
+            <label>{{ t.streamGroups.form.entries }}</label>
             <div class="field-ctl streamclaim-ids">
-              <span class="num">{{ formatCount(ids.length) }} 条</span>
+              <span class="num">{{ t.streamGroups.form.entryCount(ids.length) }}</span>
               <span class="mono selectable streamclaim-id-list">{{ idsPreview }}</span>
             </div>
           </div>
         </div>
 
         <div class="form-sec">
-          <div class="cap">怎么释放</div>
+          <div class="cap">{{ t.streamGroups.nack.mode }}</div>
           <template v-for="option in NACK_MODES" :key="option.value">
             <label class="pop-opt">
               <button
@@ -111,23 +112,21 @@ async function submit() {
                 class="radio"
                 :class="{ on: mode === option.value }"
                 :aria-pressed="mode === option.value"
-                :aria-label="option.label"
+                :aria-label="option.label()"
                 @click="pick(option.value)"
               />
-              <span :class="{ 'streamnack-fatal': option.value === 'fatal' }">{{ option.label }}</span>
+              <span :class="{ 'streamnack-fatal': option.value === 'fatal' }">{{ option.label() }}</span>
             </label>
-            <p class="streamtrim-note">{{ option.effect }}</p>
+            <p class="streamtrim-note">{{ option.effect() }}</p>
           </template>
         </div>
 
         <div class="form-sec">
-          <div class="cap">三种都会</div>
-          <p class="streamgroup-effect">清掉持有者：这些消息不再属于任何消费者。</p>
-          <p class="streamgroup-effect">
-            最后投递时间置 0：之后任何认领（认领给…、认领闲置消息…）都能立刻拿到它们，不论最小闲置时间。
-          </p>
-          <p class="streamgroup-effect">排到待确认列表的头部，优先被再次投递。</p>
-          <p class="streamgroup-effect">不从待确认列表移除，消息本身也不删。</p>
+          <div class="cap">{{ t.streamGroups.nack.always }}</div>
+          <p class="streamgroup-effect">{{ t.streamGroups.nack.alwaysOwner }}</p>
+          <p class="streamgroup-effect">{{ t.streamGroups.nack.alwaysClaimable }}</p>
+          <p class="streamgroup-effect">{{ t.streamGroups.nack.alwaysHead }}</p>
+          <p class="streamgroup-effect">{{ t.streamGroups.nack.alwaysKept }}</p>
         </div>
       </fieldset>
 
@@ -139,11 +138,11 @@ async function submit() {
 
     <template #footer>
       <div class="bulk-note">
-        <span>不在待确认列表里的不计</span>
+        <span>{{ t.streamGroups.nack.footer }}</span>
         <span class="bulk-cmd mono">{{ preview }}</span>
       </div>
       <span class="spacer" />
-      <Btn :disabled="busy" @click="open = false">取消</Btn>
+      <Btn :disabled="busy" @click="open = false">{{ t.common.cancel }}</Btn>
       <Btn
         :variant="fatal ? 'dangerSolid' : 'primary'"
         :disabled="busy || !ids.length"
@@ -151,7 +150,7 @@ async function submit() {
         @click="submit"
       >
         <span class="num">
-          {{ busy ? '释放中…' : fatal ? `标记 ${formatCount(ids.length)} 条为永久失败` : `释放 ${formatCount(ids.length)} 条` }}
+          {{ busy ? t.streamGroups.nack.releasing : fatal ? t.streamGroups.nack.submitFatal(ids.length) : t.streamGroups.nack.submit(ids.length) }}
         </span>
       </Btn>
     </template>

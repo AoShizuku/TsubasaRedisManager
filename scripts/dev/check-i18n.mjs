@@ -60,15 +60,6 @@ const PENDING = new Set([
   // Stream：消息
 
   // Stream：消费组
-  'src/components/keys/viewers/StreamGroupsPanel.vue',
-  'src/components/dialogs/StreamGroupCreateDialog.vue',
-  'src/components/dialogs/StreamGroupSetIdDialog.vue',
-  'src/components/dialogs/StreamClaimDialog.vue',
-  'src/components/dialogs/StreamAutoclaimDialog.vue',
-  'src/components/dialogs/StreamNackDialog.vue',
-  'src/components/dialogs/StreamAckDeleteDialog.vue',
-  'src/components/dialogs/StreamConsumerPicker.vue',
-  'src/lib/streamGroups.ts',
 
   // 格式化与 codec 诊断
   'src/lib/format.ts',

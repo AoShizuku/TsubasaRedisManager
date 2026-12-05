@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, watchEffect } from 'vue'
 import Icon from '@/components/ui/Icon.vue'
-import { formatCount } from '@/lib/format'
+import { t } from '@/i18n'
 import { base64FromText, base64Of, textOf } from '@/lib/redisText'
 import type { ConsumerTarget } from '@/lib/streamGroups'
 import type { StreamConsumer } from '@/types/ipc'
@@ -77,33 +77,31 @@ watchEffect(() => {
       class="radio"
       :class="{ on: mode === 'existing' }"
       :aria-pressed="mode === 'existing'"
-      aria-label="已有的消费者"
+      :aria-label="t.streamGroups.picker.existing"
       :disabled="!consumers.length"
       @click="pickMode('existing')"
     />
-    <span :class="{ muted: !consumers.length }">已有的消费者</span>
+    <span :class="{ muted: !consumers.length }">{{ t.streamGroups.picker.existing }}</span>
     <span class="select grow">
       <select
         v-model="existing"
         class="input mono streamclaim-select"
-        aria-label="已有的消费者"
+        :aria-label="t.streamGroups.picker.existing"
         :disabled="!consumers.length"
         @focus="pickMode('existing')"
         @change="touched = true"
       >
         <option v-for="consumer in consumers" :key="base64Of(consumer.name)" :value="base64Of(consumer.name)">
-          {{ textOf(consumer.name) }}（待确认 {{ formatCount(consumer.pending) }}）
+          {{ t.streamGroups.picker.option(textOf(consumer.name), consumer.pending) }}
         </option>
       </select>
       <span class="caret"><Icon name="chevron-down" :size="12" /></span>
     </span>
   </label>
   <template v-if="!consumers.length">
-    <p v-if="status === 'loading'" class="streamtrim-note">正在读取这个组的消费者…</p>
-    <p v-else-if="status === 'error'" class="streamtrim-note is-err">
-      读不到这个组的消费者，只能填名字。和已有消费者同名时就是认领给它。
-    </p>
-    <p v-else class="streamtrim-note">这个组还没有消费者</p>
+    <p v-if="status === 'loading'" class="streamtrim-note">{{ t.streamGroups.picker.loading }}</p>
+    <p v-else-if="status === 'error'" class="streamtrim-note is-err">{{ t.streamGroups.picker.failed }}</p>
+    <p v-else class="streamtrim-note">{{ t.streamGroups.noConsumers }}</p>
   </template>
 
   <label class="pop-opt">
@@ -112,23 +110,23 @@ watchEffect(() => {
       class="radio"
       :class="{ on: mode === 'new' }"
       :aria-pressed="mode === 'new'"
-      aria-label="新名字"
+      :aria-label="t.streamGroups.picker.newName"
       @click="pickMode('new')"
     />
-    <span>新名字</span>
+    <span>{{ t.streamGroups.picker.newName }}</span>
     <input
       v-model="newName"
       class="input mono grow"
       spellcheck="false"
-      placeholder="消费者名"
-      aria-label="新的消费者名"
+      :placeholder="t.streamGroups.picker.newNamePlaceholder"
+      :aria-label="t.streamGroups.picker.newNameInput"
       @focus="pickMode('new')"
       @input="touched = true"
     />
   </label>
   <p v-if="mode === 'new'" class="streamtrim-note">
-    <template v-if="sameAsExisting">已有同名的消费者，会认领给它。</template>
-    <template v-else-if="status !== 'ok'">名字按 UTF-8 编码，首尾空格也算在名字里；没有这个消费者时服务端会建出来。</template>
-    <template v-else>服务端会建出这个消费者。名字按 UTF-8 编码，首尾空格也算在名字里。</template>
+    <template v-if="sameAsExisting">{{ t.streamGroups.picker.sameName }}</template>
+    <template v-else-if="status !== 'ok'">{{ t.streamGroups.picker.newNameHintUnknown }}</template>
+    <template v-else>{{ t.streamGroups.picker.newNameHint }}</template>
   </p>
 </template>

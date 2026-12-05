@@ -1,6 +1,6 @@
 # Stream 查看器
 
-覆盖：`src/components/keys/viewers/StreamViewer.vue`、`src/components/keys/viewers/StreamGroupsPanel.vue`、`src/components/dialogs/StreamAddDialog.vue`、`src/components/dialogs/StreamTrimDialog.vue`、`src/components/dialogs/StreamDeleteDialog.vue`、`src/components/dialogs/StreamAckDeleteDialog.vue`、`src/components/dialogs/StreamRefPolicyPicker.vue`、`src/components/dialogs/StreamClaimDialog.vue`、`src/components/dialogs/StreamConsumerPicker.vue`、`src/components/dialogs/StreamAutoclaimDialog.vue`、`src/components/dialogs/StreamNackDialog.vue`、`src/components/dialogs/StreamGroupCreateDialog.vue`、`src/components/dialogs/StreamGroupSetIdDialog.vue`、`src/lib/streamWrite.ts`、`src/lib/streamGroups.ts`、`src/lib/format.ts`（`formatDuration`）、`src/components/keys/KeyTab.vue`（`onChanged`、`onChangedInPlace`、`vanished`）、`src/styles/table.css`（`.stream-fields`、`.stream-groups-error`、`.sg-*`）、`src/styles/keywrite.css`（`.streamtrim-*`、`.streamclaim-*`、`.streamautoclaim-*`、`.streamnack-*`、`.streamgroup-*`）
+覆盖：`src/components/keys/viewers/StreamViewer.vue`、`src/components/keys/viewers/StreamGroupsPanel.vue`、`src/components/dialogs/StreamAddDialog.vue`、`src/components/dialogs/StreamTrimDialog.vue`、`src/components/dialogs/StreamDeleteDialog.vue`、`src/components/dialogs/StreamAckDeleteDialog.vue`、`src/components/dialogs/StreamRefPolicyPicker.vue`、`src/components/dialogs/StreamClaimDialog.vue`、`src/components/dialogs/StreamConsumerPicker.vue`、`src/components/dialogs/StreamAutoclaimDialog.vue`、`src/components/dialogs/StreamNackDialog.vue`、`src/components/dialogs/StreamGroupCreateDialog.vue`、`src/components/dialogs/StreamGroupSetIdDialog.vue`、`src/components/dialogs/StreamGroupsMarkup.vue`、`src/lib/streamWrite.ts`、`src/lib/streamGroups.ts`、`src/lib/format.ts`（`formatDuration`）、`src/components/keys/KeyTab.vue`（`onChanged`、`onChangedInPlace`、`vanished`）、`src/styles/table.css`（`.stream-fields`、`.stream-groups-error`、`.sg-*`）、`src/styles/keywrite.css`（`.streamtrim-*`、`.streamclaim-*`、`.streamautoclaim-*`、`.streamnack-*`、`.streamgroup-*`）
 
 条目按 ID 区间分页，端点与 `XREVRANGE` 的反序由后端处理，见 [backend/ipc-contract](../backend/ipc-contract.md)
 「参数形状按分页语义」。三个写命令（`XADD` / `XDEL` / `XTRIM`）的后端约定见同文「Stream 写命令」，
@@ -59,6 +59,10 @@
 
 `StreamGroupsPanel` 是「组表 + 选中组的详情」。它只读 `groupsState`，刷新时调 `StreamViewer` 的 `loadGroups`；
 选中的组、详情的分段与筛选是它自己的。子标签切换用 `v-show`：切回条目页再回来，这些都还在。
+
+消费组页与它的对话框里，句中带等宽 ID、加粗数字或夹着输入框的文案，在词典（`streamGroups` 命名空间）里仍是一整句，
+用 `{code}…{/code}`、`{b}…{/b}`、`{input}` 标出，由 `StreamGroupsMarkup`（`markupParts`）切开渲染，
+见 [i18n](i18n.md)「词典」。
 
 ### 组表
 
@@ -240,7 +244,7 @@
 |---|---|---|---|---|
 | 条目页「删除勾选」 | `XDELEX` | `streamRefPolicy` | `entryRefPolicies()` | `keepRef` |
 | 条目页「裁剪…」 | `XTRIM … POLICY` | `streamRefPolicy` | `entryRefPolicies()` | `keepRef` |
-| 待确认消息「确认并删除…」 | `XACKDEL` | `xackdel` | `ACK_REF_POLICIES` | `acked` |
+| 待确认消息「确认并删除…」 | `XACKDEL` | `xackdel` | `ackRefPolicies()` | `acked` |
 
 - **同一个策略，两套文案。** 条目页说的是对「所有消费组」引用的处理；确认并删除先在这个组里确认，三者只差在条目删不删、
   **其他组**的引用怎么办，所以文案写对其他组的影响。

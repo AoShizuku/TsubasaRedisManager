@@ -135,13 +135,13 @@ const stream: Messages['stream'] = {
     keepRef: {
       label: 'Delete entries, keep references',
       effect:
-        "Same as XDEL: references in consumer groups' pending entries lists stay, " +
+        "Same as XDEL: references in consumer groups' pending lists stay, " +
         'and consumers that later claim them get empty entries.',
     },
     delRef: {
       label: 'Delete entries and remove references from all consumer groups',
       effect:
-        "References in every group's pending entries list are removed too: " +
+        "References in every group's pending list are removed too: " +
         "unprocessed entries won't be delivered again or left dangling.",
     },
     acked: {

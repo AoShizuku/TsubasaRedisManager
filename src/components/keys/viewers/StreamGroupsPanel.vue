@@ -11,6 +11,7 @@ import StreamClaimDialog from '@/components/dialogs/StreamClaimDialog.vue'
 import StreamGroupCreateDialog from '@/components/dialogs/StreamGroupCreateDialog.vue'
 import StreamGroupSetIdDialog from '@/components/dialogs/StreamGroupSetIdDialog.vue'
 import StreamNackDialog from '@/components/dialogs/StreamNackDialog.vue'
+import StreamGroupsMarkup from '@/components/dialogs/StreamGroupsMarkup.vue'
 import { toFault, type AppFault } from '@/api/invoke'
 import {
   ackStreamPending,
@@ -20,6 +21,7 @@ import {
   getStreamPending,
   getStreamPendingSummary,
 } from '@/api/redis'
+import { t } from '@/i18n'
 import { capabilityBlockedReason } from '@/lib/capabilities'
 import { formatCount, formatDuration } from '@/lib/format'
 import { base64Of, textOf } from '@/lib/redisText'
@@ -47,6 +49,7 @@ import { countOutcomes, idsWithOutcome } from '@/lib/streamWrite'
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
+import type { Messages } from '@/i18n'
 import type {
   StreamConsumer,
   StreamDeleteOutcome,
@@ -100,69 +103,70 @@ const selectedGroup = computed(() =>
 /** 选中时组表让出空间：最多露这么多行，其余滚动。组通常只有几个。 */
 const CAPPED_GROUP_ROWS = 5
 
-const groupColumns: Column[] = [
-  { key: 'name', label: '消费组', width: 220 },
-  { key: 'consumers', label: '消费者', width: 80, align: 'right' },
-  { key: 'pending', label: '待确认', width: 90, align: 'right' },
+/* 列定义带文案，写成 computed：切换语言时表头跟着变 */
+const groupColumns = computed<Column[]>(() => [
+  { key: 'name', label: t.streamGroups.columns.group, width: 220 },
+  { key: 'consumers', label: t.streamGroups.columns.consumers, width: 80, align: 'right' },
+  { key: 'pending', label: t.streamGroups.columns.pending, width: 90, align: 'right' },
   {
     key: 'entriesRead',
-    label: '已读条目',
+    label: t.streamGroups.columns.entriesRead,
     width: 100,
     align: 'right',
-    title: '这个组读过的条目数（entries-read）。回复里没有时显示 —',
+    title: t.streamGroups.columns.entriesReadTitle,
   },
   {
     key: 'lag',
-    label: '滞后',
+    label: t.streamGroups.columns.lag,
     width: 90,
     align: 'right',
-    title: '还没投递给这个组的条目数（lag）。服务端算不出（例如删过条目）或回复里没有时显示 —',
+    title: t.streamGroups.columns.lagTitle,
   },
-  { key: 'lastDeliveredId', label: '最后投递 ID', grow: true },
-]
+  { key: 'lastDeliveredId', label: t.streamGroups.columns.lastDeliveredId, grow: true },
+])
 
-const consumerColumns: Column[] = [
-  { key: 'name', label: '消费者', grow: true },
-  { key: 'pending', label: '待确认', width: 90, align: 'right' },
+const consumerColumns = computed<Column[]>(() => [
+  { key: 'name', label: t.streamGroups.columns.consumer, grow: true },
+  { key: 'pending', label: t.streamGroups.columns.pending, width: 90, align: 'right' },
   {
     key: 'idle',
-    label: '闲置',
+    label: t.streamGroups.columns.idle,
     width: 130,
     align: 'right',
-    title: '服务端的 idle 原值：新版本是距上次尝试读取或认领，老版本是距上次被投递',
+    title: t.streamGroups.columns.consumerIdleTitle,
   },
   {
     key: 'inactive',
-    label: '未活跃',
+    label: t.streamGroups.columns.inactive,
     width: 130,
     align: 'right',
-    title: '距上次成功读取或认领（inactive）。「从未」= 还没有成功过；回复里没有这一项时显示 —',
+    title: t.streamGroups.columns.inactiveTitle,
   },
   { key: 'actions', label: '', width: 68, align: 'right' },
-]
+])
 
-const pendingColumns: Column[] = [
+const pendingColumns = computed<Column[]>(() => [
   { key: 'id', label: 'ID', width: 200 },
-  { key: 'consumer', label: '持有者', grow: true },
+  { key: 'consumer', label: t.streamGroups.columns.owner, grow: true },
   {
     key: 'idle',
-    label: '闲置',
+    label: t.streamGroups.columns.idle,
     width: 130,
     align: 'right',
-    title: '距这条消息上次被投递或认领。被释放（XNACK）的写「可立即认领」',
+    title: t.streamGroups.columns.entryIdleTitle,
   },
-  { key: 'deliveries', label: '投递次数', width: 100, align: 'right' },
-]
+  { key: 'deliveries', label: t.streamGroups.columns.deliveries, width: 100, align: 'right' },
+])
 
 /* ── 详情：消费者与汇总 ───────────────────────────────── */
 
 type Loaded<T> = { status: 'loading' } | { status: 'ok'; value: T } | { status: 'error'; fault: AppFault }
 
 const segment = ref<'consumers' | 'pending'>('consumers')
-const segmentOptions = [
-  { value: 'consumers', label: '消费者' },
-  { value: 'pending', label: '待确认消息' },
-]
+const segmentOptions = computed(() => [
+  { value: 'consumers', label: t.streamGroups.panel.segmentConsumers },
+  { value: 'pending', label: t.streamGroups.panel.segmentPending },
+])
 
 const consumersState = shallowRef<Loaded<StreamConsumer[]>>({ status: 'loading' })
 const summaryState = shallowRef<Loaded<StreamPendingSummary>>({ status: 'loading' })
@@ -239,13 +243,13 @@ const ackDeleteBlocked = computed(() =>
  */
 function blockedNotes(entries: [label: string, reason: string | null][]): string[] {
   if (props.readonly) return []
-  return entries.flatMap(([label, reason]) => (reason ? [`「${label}」不可用：${reason}`] : []))
+  return entries.flatMap(([label, reason]) => (reason ? [t.streamGroups.panel.blocked(label, reason)] : []))
 }
-const headBlockedNotes = computed(() => blockedNotes([['认领闲置消息…', autoclaimBlocked.value]]))
+const headBlockedNotes = computed(() => blockedNotes([[t.streamGroups.panel.autoclaim, autoclaimBlocked.value]]))
 const bulkBlockedNotes = computed(() =>
   blockedNotes([
-    ['释放…', nackBlocked.value],
-    ['确认并删除…', ackDeleteBlocked.value],
+    [t.streamGroups.panel.nack, nackBlocked.value],
+    [t.streamGroups.panel.ackDelete, ackDeleteBlocked.value],
   ]),
 )
 const holderBase64 = computed(() => (holder.value === '' ? null : holder.value))
@@ -257,10 +261,10 @@ const holderBase64 = computed(() => (holder.value === '' ? null : holder.value))
 const holderOptions = computed(() => {
   const options = consumers.value.map((consumer) => ({
     value: base64Of(consumer.name),
-    label: `${textOf(consumer.name)}（${formatCount(consumer.pending)}）`,
+    label: t.streamGroups.panel.ownerOption(textOf(consumer.name), consumer.pending),
   }))
   if (holder.value !== '' && !options.some((option) => option.value === holder.value)) {
-    options.push({ value: holder.value, label: `${holderLabel.value}（已不存在）` })
+    options.push({ value: holder.value, label: t.streamGroups.panel.ownerGone(holderLabel.value) })
   }
   return options
 })
@@ -336,7 +340,7 @@ async function loadMorePending() {
     const fault = toFault(error)
     if (await handleGone(fault.code)) return
     // 不置 complete：「加载更多」留着可以重试
-    if (pendingRows.value.length) ui.notifyError(fault, '读取待确认消息失败')
+    if (pendingRows.value.length) ui.notifyError(fault, t.streamGroups.panel.loadPendingFailed)
     else pendingFault.value = fault
   } finally {
     if (mine === pendingEpoch) pendingLoading.value = false
@@ -405,7 +409,7 @@ async function handleGone(code: string, group: string | null = selectedKey.value
   if (group === null || selectedKey.value === group) clearSelection()
   const state = await props.reloadGroups()
   const keyGone = state.status === 'error' && state.fault.code === STREAM_KEY_MISSING
-  if (!keyGone) ui.notify('warn', '消费组已不存在，可能刚被别处删除', name || undefined)
+  if (!keyGone) ui.notify('warn', t.streamGroups.groupGone, name || undefined)
   return true
 }
 
@@ -456,7 +460,7 @@ async function reloadAfterWrite(group: string, name: string): Promise<boolean> {
     // 组表的 watch 可能已经回到未选中了
     if (selectedKey.value === group) clearSelection()
     // key 没了由 StreamViewer 发 vanished，这里不再多报一条
-    if (groupGone) ui.notify('warn', '消费组已不存在，可能刚被别处删除', name || undefined)
+    if (groupGone) ui.notify('warn', t.streamGroups.groupGone, name || undefined)
     return false
   }
   if (selectedKey.value === group) {
@@ -484,12 +488,15 @@ function isPartialFault(code: string): boolean {
 /** 确认框里的 ID 清单：几千个 ID 全列出来没人看，只列开头几个。 */
 function idsPreview(ids: string[]): string {
   const head = ids.slice(0, 5).join('  ')
-  return ids.length > 5 ? `${head}  …另 ${formatCount(ids.length - 5)} 条` : head
+  return ids.length > 5 ? t.streamGroups.idsPreview(head, ids.length - 5) : head
 }
 
-function tooMany(count: number, verb: string): boolean {
+/** 改 PEL 的四种操作，各有一句「一次最多…」。 */
+type PelWrite = keyof Messages['streamGroups']['panel']['tooMany']
+
+function tooMany(count: number, action: PelWrite): boolean {
   if (count <= MAX_PEL_WRITE_IDS) return false
-  ui.notify('warn', `一次最多${verb} ${formatCount(MAX_PEL_WRITE_IDS)} 条消息`, '请减少勾选。')
+  ui.notify('warn', t.streamGroups.panel.tooMany[action](MAX_PEL_WRITE_IDS), t.streamGroups.panel.tooManyDetail)
   return true
 }
 
@@ -504,18 +511,16 @@ async function ackChecked() {
   const name = selectedGroup.value ? textOf(selectedGroup.value.name) : ''
   if (props.readonly || acking.value || group === null) return
   const ids = checkedEntries.value.map((entry) => entry.id)
-  if (!ids.length || tooMany(ids.length, '确认')) return
+  if (!ids.length || tooMany(ids.length, 'ack')) return
 
   const mine = pendingEpoch
   acking.value = true
   try {
     const ok = await ui.confirm({
-      title: '确认消息（XACK）',
-      body:
-        `这 ${formatCount(ids.length)} 条消息会从消费组「${name}」的待确认列表移除，之后不会再投递给这个组的任何消费者，` +
-        '不可撤销。消息本身不删，仍留在 Stream 里。',
+      title: t.streamGroups.panel.ackConfirmTitle,
+      body: t.streamGroups.panel.ackConfirmBody(ids.length, name),
       detail: idsPreview(ids),
-      confirmText: `确认 ${formatCount(ids.length)} 条`,
+      confirmText: t.streamGroups.panel.ack(ids.length),
       danger: true,
     })
     if (!ok) return
@@ -526,7 +531,7 @@ async function ackChecked() {
     try {
       acked = await ackStreamPending(props.sessionId, props.keyName, group, ids)
     } catch (error) {
-      const fault = ui.notifyError(error, '确认失败')
+      const fault = ui.notifyError(error, t.streamGroups.panel.ackFailed)
       if (isPartialFault(fault.code)) wrote()
       // 分块发送可能中途失败（或第一块超时却已在服务端执行），PEL 里哪些还在说不准，整体重读
       if (!REJECTED_BEFORE_PEL_WRITE.has(fault.code)) await reloadAfterWrite(group, name)
@@ -535,7 +540,7 @@ async function ackChecked() {
     wrote()
     if (!(await reloadAfterWrite(group, name))) return
     const note = ackShortfallNote(ids.length - acked)
-    ui.notify(note ? 'warn' : 'ok', `已确认 ${formatCount(acked)} 条消息`, note ?? undefined)
+    ui.notify(note ? 'warn' : 'ok', t.streamGroups.panel.acked(acked), note ?? undefined)
   } finally {
     acking.value = false
   }
@@ -551,7 +556,7 @@ function openClaim() {
   const group = selectedGroup.value
   if (props.readonly || !group) return
   const entries = checkedEntries.value
-  if (!entries.length || tooMany(entries.length, '认领')) return
+  if (!entries.length || tooMany(entries.length, 'claim')) return
   claimTarget.value = { group, entries }
 }
 
@@ -562,7 +567,7 @@ async function onClaimed(ids: string[], consumer: string) {
   wrote()
   if (!(await reloadAfterWrite(base64Of(target.group.name), textOf(target.group.name)))) return
   const note = claimShortfallNote(target.entries.length - ids.length)
-  ui.notify(note ? 'warn' : 'ok', `已把 ${formatCount(ids.length)} 条消息认领给「${consumer}」`, note ?? undefined)
+  ui.notify(note ? 'warn' : 'ok', t.streamGroups.panel.claimed(ids.length, consumer), note ?? undefined)
 }
 
 /**
@@ -594,7 +599,7 @@ function openNack() {
   const group = selectedGroup.value
   if (props.readonly || nackBlocked.value || !group) return
   const entries = checkedEntries.value
-  if (!entries.length || tooMany(entries.length, '释放')) return
+  if (!entries.length || tooMany(entries.length, 'nack')) return
   nackTarget.value = { group, entries }
 }
 
@@ -606,9 +611,7 @@ async function onNacked(released: number, mode: StreamNackMode) {
   if (!(await reloadAfterWrite(base64Of(target.group.name), textOf(target.group.name)))) return
   const note = nackShortfallNote(target.entries.length - released)
   const title =
-    mode === 'fatal'
-      ? `已把 ${formatCount(released)} 条消息标记为永久失败`
-      : `已释放 ${formatCount(released)} 条消息`
+    mode === 'fatal' ? t.streamGroups.panel.markedFatal(released) : t.streamGroups.panel.released(released)
   ui.notify(note ? 'warn' : 'ok', title, note ?? undefined)
 }
 
@@ -629,7 +632,7 @@ function onNackFailed(fault: AppFault) {
     return
   }
   if (isPartialFault(fault.code)) wrote()
-  ui.notify('danger', '释放没有全部完成，已重新加载待确认消息', fault.text)
+  ui.notify('danger', t.streamGroups.panel.nackIncomplete, fault.text)
   void reloadAfterWrite(group, name)
 }
 
@@ -644,7 +647,7 @@ function openAckDelete() {
   const group = selectedGroup.value
   if (props.readonly || ackDeleteBlocked.value || !group) return
   const entries = checkedEntries.value
-  if (!entries.length || tooMany(entries.length, '确认并删除')) return
+  if (!entries.length || tooMany(entries.length, 'ackDelete')) return
   ackDeleteTarget.value = { group, entries, otherGroups: Math.max(0, groups.value.length - 1) }
 }
 
@@ -714,7 +717,7 @@ async function onCreated(group: string) {
   const state = await props.reloadGroups()
   const created = state.status === 'ok' ? groupNamed(state.groups, group) : null
   if (created) selectGroup(group)
-  ui.notify('ok', '已新建消费组', created ? textOf(created.name) : undefined)
+  ui.notify('ok', t.streamGroups.panel.created, created ? textOf(created.name) : undefined)
 }
 
 /** 对话框里已经写出了错误；这里只管失效与重读。 */
@@ -738,7 +741,7 @@ async function freshGroup(group: string, name: string): Promise<StreamGroup | nu
   if (state.status !== 'ok') {
     // key 没了由 StreamViewer 发 vanished
     if (state.status === 'error' && state.fault.code !== STREAM_KEY_MISSING) {
-      ui.notifyError(state.fault, '读取消费组失败')
+      ui.notifyError(state.fault, t.streamGroups.panel.loadGroupsFailed)
     }
     return null
   }
@@ -746,7 +749,7 @@ async function freshGroup(group: string, name: string): Promise<StreamGroup | nu
   if (!found) {
     // 组表的 watch 可能已经回到未选中了
     if (selectedKey.value === group) clearSelection()
-    ui.notify('warn', '消费组已不存在，可能刚被别处删除', name || undefined)
+    ui.notify('warn', t.streamGroups.groupGone, name || undefined)
   }
   return found
 }
@@ -782,8 +785,15 @@ async function onSetIdDone(position: string) {
   wrote()
   const name = textOf(target.name)
   if (!(await reloadAfterWrite(base64Of(target.name), name))) return
-  const where = position === '$' ? '末尾' : position === '0' ? '开头' : position
-  ui.notify('ok', `已把消费组「${name}」的读取位置设为${where}`)
+  const panel = t.streamGroups.panel
+  ui.notify(
+    'ok',
+    position === '$'
+      ? panel.setIdToTail(name)
+      : position === '0'
+        ? panel.setIdToHead(name)
+        : panel.setIdToId(name, position),
+  )
 }
 
 async function onSetIdFailed(code: string) {
@@ -809,16 +819,13 @@ async function destroySelected() {
   try {
     const fresh = await freshGroup(group, name)
     if (!fresh) return
-    const pending =
-      fresh.pending > 0
-        ? `它此刻有 ${formatCount(fresh.pending)} 条待确认消息，会随组一起丢弃，之后不会再投递给任何消费者。`
-        : '它此刻没有待确认消息。'
     const ok = await ui.confirm({
-      title: '删除消费组',
+      title: t.streamGroups.panel.destroy,
       body:
-        `消费组「${name}」会连同它的 ${formatCount(fresh.consumers)} 个消费者与待确认列表一起删除，不可撤销。` +
-        `${pending}消息本身不删，仍留在 Stream 里。`,
-      confirmText: '删除消费组',
+        fresh.pending > 0
+          ? t.streamGroups.panel.destroyBodyPending(name, fresh.consumers, fresh.pending)
+          : t.streamGroups.panel.destroyBody(name, fresh.consumers),
+      confirmText: t.streamGroups.panel.destroy,
       danger: true,
     })
     if (!ok) return
@@ -827,15 +834,15 @@ async function destroySelected() {
     try {
       existed = await destroyStreamGroup(props.sessionId, props.keyName, group)
     } catch (error) {
-      await groupWriteFailed(error, '删除消费组失败', group, name)
+      await groupWriteFailed(error, t.streamGroups.panel.destroyFailed, group, name)
       return
     }
     if (existed) wrote()
     if (selectedKey.value === group) clearSelection()
     await props.reloadGroups()
     // 组已经不在时服务端回 0 而不报错
-    if (existed) ui.notify('ok', '已删除消费组', name || undefined)
-    else ui.notify('warn', '消费组已不存在，可能刚被别处删除', name || undefined)
+    if (existed) ui.notify('ok', t.streamGroups.panel.destroyed, name || undefined)
+    else ui.notify('warn', t.streamGroups.groupGone, name || undefined)
   } finally {
     groupBusy.value = false
   }
@@ -861,7 +868,7 @@ async function deleteConsumer(row: StreamConsumer) {
       fresh = await getStreamConsumers(props.sessionId, props.keyName, group)
     } catch (error) {
       const fault = toFault(error)
-      if (!(await handleGone(fault.code, group, groupName))) ui.notifyError(fault, '读取消费者失败')
+      if (!(await handleGone(fault.code, group, groupName))) ui.notifyError(fault, t.streamGroups.panel.loadConsumersFailed)
       return
     }
     // 等待期间换了组或刷新过：表上已经不是点的那一行了
@@ -869,28 +876,25 @@ async function deleteConsumer(row: StreamConsumer) {
     consumersState.value = { status: 'ok', value: fresh }
     const current = fresh.find((candidate) => base64Of(candidate.name) === consumer)
     if (!current) {
-      ui.notify('warn', '消费者已不存在，可能刚被别处删除', label)
+      ui.notify('warn', t.streamGroups.consumerGone, label)
       await reloadAfterWrite(group, groupName)
       return
     }
 
     if (current.pending > 0 || settings.state.confirmDelete) {
-      const held = formatCount(current.pending)
+      const held = current.pending
       const ok = await ui.confirm(
-        current.pending > 0
+        held > 0
           ? {
-              title: '删除消费者',
-              body:
-                `消费者「${label}」此刻持有 ${held} 条待确认消息。删除它会把这些消息直接从待确认列表抹掉，` +
-                '不转给别的消费者，之后不会再投递给这个组的任何消费者，不可撤销。' +
-                '要保留它们，先点这一行的「查看持有的消息」，勾选后认领给别的消费者。',
-              confirmText: `删除并丢弃 ${held} 条待确认`,
+              title: t.streamGroups.panel.deleteConsumer,
+              body: t.streamGroups.panel.deleteConsumerBodyPending(label, held),
+              confirmText: t.streamGroups.panel.deleteConsumerConfirmPending(held),
               danger: true,
             }
           : {
-              title: '删除消费者',
-              body: `消费者「${label}」没有待确认消息，删除后从这个组的消费者列表里移除。`,
-              confirmText: '删除',
+              title: t.streamGroups.panel.deleteConsumer,
+              body: t.streamGroups.panel.deleteConsumerBody(label),
+              confirmText: t.common.delete,
               danger: true,
             },
       )
@@ -901,17 +905,18 @@ async function deleteConsumer(row: StreamConsumer) {
     try {
       dropped = await deleteStreamConsumer(props.sessionId, props.keyName, group, consumer)
     } catch (error) {
-      await groupWriteFailed(error, '删除消费者失败', group, groupName)
+      await groupWriteFailed(error, t.streamGroups.panel.deleteConsumerFailed, group, groupName)
       return
     }
     wrote()
     if (!(await reloadAfterWrite(group, groupName))) return
     // 比确认时读到的多：这期间它又被投递了消息，用户没看到这个数
     const more = dropped > current.pending
+    const panel = t.streamGroups.panel
     ui.notify(
       more ? 'warn' : 'ok',
-      `已删除消费者「${label}」`,
-      dropped > 0 ? `随之丢弃 ${formatCount(dropped)} 条待确认消息${more ? '（比删除前读到的多，这期间它又被投递了消息）' : ''}` : undefined,
+      panel.consumerDeleted(label),
+      dropped > 0 ? (more ? panel.droppedMore(dropped) : panel.dropped(dropped)) : undefined,
     )
   } finally {
     consumerBusy.value = false
@@ -937,35 +942,35 @@ const cappedGroupsHeight = computed(
   <div class="sg-panel">
     <div class="toolbar">
       <span v-if="groupsState.status === 'ok' && groups.length && !selectedGroup" class="muted" style="font-size: var(--fs-11)">
-        点选一个消费组，查看它的消费者与待确认消息
+        {{ t.streamGroups.panel.pickHint }}
       </span>
       <span class="spacer" />
-      <Btn size="sm" :icon="refreshing ? 'loader' : 'refresh'" :disabled="refreshing" @click="refresh">刷新</Btn>
+      <Btn size="sm" :icon="refreshing ? 'loader' : 'refresh'" :disabled="refreshing" @click="refresh">{{ t.common.refresh }}</Btn>
       <!-- 写入口与条目页一致：只读会话下置灰并说明，不隐藏 -->
       <Btn
         size="sm"
         icon="plus"
         :disabled="readonly"
-        :title="readonly ? '该连接为只读模式' : undefined"
+        :title="readonly ? t.streamGroups.readonlyHint : undefined"
         @click="createOpen = true"
       >
-        新建消费组…
+        {{ t.streamGroups.panel.create }}
       </Btn>
     </div>
 
     <div v-if="groupsState.status === 'loading'" class="emptyline">
       <Icon name="loader" :size="16" />
-      <span>正在读取消费组…</span>
+      <span>{{ t.streamGroups.panel.loadingGroups }}</span>
     </div>
     <!-- 读不到不等于没有：条目页删除前的警告也据此改口，见 StreamViewer 的 pendingWarning -->
     <div v-else-if="groupsState.status === 'error'" class="emptyline">
       <Icon name="alert-circle" :size="16" />
-      <span>消费组信息读取失败</span>
+      <span>{{ t.streamGroups.panel.groupsFailed }}</span>
       <span class="stream-groups-error selectable">{{ groupsState.fault.text }}</span>
     </div>
     <div v-else-if="!groups.length" class="emptyline">
       <Icon name="bell" :size="16" />
-      <span>这个 Stream 没有消费组</span>
+      <span>{{ t.streamGroups.panel.noGroups }}</span>
     </div>
 
     <template v-else>
@@ -1000,41 +1005,53 @@ const cappedGroupsHeight = computed(
           <Seg v-model="segment" :options="segmentOptions" />
           <!-- XPENDING 汇总：整个组的 PEL，不随下面的筛选变 -->
           <span class="sg-summary num">
-            <template v-if="summaryState.status === 'loading'">正在读取待确认汇总…</template>
+            <template v-if="summaryState.status === 'loading'">{{ t.streamGroups.panel.summaryLoading }}</template>
             <template v-else-if="summaryState.status === 'error'">
-              <span :title="summaryState.fault.text">待确认汇总读取失败</span>
+              <span :title="summaryState.fault.text">{{ t.streamGroups.panel.summaryFailed }}</span>
             </template>
-            <template v-else-if="summaryState.value.count === 0">没有待确认消息</template>
-            <template v-else>
-              待确认共 {{ formatCount(summaryState.value.count) }} 条，ID 范围
-              <span class="sg-data">{{ summaryState.value.minId }}</span> …
-              <span class="sg-data">{{ summaryState.value.maxId }}</span>
-            </template>
+            <template v-else-if="summaryState.value.count === 0">{{ t.streamGroups.noPending }}</template>
+            <!-- count > 0 时两端 ID 总是有的；null 只出现在空 PEL -->
+            <StreamGroupsMarkup
+              v-else
+              :text="
+                t.streamGroups.panel.summary(
+                  summaryState.value.count,
+                  summaryState.value.minId ?? '',
+                  summaryState.value.maxId ?? '',
+                )
+              "
+              code-class="sg-data"
+            />
           </span>
           <span class="spacer" />
           <!-- 组级操作。入口是普通样式，危险色留给确认框里真正执行的按钮。
                能力不可用时置灰，原因原样用后端的 reason；title 挂在外层，禁用的按钮收不到悬停 -->
-          <span class="sg-gate" :title="readonly ? '该连接为只读模式' : (autoclaimBlocked ?? '按闲置时间把整个组的待确认消息转给一个消费者')">
-            <Btn size="sm" :disabled="readonly || !!autoclaimBlocked" @click="openAutoclaim">认领闲置消息…</Btn>
+          <span
+            class="sg-gate"
+            :title="readonly ? t.streamGroups.readonlyHint : (autoclaimBlocked ?? t.streamGroups.panel.autoclaimTitle)"
+          >
+            <Btn size="sm" :disabled="readonly || !!autoclaimBlocked" @click="openAutoclaim">
+              {{ t.streamGroups.panel.autoclaim }}
+            </Btn>
           </span>
           <Btn
             size="sm"
             :disabled="readonly || groupBusy"
-            :title="readonly ? '该连接为只读模式' : '改这个组接下来从哪条消息开始收'"
+            :title="readonly ? t.streamGroups.readonlyHint : t.streamGroups.panel.setIdTitle"
             @click="openSetId"
           >
-            设置读取位置…
+            {{ t.streamGroups.panel.setId }}
           </Btn>
           <Btn
             size="sm"
             icon="trash"
             :disabled="readonly || groupBusy"
-            :title="readonly ? '该连接为只读模式' : undefined"
+            :title="readonly ? t.streamGroups.readonlyHint : undefined"
             @click="destroySelected"
           >
-            删除消费组
+            {{ t.streamGroups.panel.destroy }}
           </Btn>
-          <Btn size="sm" variant="ghost" icon="x" icon-only title="收起详情" @click="clearSelection" />
+          <Btn size="sm" variant="ghost" icon="x" icon-only :title="t.streamGroups.panel.collapse" @click="clearSelection" />
         </div>
         <div v-if="headBlockedNotes.length" class="blocked-notes is-head">
           <span v-for="note in headBlockedNotes" :key="note">{{ note }}</span>
@@ -1044,16 +1061,16 @@ const cappedGroupsHeight = computed(
         <template v-if="segment === 'consumers'">
           <div v-if="consumersState.status === 'loading'" class="emptyline">
             <Icon name="loader" :size="16" />
-            <span>正在读取消费者…</span>
+            <span>{{ t.streamGroups.panel.loadingConsumers }}</span>
           </div>
           <div v-else-if="consumersState.status === 'error'" class="emptyline">
             <Icon name="alert-circle" :size="16" />
-            <span>消费者读取失败</span>
+            <span>{{ t.streamGroups.panel.consumersFailed }}</span>
             <span class="stream-groups-error selectable">{{ consumersState.fault.text }}</span>
           </div>
           <div v-else-if="!consumers.length" class="emptyline">
             <Icon name="list" :size="16" />
-            <span>这个组还没有消费者</span>
+            <span>{{ t.streamGroups.noConsumers }}</span>
           </div>
           <VirtualTable
             v-else
@@ -1083,7 +1100,7 @@ const cappedGroupsHeight = computed(
                   size="sm"
                   icon="filter"
                   icon-only
-                  title="查看持有的消息"
+                  :title="t.streamGroups.panel.showOwned"
                   @click.stop="showHeld(row)"
                 />
                 <Btn
@@ -1092,7 +1109,7 @@ const cappedGroupsHeight = computed(
                   icon="trash"
                   icon-only
                   :disabled="readonly || consumerBusy"
-                  :title="readonly ? '该连接为只读模式' : '删除消费者'"
+                  :title="readonly ? t.streamGroups.readonlyHint : t.streamGroups.panel.deleteConsumer"
                   @click.stop="deleteConsumer(row)"
                 />
               </span>
@@ -1103,16 +1120,16 @@ const cappedGroupsHeight = computed(
         <!-- 待确认消息 -->
         <template v-else>
           <div class="toolbar">
-            <span class="sg-label">持有者</span>
+            <span class="sg-label">{{ t.streamGroups.columns.owner }}</span>
             <div class="select">
               <select
                 class="input sg-holder"
                 :class="{ mono: holder !== '' }"
                 :value="holder"
-                aria-label="按持有者筛选"
+                :aria-label="t.streamGroups.panel.ownerFilter"
                 @change="pickHolder(($event.target as HTMLSelectElement).value)"
               >
-                <option value="">全部</option>
+                <option value="">{{ t.streamGroups.panel.ownerAll }}</option>
                 <option v-for="option in holderOptions" :key="option.value" :value="option.value">
                   {{ option.label }}
                 </option>
@@ -1120,33 +1137,41 @@ const cappedGroupsHeight = computed(
               <span class="caret"><Icon name="chevron-down" :size="12" /></span>
             </div>
             <span class="sg-idle">
-              <span class="sg-label">闲置至少</span>
+              <span class="sg-label">{{ t.streamGroups.panel.idleAtLeast }}</span>
               <input
                 v-model.lazy="idleText"
                 class="input w-64 num"
                 :class="{ 'is-invalid': !idleFilter.ok }"
                 inputmode="numeric"
-                placeholder="不限"
-                aria-label="最小闲置时间"
+                :placeholder="t.streamGroups.panel.idleAny"
+                :aria-label="t.streamGroups.panel.minIdle"
               />
               <span class="select">
-                <select v-model.number="idleUnit" class="input w-64" aria-label="闲置时间单位">
-                  <option v-for="unit in IDLE_UNITS" :key="unit.value" :value="unit.value">{{ unit.label }}</option>
+                <select v-model.number="idleUnit" class="input w-64" :aria-label="t.streamGroups.panel.idleUnit">
+                  <option v-for="unit in IDLE_UNITS" :key="unit.value" :value="unit.value">{{ unit.label() }}</option>
                 </select>
                 <span class="caret"><Icon name="chevron-down" :size="12" /></span>
               </span>
             </span>
             <!-- 不合法时不重读，说清表里实际是什么筛选 -->
             <span v-if="!idleFilter.ok" class="sg-idle-err" role="alert">
-              {{ idleFilter.reason }}，表里仍是{{ minIdleMs === null ? '未按闲置筛选' : `闲置至少 ${formatDuration(minIdleMs)}` }}的结果
+              {{
+                minIdleMs === null
+                  ? t.streamGroups.panel.idleInvalidUnfiltered(idleFilter.reason)
+                  : t.streamGroups.panel.idleInvalidKept(idleFilter.reason, formatDuration(minIdleMs))
+              }}
             </span>
             <span class="spacer" />
+            <!-- 有总数与「已查到」不会同时出现：按闲置筛选时没有总数（pendingTotal） -->
             <span class="muted num" style="font-size: var(--fs-11)">
-              已加载 {{ formatCount(pendingRows.length) }}<template v-if="total !== null"> / 共 {{ formatCount(total) }}</template>
+              <template v-if="total !== null">{{ t.streamGroups.panel.loadedOfTotal(pendingRows.length, total) }}</template>
               <!-- 按闲置筛选时一次只扫有限的行数，没读完的话说出扫到了哪里 -->
-              <template v-if="minIdleMs !== null && !pendingComplete && pendingNext !== null">
-                ，已查到 <span class="sg-data">{{ pendingNext }}</span>
-              </template>
+              <StreamGroupsMarkup
+                v-else-if="minIdleMs !== null && !pendingComplete && pendingNext !== null"
+                :text="t.streamGroups.panel.loadedScanned(pendingRows.length, pendingNext)"
+                code-class="sg-data"
+              />
+              <template v-else>{{ t.streamGroups.panel.loaded(pendingRows.length) }}</template>
             </span>
             <Btn
               v-if="!pendingComplete && !pendingFault"
@@ -1155,29 +1180,29 @@ const cappedGroupsHeight = computed(
               :disabled="pendingLoading"
               @click="loadMorePending"
             >
-              {{ pendingLoading ? '加载中…' : '加载更多' }}
+              {{ pendingLoading ? t.common.loading : t.common.loadMore }}
             </Btn>
           </div>
 
           <div v-if="pendingFault" class="emptyline">
             <Icon name="alert-circle" :size="16" />
-            <span>待确认消息读取失败</span>
+            <span>{{ t.streamGroups.panel.pendingFailed }}</span>
             <span class="stream-groups-error selectable">{{ pendingFault.text }}</span>
-            <Btn size="sm" icon="refresh" @click="resetPending">重试</Btn>
+            <Btn size="sm" icon="refresh" @click="resetPending">{{ t.common.retry }}</Btn>
           </div>
           <div v-else-if="pendingComplete && !pendingRows.length" class="emptyline">
             <Icon name="circle-check" :size="16" />
-            <span>{{ filtered ? '没有符合筛选的待确认消息' : '没有待确认消息' }}</span>
+            <span>{{ filtered ? t.streamGroups.panel.noMatchingPending : t.streamGroups.noPending }}</span>
           </div>
           <div v-else-if="pendingLoading && !pendingRows.length" class="emptyline">
             <Icon name="loader" :size="16" />
-            <span>正在读取待确认消息…</span>
+            <span>{{ t.streamGroups.panel.loadingPending }}</span>
           </div>
           <!-- 按闲置筛选、满足条件的稀疏：这一次扫到上限还没找到。没读完，不能说「没有」 -->
           <div v-else-if="!pendingComplete && !pendingRows.length && pendingNext !== null" class="emptyline">
             <Icon name="search" :size="16" />
-            <span>查到 <span class="sg-data">{{ pendingNext }}</span> 为止，还没有符合筛选的待确认消息</span>
-            <Btn size="sm" icon="chevron-down" @click="loadMorePending">继续查找</Btn>
+            <span><StreamGroupsMarkup :text="t.streamGroups.panel.scannedNoMatch(pendingNext)" code-class="sg-data" /></span>
+            <Btn size="sm" icon="chevron-down" @click="loadMorePending">{{ t.streamGroups.panel.keepSearching }}</Btn>
           </div>
           <!-- 勾选按 key-browser「多选」：复选框独占选择，这张表没有当前行 -->
           <VirtualTable
@@ -1192,19 +1217,21 @@ const cappedGroupsHeight = computed(
             <template #id="{ row }"><span class="k">{{ row.id }}</span></template>
             <!-- 被 XNACK 释放的：持有者是空串、闲置是 -1，说状态而不是显示一个空名字和「0 毫秒」 -->
             <template #consumer="{ row }">
-              <span v-if="isReleasedEntry(row) && textOf(row.consumer) === ''" class="sg-reading is-dim">无持有者（已释放）</span>
+              <span v-if="isReleasedEntry(row) && textOf(row.consumer) === ''" class="sg-reading is-dim">
+                {{ t.streamGroups.panel.releasedOwner }}
+              </span>
               <span v-else class="v">{{ textOf(row.consumer) }}</span>
             </template>
             <template #idle="{ row }">
-              <span v-if="isReleasedEntry(row)" class="sg-reading is-dim" title="最后投递时间被置 0：任何认领都能立刻拿到它">
-                可立即认领
+              <span v-if="isReleasedEntry(row)" class="sg-reading is-dim" :title="t.streamGroups.panel.claimableNowTitle">
+                {{ t.streamGroups.panel.claimableNow }}
               </span>
               <span v-else class="sg-reading num">{{ formatDuration(row.idleMs) }}</span>
             </template>
             <template #deliveries="{ row }">
               <!-- XNACK FATAL 的标记是 LLONG_MAX，到 JS 已经失真：说状态，不显示一个错的数字 -->
-              <span v-if="isFatalDeliveries(row.deliveries)" class="sg-fatal" title="已被标记为永久失败（XNACK FATAL）">
-                永久失败
+              <span v-if="isFatalDeliveries(row.deliveries)" class="sg-fatal" :title="t.streamGroups.panel.fatalTitle">
+                {{ t.streamGroups.panel.fatal }}
               </span>
               <span v-else class="v num">{{ formatCount(row.deliveries) }}</span>
             </template>
@@ -1212,27 +1239,29 @@ const cappedGroupsHeight = computed(
 
           <!-- 同条目页的删除勾选：插在表格下方，不是浮层。只读会话下勾选照常可用，只有写按钮置灰 -->
           <div v-if="checked.size" class="dt-bulkbar">
-            <span class="count">已选 <b>{{ formatCount(checked.size) }}</b> 条</span>
-            <span class="scope">仅限已加载的 {{ formatCount(pendingRows.length) }} 条</span>
+            <span class="count"><StreamGroupsMarkup :text="t.streamGroups.panel.checked(checked.size)" /></span>
+            <span class="scope">{{ t.streamGroups.panel.loadedScope(pendingRows.length) }}</span>
             <span class="spacer" />
             <Btn
               size="sm"
               :disabled="readonly || acking"
-              :title="readonly ? '该连接为只读模式' : undefined"
+              :title="readonly ? t.streamGroups.readonlyHint : undefined"
               @click="openClaim"
             >
-              认领给…
+              {{ t.streamGroups.panel.claim }}
             </Btn>
-            <span class="sg-gate" :title="readonly ? '该连接为只读模式' : (nackBlocked ?? undefined)">
-              <Btn size="sm" :disabled="readonly || acking || !!nackBlocked" @click="openNack">释放…</Btn>
+            <span class="sg-gate" :title="readonly ? t.streamGroups.readonlyHint : (nackBlocked ?? undefined)">
+              <Btn size="sm" :disabled="readonly || acking || !!nackBlocked" @click="openNack">
+                {{ t.streamGroups.panel.nack }}
+              </Btn>
             </span>
             <!-- 入口是普通样式，危险色留给对话框里真正执行的按钮，同「释放…」 -->
             <span
               class="sg-gate"
-              :title="readonly ? '该连接为只读模式' : (ackDeleteBlocked ?? '确认这些消息，并按策略删除 Stream 里的条目')"
+              :title="readonly ? t.streamGroups.readonlyHint : (ackDeleteBlocked ?? t.streamGroups.panel.ackDeleteTitle)"
             >
               <Btn size="sm" icon="trash" :disabled="readonly || acking || !!ackDeleteBlocked" @click="openAckDelete">
-                确认并删除…
+                {{ t.streamGroups.panel.ackDelete }}
               </Btn>
             </span>
             <Btn
@@ -1240,12 +1269,12 @@ const cappedGroupsHeight = computed(
               variant="dangerSolid"
               :icon="acking ? 'loader' : 'check'"
               :disabled="readonly || acking"
-              :title="readonly ? '该连接为只读模式' : undefined"
+              :title="readonly ? t.streamGroups.readonlyHint : undefined"
               @click="ackChecked"
             >
-              <span class="num">确认 {{ formatCount(checked.size) }} 条</span>
+              <span class="num">{{ t.streamGroups.panel.ack(checked.size) }}</span>
             </Btn>
-            <Btn size="sm" variant="ghost" @click="checked = new Set()">取消选择</Btn>
+            <Btn size="sm" variant="ghost" @click="checked = new Set()">{{ t.common.clearSelection }}</Btn>
           </div>
           <div v-if="checked.size && bulkBlockedNotes.length" class="blocked-notes">
             <span v-for="note in bulkBlockedNotes" :key="note">{{ note }}</span>

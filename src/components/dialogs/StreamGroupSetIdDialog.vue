@@ -4,9 +4,10 @@ import { computed, ref } from 'vue'
 import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
+import StreamGroupsMarkup from './StreamGroupsMarkup.vue'
 import { setStreamGroupId } from '@/api/redis'
 import { toFault } from '@/api/invoke'
-import { formatCount } from '@/lib/format'
+import { t } from '@/i18n'
 import { base64Of, textOf } from '@/lib/redisText'
 import { positionArg, readPositionEffect, type GroupPosition } from '@/lib/streamGroups'
 import { parseStreamId } from '@/lib/streamWrite'
@@ -55,12 +56,16 @@ const canSubmit = computed(() => !busy.value && position.value !== null && effec
 const skips = computed(() => effect.value === 'forward' || effect.value === 'tail')
 
 const submitLabel = computed(() => {
-  if (busy.value) return '设置中…'
-  if (effect.value === 'back') return '往回调，重新投递'
-  if (effect.value === 'forward') return '往前调，跳过这些消息'
-  if (effect.value === 'tail') return '跳到末尾'
-  return '设置读取位置'
+  const text = t.streamGroups.setId
+  if (busy.value) return text.setting
+  if (effect.value === 'back') return text.submitBack
+  if (effect.value === 'forward') return text.submitForward
+  if (effect.value === 'tail') return text.submitTail
+  return text.title
 })
+
+/** 新位置的参数形态（`0` / `$` / ID），后果的句子里要写出来。 */
+const targetArg = computed(() => (position.value ? positionArg(position.value) : ''))
 
 const preview = computed(
   () => `XGROUP SETID <key> ${textOf(props.group.name)} ${position.value ? positionArg(position.value) : '…'}`,
@@ -86,46 +91,46 @@ async function submit() {
 </script>
 
 <template>
-  <Dlg v-model:open="open" title="设置读取位置" :description="scopeLabel" :width="540" :busy="busy">
+  <Dlg v-model:open="open" :title="t.streamGroups.setId.title" :description="scopeLabel" :width="540" :busy="busy">
     <div class="form">
       <fieldset class="keywrite-fieldset" :disabled="busy">
         <div class="form-sec">
-          <div class="cap">目标</div>
+          <div class="cap">{{ t.streamGroups.form.target }}</div>
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
               <span class="keywrite-key mono selectable">{{ keyLabel(keyName) }}</span>
-              <span v-if="isBinaryKey(keyName)" class="key-bin">二进制</span>
+              <span v-if="isBinaryKey(keyName)" class="key-bin">{{ t.common.binary }}</span>
             </div>
           </div>
           <div class="field">
-            <label>消费组</label>
+            <label>{{ t.streamGroups.form.group }}</label>
             <div class="field-ctl">
               <span class="keywrite-key mono selectable">{{ textOf(group.name) }}</span>
             </div>
           </div>
           <div class="field">
-            <label>当前位置</label>
+            <label>{{ t.streamGroups.setId.current }}</label>
             <div class="field-ctl">
               <span class="mono selectable">{{ current }}</span>
-              <span v-if="group.lag !== null" class="muted num">（滞后 {{ formatCount(group.lag) }} 条）</span>
+              <span v-if="group.lag !== null" class="muted num">{{ t.streamGroups.setId.currentLag(group.lag) }}</span>
             </div>
-            <span class="field-hint">最后一次投递给这个组的消息 ID（last-delivered-id），组接下来从它之后开始收</span>
+            <span class="field-hint">{{ t.streamGroups.setId.currentHint }}</span>
           </div>
         </div>
 
         <div class="form-sec">
-          <div class="cap">新位置</div>
+          <div class="cap">{{ t.streamGroups.setId.target }}</div>
 
           <label class="pop-opt">
-            <button type="button" class="radio" :class="{ on: target === 'id' }" :aria-pressed="target === 'id'" aria-label="指定 ID" @click="target = 'id'" />
-            <span>指定 ID</span>
+            <button type="button" class="radio" :class="{ on: target === 'id' }" :aria-pressed="target === 'id'" :aria-label="t.streamGroups.setId.id" @click="target = 'id'" />
+            <span>{{ t.streamGroups.setId.id }}</span>
             <input
               v-model="idText"
               class="input mono num grow"
               spellcheck="false"
-              placeholder="<毫秒>-<序号>"
-              aria-label="新的读取位置"
+              :placeholder="t.streamGroups.form.idPlaceholder"
+              :aria-label="t.streamGroups.setId.idInput"
               @focus="target = 'id'"
               @input="error = ''"
             />
@@ -133,42 +138,42 @@ async function submit() {
           <p v-if="target === 'id' && !parsedId.ok" class="streamtrim-note is-err">{{ parsedId.reason }}</p>
 
           <label class="pop-opt">
-            <button type="button" class="radio" :class="{ on: target === 'head' }" :aria-pressed="target === 'head'" aria-label="回到开头" @click="target = 'head'" />
-            <span>回到开头（<span class="mono">0</span>）</span>
+            <button type="button" class="radio" :class="{ on: target === 'head' }" :aria-pressed="target === 'head'" :aria-label="t.streamGroups.setId.head" @click="target = 'head'" />
+            <span><StreamGroupsMarkup :text="t.streamGroups.setId.headOption" /></span>
           </label>
 
           <label class="pop-opt">
-            <button type="button" class="radio" :class="{ on: target === 'tail' }" :aria-pressed="target === 'tail'" aria-label="跳到末尾" @click="target = 'tail'" />
-            <span>跳到末尾（<span class="mono">$</span>）</span>
+            <button type="button" class="radio" :class="{ on: target === 'tail' }" :aria-pressed="target === 'tail'" :aria-label="t.streamGroups.setId.tail" @click="target = 'tail'" />
+            <span><StreamGroupsMarkup :text="t.streamGroups.setId.tailOption" /></span>
           </label>
         </div>
 
         <div class="form-sec">
-          <div class="cap">后果</div>
+          <div class="cap">{{ t.streamGroups.setId.effect }}</div>
           <p class="streamgroup-effect">
-            <template v-if="effect === null">填好新位置后在这里说明会发生什么。</template>
-            <template v-else-if="effect === 'same'">与当前位置相同，不会有变化。</template>
-            <template v-else-if="effect === 'back' && target === 'head'">
-              ID 不大于 <span class="mono">{{ current }}</span> 的消息会重新投递给这个组。
-            </template>
-            <template v-else-if="effect === 'back'">
-              ID 大于 <span class="mono">{{ position && positionArg(position) }}</span>、不大于
-              <span class="mono">{{ current }}</span> 的消息会重新投递给这个组。
-            </template>
-            <template v-else-if="effect === 'forward'">
-              ID 大于 <span class="mono">{{ current }}</span>、不大于
-              <span class="mono">{{ position && positionArg(position) }}</span> 的消息，这个组再也收不到。
-            </template>
+            <template v-if="effect === null">{{ t.streamGroups.setId.effectNone }}</template>
+            <template v-else-if="effect === 'same'">{{ t.streamGroups.setId.effectSame }}</template>
+            <StreamGroupsMarkup
+              v-else-if="effect === 'back' && target === 'head'"
+              :text="t.streamGroups.setId.effectBackToHead(current)"
+            />
+            <StreamGroupsMarkup v-else-if="effect === 'back'" :text="t.streamGroups.setId.effectBack(targetArg, current)" />
+            <StreamGroupsMarkup
+              v-else-if="effect === 'forward'"
+              :text="t.streamGroups.setId.effectForward(current, targetArg)"
+            />
             <template v-else-if="effect === 'tail'">
-              还没投递给这个组的消息全部跳过，这个组再也收不到，之后只收新消息。
-              <template v-if="group.lag !== null">打开时滞后 <b class="num">{{ formatCount(group.lag) }}</b> 条。</template>
+              {{ t.streamGroups.setId.effectTail }}
+              <StreamGroupsMarkup
+                v-if="group.lag !== null"
+                :text="t.streamGroups.setId.effectTailLag(group.lag)"
+                bold-class="num"
+              />
             </template>
-            <template v-else>当前位置认不出来，无法判断方向。</template>
+            <template v-else>{{ t.streamGroups.setId.effectUnknown }}</template>
           </p>
-          <p v-if="effect === 'back'" class="streamgroup-effect">
-            其中还在待确认列表里的，被重新读到时转给读到它的消费者，投递次数重置为 1。
-          </p>
-          <p class="streamgroup-effect">不改动待确认列表：已投递、未确认的消息照旧留在原持有者手里。</p>
+          <p v-if="effect === 'back'" class="streamgroup-effect">{{ t.streamGroups.setId.redeliverNote }}</p>
+          <p class="streamgroup-effect">{{ t.streamGroups.setId.pendingUntouched }}</p>
         </div>
       </fieldset>
 
@@ -180,11 +185,11 @@ async function submit() {
 
     <template #footer>
       <div class="bulk-note">
-        <span>只改这个组下一次从哪里读</span>
+        <span>{{ t.streamGroups.setId.footer }}</span>
         <span class="bulk-cmd mono">{{ preview }}</span>
       </div>
       <span class="spacer" />
-      <Btn :disabled="busy" @click="open = false">取消</Btn>
+      <Btn :disabled="busy" @click="open = false">{{ t.common.cancel }}</Btn>
       <Btn
         :variant="skips ? 'dangerSolid' : 'primary'"
         :disabled="!canSubmit"

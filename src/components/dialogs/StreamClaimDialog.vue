@@ -5,9 +5,11 @@ import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import StreamConsumerPicker from './StreamConsumerPicker.vue'
+import StreamGroupsMarkup from './StreamGroupsMarkup.vue'
 import { claimStreamPending } from '@/api/redis'
 import { toFault } from '@/api/invoke'
-import { formatCount, formatDuration } from '@/lib/format'
+import { t } from '@/i18n'
+import { formatDuration } from '@/lib/format'
 import { base64Of, textOf } from '@/lib/redisText'
 import { isReleasedEntry, minIdleOf, parseClaimIdle, type ConsumerTarget } from '@/lib/streamGroups'
 import { useSessionsStore } from '@/stores/sessions'
@@ -44,7 +46,7 @@ const ids = computed(() => props.entries.map((entry) => entry.id))
 /** 确认框式的 ID 清单：几千个 ID 全列出来没人看，只列开头几个。 */
 const idsPreview = computed(() => {
   const head = ids.value.slice(0, 5).join('  ')
-  return ids.value.length > 5 ? `${head}  …另 ${formatCount(ids.value.length - 5)} 条` : head
+  return ids.value.length > 5 ? t.streamGroups.idsPreview(head, ids.value.length - 5) : head
 })
 
 /* ── 目标消费者 ───────────────────────────────────────── */
@@ -75,9 +77,9 @@ const idle = computed(() => parseClaimIdle(idleText.value))
 const canSubmit = computed(() => !busy.value && target.value !== null && idle.value.ok && ids.value.length > 0)
 
 const preview = computed(() => {
-  const consumer = target.value ? target.value.label : '<消费者>'
+  const consumer = target.value ? target.value.label : t.streamGroups.command.consumer
   const minIdle = idle.value.ok ? String(idle.value.ms) : '…'
-  return `XCLAIM <key> ${textOf(props.groupName)} ${consumer} ${minIdle} <${formatCount(ids.value.length)} 个 ID> JUSTID`
+  return `XCLAIM <key> ${textOf(props.groupName)} ${consumer} ${minIdle} ${t.streamGroups.command.ids(ids.value.length)} JUSTID`
 })
 
 async function submit() {
@@ -107,63 +109,60 @@ async function submit() {
 </script>
 
 <template>
-  <Dlg v-model:open="open" title="认领待确认消息" :description="scopeLabel" :width="540" :busy="busy">
+  <Dlg v-model:open="open" :title="t.streamGroups.claim.title" :description="scopeLabel" :width="540" :busy="busy">
     <div class="form">
       <fieldset class="keywrite-fieldset" :disabled="busy">
         <div class="form-sec">
-          <div class="cap">目标</div>
+          <div class="cap">{{ t.streamGroups.form.target }}</div>
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
               <span class="keywrite-key mono selectable">{{ keyLabel(keyName) }}</span>
-              <span v-if="isBinaryKey(keyName)" class="key-bin">二进制</span>
+              <span v-if="isBinaryKey(keyName)" class="key-bin">{{ t.common.binary }}</span>
             </div>
           </div>
           <div class="field">
-            <label>消费组</label>
+            <label>{{ t.streamGroups.form.group }}</label>
             <div class="field-ctl">
               <span class="keywrite-key mono selectable">{{ textOf(groupName) }}</span>
             </div>
           </div>
           <div class="field">
-            <label>消息</label>
+            <label>{{ t.streamGroups.form.entries }}</label>
             <div class="field-ctl streamclaim-ids">
-              <span class="num">{{ formatCount(ids.length) }} 条</span>
+              <span class="num">{{ t.streamGroups.form.entryCount(ids.length) }}</span>
               <span class="mono selectable streamclaim-id-list">{{ idsPreview }}</span>
             </div>
           </div>
         </div>
 
         <div class="form-sec">
-          <div class="cap">认领给</div>
+          <div class="cap">{{ t.streamGroups.form.claimTo }}</div>
           <StreamConsumerPicker v-model="target" :consumers="consumers" :status="consumersStatus" :avoid="holders" />
         </div>
 
         <div class="form-sec">
-          <div class="cap">最小闲置时间</div>
+          <div class="cap">{{ t.streamGroups.claim.minIdle }}</div>
           <label class="pop-opt">
-            <span>只认领闲置至少</span>
-            <input
-              v-model="idleText"
-              class="input num w-120"
-              inputmode="numeric"
-              aria-label="最小闲置时间（毫秒）"
-              @input="error = ''"
-            />
-            <span>毫秒的</span>
-            <span v-if="idle.ok" class="muted num">（{{ formatDuration(idle.ms) }}）</span>
+            <StreamGroupsMarkup :text="t.streamGroups.claim.minIdleRow">
+              <template #input>
+                <input
+                  v-model="idleText"
+                  class="input num w-120"
+                  inputmode="numeric"
+                  :aria-label="t.streamGroups.claim.minIdleInput"
+                  @input="error = ''"
+                />
+              </template>
+            </StreamGroupsMarkup>
+            <span v-if="idle.ok" class="muted num">{{ t.streamGroups.form.durationAside(formatDuration(idle.ms)) }}</span>
           </label>
           <p class="streamtrim-note streamclaim-idle-note" :class="{ 'is-err': !idle.ok }">
             <template v-if="!idle.ok">{{ idle.reason }}</template>
-            <template v-else-if="allReleased">
-              勾选的都是已释放的消息：它们的最后投递时间是 0，不论这里填多少（不超过几十年）都认领得到。
-              默认填 {{ formatDuration(defaultIdle) }}，是一道乐观检查：这期间被别人认领了的，闲置随之清零，不会被抢过来。
-              填 0 则不论闲置多久都认领。
-            </template>
+            <template v-else-if="allReleased">{{ t.streamGroups.claim.allReleasedNote(formatDuration(defaultIdle)) }}</template>
             <template v-else>
-              默认是勾选的消息里读取时看到的最小闲置时间（{{ formatDuration(defaultIdle) }}）。闲置只会增长，除非消息被重新投递或被别人认领，
-              所以这是一道乐观检查：只认领你看到之后没人动过的。填 0 则不论闲置多久都认领。
-              <template v-if="releasedCount">其中 {{ formatCount(releasedCount) }} 条已释放的不看这个值，都认领得到。</template>
+              {{ t.streamGroups.claim.defaultNote(formatDuration(defaultIdle)) }}
+              <template v-if="releasedCount">{{ t.streamGroups.claim.releasedNote(releasedCount) }}</template>
             </template>
           </p>
         </div>
@@ -177,13 +176,13 @@ async function submit() {
 
     <template #footer>
       <div class="bulk-note">
-        <span>持有者与闲置时间改变，投递次数不变</span>
+        <span>{{ t.streamGroups.form.claimFooter }}</span>
         <span class="bulk-cmd mono">{{ preview }}</span>
       </div>
       <span class="spacer" />
-      <Btn :disabled="busy" @click="open = false">取消</Btn>
+      <Btn :disabled="busy" @click="open = false">{{ t.common.cancel }}</Btn>
       <Btn variant="primary" :disabled="!canSubmit" :icon="busy ? 'loader' : undefined" @click="submit">
-        <span class="num">{{ busy ? '认领中…' : `认领 ${formatCount(ids.length)} 条` }}</span>
+        <span class="num">{{ busy ? t.streamGroups.form.claiming : t.streamGroups.claim.submit(ids.length) }}</span>
       </Btn>
     </template>
   </Dlg>

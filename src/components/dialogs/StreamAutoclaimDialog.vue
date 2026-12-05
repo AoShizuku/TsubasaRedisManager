@@ -5,9 +5,10 @@ import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import StreamConsumerPicker from './StreamConsumerPicker.vue'
+import StreamGroupsMarkup from './StreamGroupsMarkup.vue'
 import { autoclaimStreamPending } from '@/api/redis'
 import { toFault } from '@/api/invoke'
-import { formatCount } from '@/lib/format'
+import { t } from '@/i18n'
 import { base64Of, textOf } from '@/lib/redisText'
 import {
   AUTOCLAIM_DONE,
@@ -79,10 +80,12 @@ watch([() => target.value?.base64, () => (idle.value.ok ? idle.value.ms : null)]
 const canSubmit = computed(() => !busy.value && target.value !== null && idle.value.ok && limit.value.ok)
 
 const preview = computed(() => {
-  const consumer = target.value ? target.value.label : '<消费者>'
+  const consumer = target.value ? target.value.label : t.streamGroups.command.consumer
   const minIdle = idle.value.ok ? String(idle.value.ms) : '…'
-  const count = limit.value.ok ? formatCount(limit.value.value) : '…'
-  return `XAUTOCLAIM <key> ${textOf(props.groupName)} ${consumer} ${minIdle} ${cursor.value} COUNT 100 JUSTID（循环，至多 ${count} 条）`
+  const command = `XAUTOCLAIM <key> ${textOf(props.groupName)} ${consumer} ${minIdle} ${cursor.value} COUNT 100 JUSTID`
+  return limit.value.ok
+    ? t.streamGroups.autoclaim.loop(command, limit.value.value)
+    : t.streamGroups.autoclaim.loopUnknown(command)
 })
 
 async function submit() {
@@ -120,66 +123,69 @@ async function submit() {
 </script>
 
 <template>
-  <Dlg v-model:open="open" title="认领闲置消息" :description="scopeLabel" :width="560" :busy="busy">
+  <Dlg v-model:open="open" :title="t.streamGroups.autoclaim.title" :description="scopeLabel" :width="560" :busy="busy">
     <div class="form">
       <fieldset class="keywrite-fieldset" :disabled="busy">
         <div class="form-sec">
-          <div class="cap">目标</div>
+          <div class="cap">{{ t.streamGroups.form.target }}</div>
           <div class="field">
             <label>Key</label>
             <div class="field-ctl">
               <span class="keywrite-key mono selectable">{{ keyLabel(keyName) }}</span>
-              <span v-if="isBinaryKey(keyName)" class="key-bin">二进制</span>
+              <span v-if="isBinaryKey(keyName)" class="key-bin">{{ t.common.binary }}</span>
             </div>
           </div>
           <div class="field">
-            <label>消费组</label>
+            <label>{{ t.streamGroups.form.group }}</label>
             <div class="field-ctl">
               <span class="keywrite-key mono selectable">{{ textOf(groupName) }}</span>
             </div>
-            <span class="field-hint">
-              按 ID 顺序扫这个组的整个待确认列表，不看勾选：闲置够久的，不论现在由谁持有，都转给下面的消费者。
-            </span>
+            <span class="field-hint">{{ t.streamGroups.autoclaim.groupHint }}</span>
           </div>
         </div>
 
         <div class="form-sec">
-          <div class="cap">认领给</div>
+          <div class="cap">{{ t.streamGroups.form.claimTo }}</div>
           <StreamConsumerPicker v-model="target" :consumers="consumers" :status="consumersStatus" />
         </div>
 
         <div class="form-sec">
-          <div class="cap">条件</div>
+          <div class="cap">{{ t.streamGroups.autoclaim.conditions }}</div>
           <label class="pop-opt">
-            <span>只认领闲置至少</span>
-            <input
-              v-model="idleText"
-              class="input num w-64"
-              inputmode="numeric"
-              placeholder="必填"
-              aria-label="最小闲置时间"
-            />
-            <span class="select">
-              <select v-model.number="idleUnit" class="input w-64" aria-label="闲置时间单位">
-                <option v-for="unit in IDLE_UNITS" :key="unit.value" :value="unit.value">{{ unit.label }}</option>
-              </select>
-              <span class="caret"><Icon name="chevron-down" :size="12" /></span>
-            </span>
-            <span>的</span>
+            <StreamGroupsMarkup :text="t.streamGroups.autoclaim.minIdleRow">
+              <template #input>
+                <input
+                  v-model="idleText"
+                  class="input num w-64"
+                  inputmode="numeric"
+                  :placeholder="t.streamGroups.autoclaim.required"
+                  :aria-label="t.streamGroups.autoclaim.minIdle"
+                />
+                <span class="select">
+                  <select v-model.number="idleUnit" class="input w-64" :aria-label="t.streamGroups.autoclaim.idleUnit">
+                    <option v-for="unit in IDLE_UNITS" :key="unit.value" :value="unit.value">{{ unit.label() }}</option>
+                  </select>
+                  <span class="caret"><Icon name="chevron-down" :size="12" /></span>
+                </span>
+              </template>
+            </StreamGroupsMarkup>
           </label>
           <p class="streamtrim-note streamclaim-idle-note" :class="{ 'is-err': idleText.trim() !== '' && !idle.ok }">
             <template v-if="idleText.trim() !== '' && !idle.ok">{{ idle.reason }}</template>
-            <template v-else-if="idle.ok && idle.ms === 0">
-              填 0 会认领全部待确认消息，包括正在被处理的：原持有者处理完再确认时，消息已经在别人手里。
-            </template>
-            <template v-else>
-              闲置是距这条消息上次被投递或认领的时间。被释放过（XNACK）的消息不论闲置多久都会被认领。
-            </template>
+            <template v-else-if="idle.ok && idle.ms === 0">{{ t.streamGroups.autoclaim.zeroNote }}</template>
+            <template v-else>{{ t.streamGroups.autoclaim.idleNote }}</template>
           </p>
           <label class="pop-opt">
-            <span>最多认领</span>
-            <input v-model="limitText" class="input num w-64" inputmode="numeric" aria-label="最多认领条数" />
-            <span>条</span>
+            <StreamGroupsMarkup :text="t.streamGroups.autoclaim.limitRow">
+              <template #input>
+                <input
+                  v-model="limitText"
+                  class="input num w-64"
+                  inputmode="numeric"
+                  :aria-label="t.streamGroups.autoclaim.limit"
+                />
+              </template>
+            </StreamGroupsMarkup>
           </label>
           <p v-if="!limit.ok" class="streamtrim-note streamclaim-idle-note is-err">{{ limit.reason }}</p>
         </div>
@@ -189,12 +195,10 @@ async function submit() {
       <div v-if="started" class="banner selectable" :class="finished ? 'banner-ok' : 'banner-info'" style="margin-top: 14px">
         <Icon :name="finished ? 'circle-check' : 'info'" :size="16" />
         <span class="streamautoclaim-result">
-          <span class="num">已认领 {{ formatCount(claimedTotal) }} 条</span>
-          <span v-if="deletedTotal > 0" class="num">清理了 {{ formatCount(deletedTotal) }} 条已删除消息的悬空引用</span>
-          <span v-if="finished">待确认列表已经扫完。</span>
-          <span v-else>
-            还没扫完：到了最多认领条数，或这一次的扫描上限。点「继续」从 <span class="mono">{{ cursor }}</span> 接着扫。
-          </span>
+          <span class="num">{{ t.streamGroups.autoclaim.claimed(claimedTotal) }}</span>
+          <span v-if="deletedTotal > 0" class="num">{{ t.streamGroups.autoclaim.cleaned(deletedTotal) }}</span>
+          <span v-if="finished">{{ t.streamGroups.autoclaim.finished }}</span>
+          <span v-else><StreamGroupsMarkup :text="t.streamGroups.autoclaim.unfinished(cursor)" /></span>
         </span>
       </div>
       <div v-if="error" class="banner banner-danger selectable" style="margin-top: 14px" role="alert">
@@ -205,13 +209,21 @@ async function submit() {
 
     <template #footer>
       <div class="bulk-note">
-        <span>持有者与闲置时间改变，投递次数不变</span>
+        <span>{{ t.streamGroups.form.claimFooter }}</span>
         <span class="bulk-cmd mono">{{ preview }}</span>
       </div>
       <span class="spacer" />
-      <Btn :disabled="busy" @click="open = false">{{ started ? '关闭' : '取消' }}</Btn>
+      <Btn :disabled="busy" @click="open = false">{{ started ? t.common.close : t.common.cancel }}</Btn>
       <Btn variant="primary" :disabled="!canSubmit" :icon="busy ? 'loader' : undefined" @click="submit">
-        {{ busy ? '认领中…' : finished ? '从头再扫一遍' : started ? '继续' : '认领' }}
+        {{
+          busy
+            ? t.streamGroups.form.claiming
+            : finished
+              ? t.streamGroups.autoclaim.rescan
+              : started
+                ? t.common.continue
+                : t.streamGroups.autoclaim.submit
+        }}
       </Btn>
     </template>
   </Dlg>

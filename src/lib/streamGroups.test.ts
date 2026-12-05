@@ -2,14 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { formatDuration } from './format'
 import { base64FromText } from './redisText'
 import {
-  ACK_REF_POLICIES,
   ackDeleteNote,
+  ackRefPolicies,
   ackShortfallNote,
   claimShortfallNote,
   formatInactive,
   groupNamed,
   isFatalDeliveries,
   isReleasedEntry,
+  markupParts,
   MAX_AUTOCLAIM_LIMIT,
   minIdleOf,
   NACK_MODES,
@@ -197,7 +198,7 @@ describe('parseAutoclaimLimit', () => {
 describe('NACK_MODES', () => {
   it('lists the three modes in the order of the dialog, each saying what happens to the delivery count', () => {
     expect(NACK_MODES.map((mode) => mode.value)).toEqual(['silent', 'fail', 'fatal'])
-    for (const mode of NACK_MODES) expect(mode.effect).toContain('投递次数')
+    for (const mode of NACK_MODES) expect(mode.effect()).toContain('投递次数')
   })
 
   it('reports a shortfall only when something was not in the PEL', () => {
@@ -239,8 +240,8 @@ describe('groupNamed', () => {
 
 describe('ack and delete (XACKDEL)', () => {
   it('defaults to acked, the only policy that leaves other groups alone', () => {
-    expect(ACK_REF_POLICIES[0]?.value).toBe('acked')
-    expect(ACK_REF_POLICIES.map((option) => option.value).sort()).toEqual(['acked', 'delRef', 'keepRef'])
+    expect(ackRefPolicies()[0]?.value).toBe('acked')
+    expect(ackRefPolicies().map((option) => option.value).sort()).toEqual(['acked', 'delRef', 'keepRef'])
   })
   it('counts referenced ones as acknowledged but kept', () => {
     expect(ackDeleteNote({ deleted: 3, referenced: 0, missing: 0 })).toEqual({
@@ -254,5 +255,31 @@ describe('ack and delete (XACKDEL)', () => {
     const missing = ackDeleteNote({ deleted: 1, referenced: 0, missing: 1 })
     expect(missing.level).toBe('warn')
     expect(missing.detail).toContain('没有确认也没有删除')
+  })
+})
+
+describe('markupParts', () => {
+  it('splits bold, code and input markers, keeping the text around them', () => {
+    expect(markupParts('ID 大于 {code}1-0{/code}、不大于 {code}5-0{/code} 的消息')).toEqual([
+      { kind: 'text', text: 'ID 大于 ' },
+      { kind: 'code', text: '1-0' },
+      { kind: 'text', text: '、不大于 ' },
+      { kind: 'code', text: '5-0' },
+      { kind: 'text', text: ' 的消息' },
+    ])
+    expect(markupParts('{b}3{/b} selected')).toEqual([
+      { kind: 'b', text: '3' },
+      { kind: 'text', text: ' selected' },
+    ])
+    expect(markupParts('只认领闲置至少 {input} 毫秒的')).toEqual([
+      { kind: 'text', text: '只认领闲置至少 ' },
+      { kind: 'input', text: '' },
+      { kind: 'text', text: ' 毫秒的' },
+    ])
+  })
+
+  it('leaves unpaired or unknown braces as text', () => {
+    expect(markupParts('a {b}b{/code} {x} c')).toEqual([{ kind: 'text', text: 'a {b}b{/code} {x} c' }])
+    expect(markupParts('')).toEqual([])
   })
 })

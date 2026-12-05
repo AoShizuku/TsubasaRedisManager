@@ -1,3 +1,4 @@
+import { t } from '@/i18n'
 import type { RendererCodec } from './index'
 import type { Node } from './types'
 
@@ -123,19 +124,19 @@ class Reader {
 
   /** 错误信息会直接显示给用户，所以要说清"在哪里""期待什么"。 */
   fail(message: string): never {
-    throw new Error(`不是 MessagePack 数据（偏移 ${this.at}）：${message}`)
+    throw new Error(t.codec.msgpack.notMsgpack(this.at, message))
   }
 
   private need(count: number): void {
     if (this.at + count > this.src.length) {
-      this.fail(`还差 ${this.at + count - this.src.length} 个字节`)
+      this.fail(t.codec.parse.bytesShort(this.at + count - this.src.length))
     }
   }
 
   /** 解完必须一个字节都不剩，见文件头"严格是刚性要求"。 */
   expectEnd(): void {
     if (this.at !== this.src.length) {
-      this.fail(`末尾还剩 ${this.src.length - this.at} 个字节没有解释`)
+      this.fail(t.codec.parse.trailingBytes(this.src.length - this.at))
     }
   }
 
@@ -190,9 +191,9 @@ class Reader {
    * 没有这一卡就会先去转四十亿次循环。每项至少占一个字节（map 的每对至少两个），
    * 所以拿剩余字节数当上界既精确又不花钱。
    */
-  private checkCount(count: number, bytesPerItem: number, what: string): void {
+  private checkCount(count: number, bytesPerItem: number, kind: 'array' | 'map'): void {
     if (count * bytesPerItem > this.src.length - this.at) {
-      this.fail(`声明了 ${count} ${what}，剩下的字节装不下`)
+      this.fail(kind === 'array' ? t.codec.msgpack.arrayOverflow(count) : t.codec.msgpack.mapOverflow(count))
     }
   }
 
@@ -214,7 +215,7 @@ class Reader {
   }
 
   private readArray(count: number, depth: number): Node {
-    this.checkCount(count, 1, '项')
+    this.checkCount(count, 1, 'array')
     const items: Node[] = []
     for (let i = 0; i < count; i += 1) items.push(this.readValue(depth + 1))
     return { t: 'arr', v: items }
@@ -226,7 +227,7 @@ class Reader {
    * 都是输入的事实，归一了就再也编不回原字节。
    */
   private readMap(count: number, depth: number): Node {
-    this.checkCount(count, 2, '对键值')
+    this.checkCount(count, 2, 'map')
     const pairs: Array<[Node, Node]> = []
     for (let i = 0; i < count; i += 1) {
       const key = this.readValue(depth + 1)
@@ -242,7 +243,7 @@ class Reader {
   }
 
   readValue(depth: number): Node {
-    if (depth > MAX_DEPTH) this.fail(`嵌套超过 ${MAX_DEPTH} 层`)
+    if (depth > MAX_DEPTH) this.fail(t.codec.parse.nestingTooDeep(MAX_DEPTH))
     const tag = this.u8()
 
     // 三段带内联长度的头字节先挑出来，剩下的才是 0xc0–0xdf 那张表
@@ -258,7 +259,7 @@ class Reader {
       // spec 把 0xc1 标成 never used。放行它等于承认一种没有含义的字节
       case NEVER_USED:
         this.at -= 1
-        return this.fail('0xc1 在 spec 里标着 never used')
+        return this.fail(t.codec.msgpack.neverUsed)
       case FALSE:
         return { t: 'bool', v: false }
       case TRUE:
@@ -360,7 +361,7 @@ class Reader {
       default:
         // 0xc0–0xdf 每一格 spec 都分配了，走到这里说明上面漏了一条
         this.at -= 1
-        this.fail(`没有 0x${tag.toString(16)} 这种头字节`)
+        this.fail(t.codec.msgpack.unknownHeader(tag.toString(16)))
     }
   }
 }
@@ -474,7 +475,7 @@ class Writer {
 /** 非负走 uint 族、负数走 int 族，各自取装得下的最窄一档。 */
 function writeInt(writer: Writer, value: bigint): void {
   if (value < INT64_MIN || value > UINT64_MAX) {
-    throw new Error('整数超出 MessagePack 的 int64 / uint64 范围')
+    throw new Error(t.codec.msgpack.intRange)
   }
   if (value >= 0n) {
     if (value <= BigInt(POSITIVE_FIXINT_MAX)) return writer.u8(Number(value))
@@ -527,7 +528,7 @@ function writeFloat(writer: Writer, value: number, bits: 32 | 64): void {
     return writer.f64(value)
   }
   if (!Object.is(Math.fround(value), value)) {
-    throw new Error(`${value} 在 float32 里存不下，改成 float64 才不会丢精度`)
+    throw new Error(t.codec.msgpack.float32Lossy(value))
   }
   writer.u8(FLOAT32)
   return writer.f32(value)
@@ -543,7 +544,7 @@ function writeStringHeader(writer: Writer, len: number): void {
     writer.u8(STR16)
     return writer.u16(len)
   }
-  if (len > U32_MAX) throw new Error(`字符串太长：${len} 字节`)
+  if (len > U32_MAX) throw new Error(t.codec.msgpack.stringTooLong(len))
   writer.u8(STR32)
   return writer.u32(len)
 }
@@ -558,7 +559,7 @@ function writeBinaryHeader(writer: Writer, len: number): void {
     writer.u8(BIN16)
     return writer.u16(len)
   }
-  if (len > U32_MAX) throw new Error(`二进制太长：${len} 字节`)
+  if (len > U32_MAX) throw new Error(t.codec.msgpack.binaryTooLong(len))
   writer.u8(BIN32)
   return writer.u32(len)
 }
@@ -569,14 +570,16 @@ function writeContainerHeader(
   fixBase: number,
   tag16: number,
   tag32: number,
-  what: string,
+  kind: 'array' | 'map',
 ): void {
   if (count <= FIXCONTAINER_MAX) return writer.u8(fixBase + count)
   if (count < 0x10000) {
     writer.u8(tag16)
     return writer.u16(count)
   }
-  if (count > U32_MAX) throw new Error(`${what}太长：${count} 项`)
+  if (count > U32_MAX) {
+    throw new Error(kind === 'array' ? t.codec.msgpack.arrayTooLong(count) : t.codec.msgpack.mapTooLong(count))
+  }
   writer.u8(tag32)
   return writer.u32(count)
 }
@@ -584,7 +587,7 @@ function writeContainerHeader(
 /** fixext 只覆盖 1 / 2 / 4 / 8 / 16 这五个长度，其余落到 ext8 / 16 / 32。 */
 function writeExtHeader(writer: Writer, code: number, len: number): void {
   if (!Number.isInteger(code) || code < -128 || code > 127) {
-    throw new Error(`ext 的 type 是一个有符号字节，${code} 装不进去`)
+    throw new Error(t.codec.msgpack.extTypeRange(code))
   }
   if (len === 1) writer.u8(FIXEXT1)
   else if (len === 2) writer.u8(FIXEXT2)
@@ -598,7 +601,7 @@ function writeExtHeader(writer: Writer, code: number, len: number): void {
     writer.u8(EXT16)
     writer.u16(len)
   } else if (len > U32_MAX) {
-    throw new Error(`ext 太长：${len} 字节`)
+    throw new Error(t.codec.msgpack.extTooLong(len))
   } else {
     writer.u8(EXT32)
     writer.u32(len)
@@ -607,7 +610,7 @@ function writeExtHeader(writer: Writer, code: number, len: number): void {
 }
 
 function writeValue(writer: Writer, node: Node, depth: number): void {
-  if (depth > MAX_DEPTH) throw new Error(`嵌套超过 ${MAX_DEPTH} 层`)
+  if (depth > MAX_DEPTH) throw new Error(t.codec.parse.nestingTooDeep(MAX_DEPTH))
 
   switch (node.t) {
     case 'null':
@@ -628,7 +631,7 @@ function writeValue(writer: Writer, node: Node, depth: number): void {
       writeBinaryHeader(writer, node.v.length)
       return writer.bytes(node.v)
     case 'arr': {
-      writeContainerHeader(writer, node.v.length, FIXARRAY_BASE, ARRAY16, ARRAY32, '数组')
+      writeContainerHeader(writer, node.v.length, FIXARRAY_BASE, ARRAY16, ARRAY32, 'array')
       for (const item of node.v) writeValue(writer, item, depth + 1)
       return
     }
@@ -645,14 +648,14 @@ function writeValue(writer: Writer, node: Node, depth: number): void {
       return writer.bytes(node.v)
     case 'obj':
     case 'field':
-      throw new Error('MessagePack 里没有 PHP 的类 / protobuf 字段这种东西')
+      throw new Error(t.codec.msgpack.noPhpOrProtobuf)
     case 'seq':
     case 'call':
       // pickle 的 tuple / 构造调用。msgpack 的数组装得下前者的**元素**，但装不下
       // "这是个 tuple 不是 list"，而后者根本没有对应物 —— 硬编一个等于篡改类型
-      throw new Error('MessagePack 里没有 tuple / 构造调用这种东西')
+      throw new Error(t.codec.msgpack.noTupleOrCall)
     case 'java':
-      throw new Error('MessagePack 里没有 Java class / handle / blockdata 这种东西')
+      throw new Error(t.codec.msgpack.noJava)
   }
 }
 

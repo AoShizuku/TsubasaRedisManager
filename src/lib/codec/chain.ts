@@ -1,4 +1,6 @@
+import { computed } from 'vue'
 import { codecEncode } from '@/api/native'
+import { t } from '@/i18n'
 import { codecLabel, conclusionOf } from '@/lib/codecs'
 import { formatBytes } from '@/lib/format'
 import { base64FromBytes, bytesFromBase64, bytesOf, isTruncated, textFromBytes } from '@/lib/redisText'
@@ -79,8 +81,9 @@ export function isTerminal(chain: CodecChain): boolean {
   return chainStruct(chain) !== null
 }
 
-export const TERMINAL_REASON =
-  '已经解出结构，结构不是字节，不能再套一层编解码器。要换一种解码，先撤销这一步。'
+export function terminalReason(): string {
+  return t.codec.chain.terminal
+}
 
 /**
  * 截断守卫的文案。**半截 msgpack 跟半截 gzip 一样解不开**，两类一起拦。
@@ -92,7 +95,7 @@ export const TERMINAL_REASON =
 export function truncatedReason(value: RedisText): string {
   const shown = formatBytes(bytesOf(value).length)
   const total = formatBytes(value.totalBytes ?? 0)
-  return `值已截断（前 ${shown} / 共 ${total}），压缩与序列化格式都要完整字节才解得开`
+  return t.codec.chain.truncated(shown, total)
 }
 
 /**
@@ -103,7 +106,7 @@ export function truncatedReason(value: RedisText): string {
  * 这张 codec 表求逆，中途改过字节不影响它成立。
  */
 export function extendBlockedReason(chain: CodecChain, input?: RedisText): string | null {
-  if (isTerminal(chain)) return TERMINAL_REASON
+  if (isTerminal(chain)) return terminalReason()
   const value = input ?? chainBytes(chain)
   if (isTruncated(value)) return truncatedReason(value)
   return null
@@ -133,7 +136,12 @@ export function resetChain(chain: CodecChain): CodecChain {
 
 /* ── 反向 encode ─────────────────────────────────────── */
 
-export const STRUCT_LOSSY_PREFIX = '解出来的结构编不回原来的字节'
+/**
+ * 「解出来的结构编不回原来的字节」，`saveBlockedReason` 的 lossy 句与 ValueDrawer 的有损横幅共用。
+ * 是 `computed` 而不是字符串常量：模块顶层取的文案切换语言后不会变
+ * （doc/frontend/i18n.md「文案必须在渲染时取」），模板里会自动解包。
+ */
+export const STRUCT_LOSSY_PREFIX = computed(() => t.codec.chain.lossyPrefix)
 
 /**
  * 为什么不能保存，`null` = 可以保存。
@@ -161,11 +169,11 @@ export function saveBlockedReason(chain: CodecChain): string | null {
   if (!struct) return null
   if (!struct.editable.ok) {
     if (struct.editable.kind === 'noEncoder') {
-      return `${struct.editable.reason}。这个值本身没有问题，能解开看，但本工具不提供写回这一步。`
+      return t.codec.chain.saveNoEncoder(struct.editable.reason)
     }
-    return `${STRUCT_LOSSY_PREFIX}（${struct.editable.reason}），照这份呈现保存会改写这个值。`
+    return t.codec.chain.saveLossy(struct.editable.reason)
   }
-  return '这个值的结构完整可逆，数据本身没有问题；缺的是结构编辑器 —— 编辑器里是带类型标注的展示文本，不是能读回结构的格式，照着它保存会写坏这个值。'
+  return t.codec.chain.saveNoEditor
 }
 
 /**
@@ -180,7 +188,7 @@ export function saveBlockedReason(chain: CodecChain): string | null {
  */
 async function encodeStep(codec: CodecName, bytes: Uint8Array): Promise<Uint8Array> {
   if (conclusionOf(codec) !== 'rustRoundTrip') {
-    throw new Error(`${codecLabel(codec)} 还没有结构编辑器，这一层编不回去`)
+    throw new Error(t.codec.chain.noStructEncoder(codecLabel(codec)))
   }
   const result = await codecEncode({ codec, inputBase64: base64FromBytes(bytes) })
   return bytesFromBase64(result.outputBase64)

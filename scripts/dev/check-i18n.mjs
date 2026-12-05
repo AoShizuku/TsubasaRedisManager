@@ -47,14 +47,6 @@ const PENDING = new Set([
   // Stream：消费组
 
   // 格式化与 codec 诊断
-  'src/lib/codec/chain.ts',
-  'src/lib/codec/index.ts',
-  'src/lib/codec/render.ts',
-  'src/lib/codec/java.ts',
-  'src/lib/codec/pickle.ts',
-  'src/lib/codec/php.ts',
-  'src/lib/codec/protobuf.ts',
-  'src/lib/codec/msgpack.ts',
 
   // shell、store 与实时标签页
   'src/components/shell/StatusBar.vue',

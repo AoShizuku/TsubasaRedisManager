@@ -1,4 +1,5 @@
 import { codecDecode, codecDetect } from '@/api/native'
+import { t } from '@/i18n'
 import { codecLabel, conclusionOf, DETECT_CANDIDATES } from '@/lib/codecs'
 import { base64Of, bytesOf } from '@/lib/redisText'
 import type { CodecName, RedisText } from '@/types/ipc'
@@ -59,7 +60,7 @@ type LocalDecoder = Pick<ReadonlyCodec, 'decode' | 'detectPrefix'>
  * 已实现的渲染进程编解码器。
  *
  * **加一种就是一个新文件加这里一行**，三个解析器是同一个形状：模块只依赖
- * `./types`（外加 `import type { RendererCodec }`，类型导入会被完全擦掉，
+ * `./types` 与取文案的 `@/i18n`（外加 `import type { RendererCodec }`，类型导入会被完全擦掉，
  * 不构成循环依赖），对外导出一个 codec 常量，挂载写在这张表上。
  *
  * 注册集中在表上，而不是让各模块 import 时自注册：后者会引入"没人 import 它就
@@ -97,7 +98,7 @@ function readonlyEditable(name: CodecName): Editable {
   return {
     ok: false,
     kind: 'noEncoder',
-    reason: `${codecLabel(name)} 只解码不编码：写回一个${codecLabel(name)}值等于制造一份会被别的程序加载并执行的载荷`,
+    reason: t.codec.decode.readonlyNoEncoder(codecLabel(name)),
   }
 }
 
@@ -134,9 +135,9 @@ export function unimplementedReason(name: CodecName): string | null {
   if (isImplemented(name)) return null
   const conclusion = conclusionOf(name)
   if (conclusion === 'readonly') {
-    return `${codecLabel(name)} 只能做不实例化对象的只读解析（反序列化即执行），该解析器还没有实现`
+    return t.codec.decode.readonlyUnimplemented(codecLabel(name))
   }
-  return `${codecLabel(name)} 的解析器还没有实现`
+  return t.codec.decode.unimplemented(codecLabel(name))
 }
 
 /**
@@ -169,7 +170,7 @@ export async function decodeValue(codec: CodecName, source: RedisText): Promise<
     return decodeWithReadonly(readonlyImpl, bytesOf(source), codec)
   }
 
-  throw new Error(unimplementedReason(codec) ?? `${codecLabel(codec)} 无法解码`)
+  throw new Error(unimplementedReason(codec) ?? t.codec.decode.cannotDecode(codecLabel(codec)))
 }
 
 /** 解码 + 往返自检。解不开时 `decode` 抛出的错原样往上传。 */
@@ -218,7 +219,10 @@ export function checkRoundTrip(
     return {
       ok: false,
       kind: 'lossy',
-      reason: `重新编码失败：${error instanceof Error ? error.message : String(error)}`,
+      reason: t.common.withDetail(
+        t.codec.decode.reencodeFailed,
+        error instanceof Error ? error.message : String(error),
+      ),
     }
   }
 
@@ -226,13 +230,13 @@ export function checkRoundTrip(
     return {
       ok: false,
       kind: 'lossy',
-      reason: `重新编码后长度对不上（原 ${original.length} 字节，重编 ${reencoded.length} 字节）`,
+      reason: t.codec.decode.reencodeLength(original.length, reencoded.length),
     }
   }
 
   for (let i = 0; i < original.length; i += 1) {
     if (reencoded[i] !== original[i]) {
-      return { ok: false, kind: 'lossy', reason: `重新编码后第 ${i + 1} 个字节对不上` }
+      return { ok: false, kind: 'lossy', reason: t.codec.decode.reencodeByte(i + 1) }
     }
   }
 

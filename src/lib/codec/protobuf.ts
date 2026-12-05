@@ -1,3 +1,4 @@
+import { t } from '@/i18n'
 import type { RendererCodec } from './index'
 import type { Node } from './types'
 
@@ -187,12 +188,12 @@ class Reader {
 
   /** 错误信息会直接显示给用户，所以要说清"在哪里""期待什么"。 */
   fail(message: string): never {
-    throw new Error(`不是 Protobuf 数据（偏移 ${this.at}）：${message}`)
+    throw new Error(t.codec.protobuf.notProtobuf(this.at, message))
   }
 
   private need(count: number): void {
     if (this.at + count > this.src.length) {
-      this.fail(`还差 ${this.at + count - this.src.length} 个字节`)
+      this.fail(t.codec.parse.bytesShort(this.at + count - this.src.length))
     }
   }
 
@@ -207,7 +208,7 @@ class Reader {
   /** 见文件头"严格"一节：这里是构造保证之外的一道廉价保险。 */
   expectEnd(): void {
     if (this.at !== this.src.length) {
-      this.fail(`末尾还剩 ${this.remaining()} 个字节没有解释`)
+      this.fail(t.codec.parse.trailingBytes(this.remaining()))
     }
   }
 
@@ -232,12 +233,12 @@ class Reader {
       value |= BigInt(byte & 0x7f) << shift
       if ((byte & 0x80) === 0) {
         // 第 10 个字节能带进第 64 位以上的位，那样的值 64 位装不下
-        if (value > UINT64_MAX) this.fail('varint 的值超出 64 位')
+        if (value > UINT64_MAX) this.fail(t.codec.protobuf.varintOverflow)
         return value
       }
       shift += 7n
     }
-    this.fail(`varint 超过 ${MAX_VARINT_BYTES} 个字节`)
+    this.fail(t.codec.protobuf.varintTooLong(MAX_VARINT_BYTES))
   }
 
   /** I32 / I64 是**小端**（`littleEndian = true`），跟 msgpack 的全大端相反。 */
@@ -259,12 +260,12 @@ class Reader {
    * 读到末尾就正常结束，而落单的 EGROUP 是错误。
    */
   readMessage(depth: number, closing: number | null): Node {
-    if (depth > MAX_DEPTH) this.fail(`嵌套超过 ${MAX_DEPTH} 层`)
+    if (depth > MAX_DEPTH) this.fail(t.codec.parse.nestingTooDeep(MAX_DEPTH))
 
     const fields: Node[] = []
     for (;;) {
       if (this.atEnd()) {
-        if (closing !== null) this.fail(`字段 #${closing} 的 group 没有结束标记`)
+        if (closing !== null) this.fail(t.codec.protobuf.groupUnterminated(closing))
         return { t: 'arr', v: fields }
       }
 
@@ -272,7 +273,7 @@ class Reader {
       const raw = this.varint()
       if (raw > TAG_MAX) {
         this.at = tagAt
-        this.fail('tag 超出 32 位，字段号不可能这么大')
+        this.fail(t.codec.protobuf.tagTooLarge)
       }
       const tag = Number(raw)
       // `>>>` 而不是 `>>`：tag 顶到 2^32-1 时，有符号右移给出的是负数
@@ -282,18 +283,18 @@ class Reader {
       if (wire === WIRE_EGROUP) {
         if (closing === null) {
           this.at = tagAt
-          this.fail(`#${no} 的 group 结束标记没有对应的开始标记`)
+          this.fail(t.codec.protobuf.strayEndGroup(no))
         }
         if (no !== closing) {
           this.at = tagAt
-          this.fail(`group 是 #${closing} 开的，结束标记却写着 #${no}`)
+          this.fail(t.codec.protobuf.groupMismatch(closing, no))
         }
         return { t: 'arr', v: fields }
       }
 
       if (no < MIN_FIELD_NO || no > MAX_FIELD_NO) {
         this.at = tagAt
-        this.fail(`字段号 ${no} 不在 ${MIN_FIELD_NO}..${MAX_FIELD_NO} 里`)
+        this.fail(t.codec.protobuf.fieldNumberRange(no, MIN_FIELD_NO, MAX_FIELD_NO))
       }
 
       fields.push(this.readField(no, wire, depth, tagAt))
@@ -320,7 +321,7 @@ class Reader {
         const left = this.remaining()
         if (len > BigInt(left)) {
           this.at = lenAt
-          this.fail(`长度前缀说有 ${len} 个字节，只剩 ${left} 个`)
+          this.fail(t.codec.protobuf.lengthPrefixOverflow(len, left))
         }
         const payload = this.src.subarray(this.at, this.at + Number(len))
         this.at += Number(len)
@@ -333,7 +334,7 @@ class Reader {
 
       default:
         this.at = tagAt
-        this.fail(`wire type ${wire} 没有定义`)
+        this.fail(t.codec.protobuf.undefinedWireType(wire))
     }
   }
 }
@@ -478,9 +479,9 @@ class Writer {
  * 造得出来的（我们自己解出来的树天然自洽），`checkRoundTrip` 会把话原样显示
  * 成只读理由，所以要写成给用户看的句子。
  */
-function intOf(node: Node, max: bigint, what: string): bigint {
-  if (node.t !== 'int') throw new Error(`${what}装的是整数，不是 ${node.t}`)
-  if (node.v < 0n || node.v > max) throw new Error(`${what}的值要在 0..${max} 之间`)
+function intOf(node: Node, max: bigint, no: number, wire: string): bigint {
+  if (node.t !== 'int') throw new Error(t.codec.protobuf.notInt(no, wire, node.t))
+  if (node.v < 0n || node.v > max) throw new Error(t.codec.protobuf.intRange(no, wire, max))
   return node.v
 }
 
@@ -495,16 +496,16 @@ function payloadBytes(node: Node, depth: number): Uint8Array {
     case 'bytes':
       return node.v
     default:
-      throw new Error(`wire type 2 装的是嵌套 message / 字符串 / 字节，不是 ${node.t}`)
+      throw new Error(t.codec.protobuf.lenPayloadType(node.t))
   }
 }
 
 function writeField(writer: Writer, node: Node, depth: number): void {
   if (node.t !== 'field') {
-    throw new Error(`Protobuf 的 message 每一项都得是字段，这里是 ${node.t}`)
+    throw new Error(t.codec.protobuf.notField(node.t))
   }
   if (!Number.isInteger(node.no) || node.no < MIN_FIELD_NO || node.no > MAX_FIELD_NO) {
-    throw new Error(`字段号 ${node.no} 不在 ${MIN_FIELD_NO}..${MAX_FIELD_NO} 里`)
+    throw new Error(t.codec.protobuf.fieldNumberRange(node.no, MIN_FIELD_NO, MAX_FIELD_NO))
   }
 
   const tag = (BigInt(node.no) << TAG_SHIFT_BIG) | BigInt(node.wire)
@@ -512,13 +513,13 @@ function writeField(writer: Writer, node: Node, depth: number): void {
   switch (node.wire) {
     case WIRE_VARINT:
       writer.varint(tag)
-      return writer.varint(intOf(node.v, UINT64_MAX, `字段 #${node.no}（varint）`))
+      return writer.varint(intOf(node.v, UINT64_MAX, node.no, 'varint'))
     case WIRE_FIXED64:
       writer.varint(tag)
-      return writer.fixed(intOf(node.v, UINT64_MAX, `字段 #${node.no}（fixed64）`), 8)
+      return writer.fixed(intOf(node.v, UINT64_MAX, node.no, 'fixed64'), 8)
     case WIRE_FIXED32:
       writer.varint(tag)
-      return writer.fixed(intOf(node.v, U32_MAX, `字段 #${node.no}（fixed32）`), 4)
+      return writer.fixed(intOf(node.v, U32_MAX, node.no, 'fixed32'), 4)
     case WIRE_LEN: {
       const payload = payloadBytes(node.v, depth)
       writer.varint(tag)
@@ -527,7 +528,7 @@ function writeField(writer: Writer, node: Node, depth: number): void {
     }
     case WIRE_SGROUP: {
       if (node.v.t !== 'arr') {
-        throw new Error(`字段 #${node.no}（group）装的是一串字段，不是 ${node.v.t}`)
+        throw new Error(t.codec.protobuf.groupType(node.no, node.v.t))
       }
       writer.varint(tag)
       writeMessage(writer, node.v.v, depth + 1)
@@ -536,12 +537,12 @@ function writeField(writer: Writer, node: Node, depth: number): void {
     }
     default:
       // 4 只能当 group 的终止符（由 WIRE_SGROUP 那一支写出来），6 / 7 没有定义
-      throw new Error(`字段 #${node.no} 的 wire type ${node.wire} 不能单独出现`)
+      throw new Error(t.codec.protobuf.loneWireType(node.no, node.wire))
   }
 }
 
 function writeMessage(writer: Writer, fields: Node[], depth: number): void {
-  if (depth > MAX_DEPTH) throw new Error(`嵌套超过 ${MAX_DEPTH} 层`)
+  if (depth > MAX_DEPTH) throw new Error(t.codec.parse.nestingTooDeep(MAX_DEPTH))
   for (const field of fields) writeField(writer, field, depth)
 }
 
@@ -553,7 +554,7 @@ function messageBytes(fields: Node[], depth: number): Uint8Array {
 
 function encode(node: Node): Uint8Array {
   if (node.t !== 'arr') {
-    throw new Error(`Protobuf 的顶层是一个 message（字段的数组），不是 ${node.t}`)
+    throw new Error(t.codec.protobuf.topLevel(node.t))
   }
   return messageBytes(node.v, 0)
 }

@@ -1,3 +1,4 @@
+import { t, type Messages } from '@/i18n'
 import type { ReadonlyCodec } from './index'
 import type {
   JavaClassData,
@@ -117,6 +118,9 @@ interface ParserSnapshot {
   nodeCount: number
 }
 
+/** 逐项分配之前要过数量守卫的三种东西，各有一组诊断。 */
+type CountedThing = keyof Messages['codec']['java']['count']
+
 type BranchResult<T> =
   | { ok: true; value: T; state: ParserSnapshot }
   | { ok: false; error: string }
@@ -146,20 +150,20 @@ function decodeModifiedUtf(raw: Uint8Array, fail: (message: string) => never): s
     if (first <= 0x7f) {
       unit = first
     } else if ((first & 0xe0) === 0xc0) {
-      if (i + 1 >= raw.length) fail('Modified UTF-8 的双字节字符没有写完')
+      if (i + 1 >= raw.length) fail(t.codec.java.mutf8.twoByteIncomplete)
       const second = raw[++i]
-      if ((second & 0xc0) !== 0x80) fail('Modified UTF-8 的续字节格式不对')
+      if ((second & 0xc0) !== 0x80) fail(t.codec.java.mutf8.badContinuation)
       unit = ((first & 0x1f) << 6) | (second & 0x3f)
     } else if ((first & 0xf0) === 0xe0) {
-      if (i + 2 >= raw.length) fail('Modified UTF-8 的三字节字符没有写完')
+      if (i + 2 >= raw.length) fail(t.codec.java.mutf8.threeByteIncomplete)
       const second = raw[++i]
       const third = raw[++i]
       if ((second & 0xc0) !== 0x80 || (third & 0xc0) !== 0x80) {
-        fail('Modified UTF-8 的续字节格式不对')
+        fail(t.codec.java.mutf8.badContinuation)
       }
       unit = ((first & 0x0f) << 12) | ((second & 0x3f) << 6) | (third & 0x3f)
     } else {
-      fail(`Modified UTF-8 不认识起始字节 0x${first.toString(16).padStart(2, '0')}`)
+      fail(t.codec.java.mutf8.badLeadByte(first.toString(16).padStart(2, '0')))
     }
 
     units.push(unit)
@@ -184,7 +188,7 @@ class Reader {
   }
 
   fail(message: string): never {
-    throw new Error(`不是 Java 序列化数据（偏移 ${this.at}）：${message}`)
+    throw new Error(t.codec.java.notJava(this.at, message))
   }
 
   get done(): boolean {
@@ -201,7 +205,7 @@ class Reader {
 
   restore(offset: number): void {
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > this.source.length) {
-      this.fail(`无法恢复到非法偏移 ${offset}`)
+      this.fail(t.codec.java.badRestoreOffset(offset))
     }
     this.at = offset
   }
@@ -212,8 +216,8 @@ class Reader {
   }
 
   private need(count: number): void {
-    if (!Number.isSafeInteger(count) || count < 0) this.fail(`非法字节数 ${count}`)
-    if (count > this.remaining) this.fail(`还差 ${count - this.remaining} 个字节`)
+    if (!Number.isSafeInteger(count) || count < 0) this.fail(t.codec.java.badByteCount(count))
+    if (count > this.remaining) this.fail(t.codec.parse.bytesShort(count - this.remaining))
   }
 
   u8(): number {
@@ -289,7 +293,7 @@ class Reader {
 
   modifiedUtf(length: number, what: string): string {
     const raw = this.bytes(length)
-    return decodeModifiedUtf(raw, (message) => this.fail(`${what}：${message}`))
+    return decodeModifiedUtf(raw, (message) => this.fail(t.common.withDetail(what, message)))
   }
 
   shortUtf(what: string): string {
@@ -298,25 +302,27 @@ class Reader {
 
   longUtf(what: string): string {
     const length = this.i64()
-    if (length < 0n) this.fail(`${what}声明了负长度 ${length}`)
+    if (length < 0n) this.fail(t.codec.java.negativeLength(what, length))
     if (length > BigInt(this.remaining)) {
-      this.fail(`${what}声明了 ${length} 个字节，但只剩 ${this.remaining} 个`)
+      this.fail(t.codec.java.declaredBytesExceed(what, length, this.remaining))
     }
     return this.modifiedUtf(Number(length), what)
   }
 
-  checkCount(count: number, minBytes: number, what: string): void {
-    if (!Number.isSafeInteger(count) || count < 0) this.fail(`${what}数量是非法值 ${count}`)
-    if (count > MAX_ITEMS) this.fail(`${what}数量超过 ${MAX_ITEMS}`)
+  checkCount(count: number, minBytes: number, what: CountedThing): void {
+    if (!Number.isSafeInteger(count) || count < 0) this.fail(t.codec.java.count[what].invalid(count))
+    if (count > MAX_ITEMS) this.fail(t.codec.java.count[what].tooMany(MAX_ITEMS))
     if (count > Math.floor(this.remaining / minBytes)) {
-      this.fail(`声明了 ${count} ${what}，剩下的字节装不下`)
+      this.fail(t.codec.java.count[what].overflow(count))
     }
   }
 
-  takePrimitiveArray(count: number, width: number, what: string): Uint8Array {
-    if (!Number.isSafeInteger(count) || count < 0) this.fail(`${what}长度是非法值 ${count}`)
+  takePrimitiveArray(count: number, width: number, className: string): Uint8Array {
+    if (!Number.isSafeInteger(count) || count < 0) {
+      this.fail(t.codec.java.primitiveArrayInvalidLength(className, count))
+    }
     if (count > Math.floor(this.remaining / width)) {
-      this.fail(`${what}声明了 ${count} 项，剩下的字节装不下`)
+      this.fail(t.codec.java.primitiveArrayOverflow(className, count))
     }
     return this.bytes(count * width)
   }
@@ -344,12 +350,12 @@ class Parser {
 
   private node<T extends Node>(value: T): T {
     this.nodeCount += 1
-    if (this.nodeCount > MAX_NODES) this.fail(`节点数超过 ${MAX_NODES}`)
+    if (this.nodeCount > MAX_NODES) this.fail(t.codec.parse.nodeLimit(MAX_NODES))
     return value
   }
 
   private assignHandle<T extends HandlePayload>(entry: T, origin = this.reader.mark()): T & { origin: number } {
-    if (this.handles.size >= MAX_HANDLES) this.fail(`handle 数超过 ${MAX_HANDLES}`)
+    if (this.handles.size >= MAX_HANDLES) this.fail(t.codec.java.handleLimit(MAX_HANDLES))
     const handle = this.nextHandle
     this.nextHandle += 1
     const stored = { ...entry, origin }
@@ -366,9 +372,7 @@ class Parser {
   private snapshot(): ParserSnapshot {
     this.backtrackHandleCopies += this.handles.size + 1
     if (this.backtrackHandleCopies > MAX_BACKTRACK_HANDLE_COPIES) {
-      throw new BacktrackLimitError(
-        `Java 序列化的 SC_WRITE_METHOD handle snapshot 超过 ${MAX_BACKTRACK_HANDLE_COPIES} 项`,
-      )
+      throw new BacktrackLimitError(t.codec.java.snapshotLimit(MAX_BACKTRACK_HANDLE_COPIES))
     }
     return {
       offset: this.reader.mark(),
@@ -405,9 +409,7 @@ class Parser {
     } finally {
       this.backtrackBytes += Math.max(0, this.reader.mark() - start)
       if (this.backtrackBytes > MAX_BACKTRACK_BYTES) {
-        throw new BacktrackLimitError(
-          `Java 序列化的 SC_WRITE_METHOD 重复解析超过 ${MAX_BACKTRACK_BYTES} 字节`,
-        )
+        throw new BacktrackLimitError(t.codec.java.backtrackLimit(MAX_BACKTRACK_BYTES))
       }
     }
   }
@@ -415,7 +417,7 @@ class Parser {
   private readHandle(): { handle: number; entry: HandleEntry } {
     const handle = this.reader.u32()
     const entry = this.handles.get(handle)
-    if (!entry) this.fail(`handle 0x${handle.toString(16)} 不存在或已经被 reset`)
+    if (!entry) this.fail(t.codec.java.handleMissing(handle.toString(16)))
     return { handle, entry }
   }
 
@@ -429,11 +431,11 @@ class Parser {
   run(): Node {
     const magic = this.reader.u16()
     if (magic !== STREAM_MAGIC) {
-      this.fail(`stream magic 应该是 ac ed，实际是 ${magic.toString(16).padStart(4, '0')}`)
+      this.fail(t.codec.java.badMagic(magic.toString(16).padStart(4, '0')))
     }
     const version = this.reader.u16()
     if (version !== STREAM_VERSION) {
-      this.fail(`stream version 应该是 00 05，实际是 ${version.toString(16).padStart(4, '0')}`)
+      this.fail(t.codec.java.badVersion(version.toString(16).padStart(4, '0')))
     }
 
     const contents: JavaContent[] = []
@@ -453,46 +455,46 @@ class Parser {
   }
 
   private readContent(depth: number, allowReset = false): JavaContent {
-    if (depth > MAX_DEPTH) this.fail(`嵌套超过 ${MAX_DEPTH} 层`)
+    if (depth > MAX_DEPTH) this.fail(t.codec.parse.nestingTooDeep(MAX_DEPTH))
     const tag = this.reader.peek()
 
     if (tag === TC_BLOCKDATA || tag === TC_BLOCKDATALONG) {
       return { kind: 'block', value: this.readBlockData() }
     }
     if (tag === TC_RESET) {
-      if (!allowReset) this.fail('TC_RESET 只能出现在顶层 content，不能嵌在对象或 annotation 里')
+      if (!allowReset) this.fail(t.codec.java.resetNested)
       this.reader.u8()
       this.resetHandles()
       return { kind: 'reset', epoch: this.epoch }
     }
-    if (tag === TC_ENDBLOCKDATA) this.fail('TC_ENDBLOCKDATA 出现在没有 annotation 的地方')
+    if (tag === TC_ENDBLOCKDATA) this.fail(t.codec.java.endBlockDataStray)
     return { kind: 'value', value: this.readValue(depth) }
   }
 
   private readBlockData(): Uint8Array {
     const tag = this.reader.u8()
     if (tag === TC_BLOCKDATA) return this.reader.bytes(this.reader.u8())
-    if (tag !== TC_BLOCKDATALONG) this.fail('这里应该是 blockdata')
+    if (tag !== TC_BLOCKDATALONG) this.fail(t.codec.java.expectedBlockData)
     const length = this.reader.i32()
-    if (length < 0) this.fail(`TC_BLOCKDATALONG 声明了负长度 ${length}`)
+    if (length < 0) this.fail(t.codec.java.blockDataNegativeLength(length))
     return this.reader.bytes(length)
   }
 
   private readAnnotation(depth: number, what: string): JavaContent[] {
     const contents: JavaContent[] = []
     for (;;) {
-      if (this.reader.done) this.fail(`${what}缺少 TC_ENDBLOCKDATA`)
+      if (this.reader.done) this.fail(t.codec.java.annotationUnterminated(what))
       if (this.reader.peek() === TC_ENDBLOCKDATA) {
         this.reader.u8()
         return contents
       }
-      if (contents.length >= MAX_ITEMS) this.fail(`${what}的内容项超过 ${MAX_ITEMS}`)
+      if (contents.length >= MAX_ITEMS) this.fail(t.codec.java.annotationTooMany(what, MAX_ITEMS))
       contents.push(this.readContent(depth + 1))
     }
   }
 
   private readValue(depth: number): Node {
-    if (depth > MAX_DEPTH) this.fail(`嵌套超过 ${MAX_DEPTH} 层`)
+    if (depth > MAX_DEPTH) this.fail(t.codec.parse.nestingTooDeep(MAX_DEPTH))
     const origin = this.reader.mark()
     const tag = this.reader.u8()
 
@@ -525,50 +527,53 @@ class Parser {
       case TC_EXCEPTION:
         return this.throwWriteException(depth + 1)
       case TC_RESET:
-        this.fail('TC_RESET 只能出现在 content 边界，不能代替一个字段值')
+        this.fail(t.codec.java.resetAsValue)
       case TC_BLOCKDATA:
       case TC_BLOCKDATALONG:
-        this.fail('blockdata 不是对象值，只能出现在 stream / annotation 内容里')
+        this.fail(t.codec.java.blockDataAsValue)
       case TC_ENDBLOCKDATA:
-        this.fail('TC_ENDBLOCKDATA 不能当对象值')
+        this.fail(t.codec.java.endBlockDataAsValue)
       default:
-        return this.fail(`不认识 type code 0x${tag.toString(16).padStart(2, '0')}`)
+        return this.fail(t.codec.java.unknownTypeCode(tag.toString(16).padStart(2, '0')))
     }
   }
 
   /* ── class descriptor ──────────────────────────────── */
 
   private readClassDesc(depth: number): ClassDesc | null {
-    if (depth > MAX_DEPTH) this.fail(`class descriptor 嵌套超过 ${MAX_DEPTH} 层`)
+    if (depth > MAX_DEPTH) this.fail(t.codec.java.classDescNesting(MAX_DEPTH))
     const origin = this.reader.mark()
     const tag = this.reader.u8()
     if (tag === TC_NULL) return null
     if (tag === TC_REFERENCE) {
       const { handle, entry } = this.readHandle()
       if (entry.kind !== 'classDesc') {
-        this.fail(`handle 0x${handle.toString(16)} 不是 class descriptor`)
+        this.fail(t.codec.java.handleNotClassDesc(handle.toString(16)))
       }
       if (!entry.value.complete) {
-        this.fail(`handle 0x${handle.toString(16)} 指向尚未写完的 class descriptor`)
+        this.fail(t.codec.java.handleIncompleteClassDesc(handle.toString(16)))
       }
       return entry.value
     }
     if (tag === TC_CLASSDESC) return this.readNewClassDesc(depth + 1, false, origin)
     if (tag === TC_PROXYCLASSDESC) return this.readNewClassDesc(depth + 1, true, origin)
-    return this.fail(`class descriptor 位置出现了 0x${tag.toString(16).padStart(2, '0')}`)
+    return this.fail(t.codec.java.unexpectedInClassDesc(tag.toString(16).padStart(2, '0')))
   }
 
-  private requiredClassDesc(depth: number, what: string): ClassDesc {
+  private requiredClassDesc(
+    depth: number,
+    what: keyof Messages['codec']['java']['nullClassDesc'],
+  ): ClassDesc {
     const descriptor = this.readClassDesc(depth)
-    if (!descriptor) this.fail(`${what}的 class descriptor 不能是 null`)
+    if (!descriptor) this.fail(t.codec.java.nullClassDesc[what])
     return descriptor
   }
 
   private readNewClassDesc(depth: number, proxy: boolean, origin: number): ClassDesc {
-    if (depth > MAX_DEPTH) this.fail(`class descriptor 嵌套超过 ${MAX_DEPTH} 层`)
+    if (depth > MAX_DEPTH) this.fail(t.codec.java.classDescNesting(MAX_DEPTH))
     if (proxy) return this.readProxyClassDesc(depth, origin)
 
-    const name = this.reader.shortUtf('类名')
+    const name = this.reader.shortUtf(t.codec.java.label.className)
     const serialVersionUid = this.reader.i64()
     const layer: JavaClassLayer = {
       kind: 'class',
@@ -587,8 +592,8 @@ class Parser {
     const flags = this.reader.u8()
     layer.flags = flags
     const fieldCount = this.reader.i16()
-    if (fieldCount < 0) this.fail(`类 ${name} 声明了负字段数 ${fieldCount}`)
-    this.reader.checkCount(fieldCount, 3, '字段')
+    if (fieldCount < 0) this.fail(t.codec.java.negativeFieldCount(name, fieldCount))
+    this.reader.checkCount(fieldCount, 3, 'field')
 
     let objectFieldsStarted = false
     let previousPrimitive = ''
@@ -598,41 +603,41 @@ class Parser {
     for (let i = 0; i < fieldCount; i += 1) {
       const type = String.fromCharCode(this.reader.u8())
       if (!PRIMITIVE_TYPES.has(type) && !OBJECT_TYPES.has(type)) {
-        this.fail(`字段 type code ${JSON.stringify(type)} 不合法`)
+        this.fail(t.codec.java.badFieldTypeCode(JSON.stringify(type)))
       }
-      const fieldName = this.reader.shortUtf('字段名')
-      if (fieldNames.has(fieldName)) this.fail(`类 ${name} 重复声明了字段 ${fieldName}`)
+      const fieldName = this.reader.shortUtf(t.codec.java.label.fieldName)
+      if (fieldNames.has(fieldName)) this.fail(t.codec.java.duplicateField(name, fieldName))
       fieldNames.add(fieldName)
 
       if (OBJECT_TYPES.has(type)) {
         objectFieldsStarted = true
         if (previousObject !== '' && fieldName <= previousObject) {
-          this.fail(`类 ${name} 的对象字段没有按名称升序排列`)
+          this.fail(t.codec.java.objectFieldsUnsorted(name))
         }
         previousObject = fieldName
       } else {
-        if (objectFieldsStarted) this.fail(`类 ${name} 的 primitive 字段出现在对象字段之后`)
+        if (objectFieldsStarted) this.fail(t.codec.java.primitiveAfterObject(name))
         if (previousPrimitive !== '' && fieldName <= previousPrimitive) {
-          this.fail(`类 ${name} 的 primitive 字段没有按名称升序排列`)
+          this.fail(t.codec.java.primitiveFieldsUnsorted(name))
         }
         previousPrimitive = fieldName
       }
 
       let className: string | null = null
       if (OBJECT_TYPES.has(type)) {
-        className = this.readStringObject(depth + 1, '字段类型').value
+        className = this.readStringObject(depth + 1, 'fieldType').value
         if (type === 'L' && !validFieldDescriptor(className, false)) {
-          this.fail(`对象字段 ${fieldName} 的 descriptor ${JSON.stringify(className)} 不合法`)
+          this.fail(t.codec.java.badObjectFieldDescriptor(fieldName, JSON.stringify(className)))
         }
         if (type === '[' && !validFieldDescriptor(className, true)) {
-          this.fail(`数组字段 ${fieldName} 的 descriptor ${JSON.stringify(className)} 不合法`)
+          this.fail(t.codec.java.badArrayFieldDescriptor(fieldName, JSON.stringify(className)))
         }
       }
       layer.fields.push({ type, name: fieldName, className })
     }
 
     this.validateFlags(layer)
-    layer.annotations = this.readAnnotation(depth + 1, `类 ${name} 的 annotation`)
+    layer.annotations = this.readAnnotation(depth + 1, t.codec.java.label.classAnnotation(name))
     descriptor.superClass = this.readClassDesc(depth + 1)
     descriptor.complete = true
     return descriptor
@@ -652,10 +657,10 @@ class Parser {
     this.assignHandle({ kind: 'classDesc', value: descriptor }, origin)
 
     const count = this.reader.i32()
-    if (count > 0xffff) this.fail(`proxy interface 数量 ${count} 超过 65535`)
-    this.reader.checkCount(count, 2, 'proxy interface')
+    if (count > 0xffff) this.fail(t.codec.java.proxyInterfaceLimit(count))
+    this.reader.checkCount(count, 2, 'proxyInterface')
     for (let i = 0; i < count; i += 1) {
-      layer.interfaces.push(this.reader.shortUtf('proxy interface 名'))
+      layer.interfaces.push(this.reader.shortUtf(t.codec.java.label.proxyInterfaceName))
     }
     layer.annotations = this.readAnnotation(depth + 1, 'proxy class annotation')
     descriptor.superClass = this.readClassDesc(depth + 1)
@@ -666,32 +671,32 @@ class Parser {
   private validateFlags(layer: JavaClassLayer): void {
     const flags = layer.flags as number
     if ((flags & ~KNOWN_FLAGS) !== 0) {
-      this.fail(`类 ${layer.name} 含未知 classDescFlags 0x${(flags & ~KNOWN_FLAGS).toString(16)}`)
+      this.fail(t.codec.java.unknownFlags(layer.name, (flags & ~KNOWN_FLAGS).toString(16)))
     }
     if (![0x00, 0x02, 0x03, 0x04, 0x0c, 0x12].includes(flags)) {
-      this.fail(`类 ${layer.name} 的 classDescFlags 组合 0x${flags.toString(16)} 不合法`)
+      this.fail(t.codec.java.badFlagCombination(layer.name, flags.toString(16)))
     }
     const serializable = (flags & SC_SERIALIZABLE) !== 0
     const externalizable = (flags & SC_EXTERNALIZABLE) !== 0
     if (serializable && externalizable) {
-      this.fail(`类 ${layer.name} 同时标了 SC_SERIALIZABLE 与 SC_EXTERNALIZABLE`)
+      this.fail(t.codec.java.serializableAndExternalizable(layer.name))
     }
     if ((flags & SC_WRITE_METHOD) !== 0 && !serializable) {
-      this.fail(`类 ${layer.name} 的 SC_WRITE_METHOD 没有配 SC_SERIALIZABLE`)
+      this.fail(t.codec.java.writeMethodWithoutSerializable(layer.name))
     }
     if ((flags & SC_BLOCK_DATA) !== 0 && !externalizable) {
-      this.fail(`类 ${layer.name} 的 SC_BLOCK_DATA 没有配 SC_EXTERNALIZABLE`)
+      this.fail(t.codec.java.blockDataWithoutExternalizable(layer.name))
     }
     if ((flags & SC_ENUM) !== 0) {
-      if (!serializable || externalizable) this.fail(`枚举类 ${layer.name} 的 flags 组合不合法`)
-      if (layer.fields.length !== 0) this.fail(`枚举类 ${layer.name} 不应该声明序列化字段`)
-      if (layer.serialVersionUid !== 0n) this.fail(`枚举类 ${layer.name} 的 SUID 应该是 0`)
+      if (!serializable || externalizable) this.fail(t.codec.java.enumBadFlags(layer.name))
+      if (layer.fields.length !== 0) this.fail(t.codec.java.enumHasFields(layer.name))
+      if (layer.serialVersionUid !== 0n) this.fail(t.codec.java.enumSuid(layer.name))
     }
     if (externalizable && layer.fields.length !== 0) {
-      this.fail(`Externalizable 类 ${layer.name} 不应该有默认字段表`)
+      this.fail(t.codec.java.externalizableHasFields(layer.name))
     }
     if (!serializable && !externalizable && layer.fields.length !== 0) {
-      this.fail(`没有序列化 flags 的类 ${layer.name} 不应该有字段表`)
+      this.fail(t.codec.java.noFlagsHasFields(layer.name))
     }
   }
 
@@ -701,9 +706,9 @@ class Parser {
     let current: ClassDesc | null = descriptor
 
     while (current) {
-      if (seen.has(current)) this.fail('class descriptor 的父类链形成了环')
+      if (seen.has(current)) this.fail(t.codec.java.superclassCycle)
       if (derivedFirst.length >= MAX_CLASS_CHAIN) {
-        this.fail(`class descriptor 的父类链超过 ${MAX_CLASS_CHAIN} 层`)
+        this.fail(t.codec.java.superclassChainTooLong(MAX_CLASS_CHAIN))
       }
       seen.add(current)
       derivedFirst.push(current.layer)
@@ -727,25 +732,28 @@ class Parser {
     return { value, node: this.node({ t: 'str', v: value }) }
   }
 
-  private readStringObject(depth: number, what: string): StringObject {
-    if (depth > MAX_DEPTH) this.fail(`嵌套超过 ${MAX_DEPTH} 层`)
+  private readStringObject(
+    depth: number,
+    what: keyof Messages['codec']['java']['stringRef'],
+  ): StringObject {
+    if (depth > MAX_DEPTH) this.fail(t.codec.parse.nestingTooDeep(MAX_DEPTH))
     const origin = this.reader.mark()
     const tag = this.reader.u8()
     if (tag === TC_STRING || tag === TC_LONGSTRING) return this.readNewString(tag, origin)
     if (tag === TC_REFERENCE) {
       const { handle, entry } = this.readHandle()
       if (entry.kind !== 'string' || entry.value === null) {
-        this.fail(`${what}引用的 handle 0x${handle.toString(16)} 不是已经写完的 String`)
+        this.fail(t.codec.java.stringRef[what](handle.toString(16)))
       }
       return { value: entry.value, node: this.referenceNode(handle, entry) }
     }
-    return this.fail(`${what}应该是 String 或 String 引用，实际 type code 是 0x${tag.toString(16)}`)
+    return this.fail(t.codec.java.stringExpected[what](tag.toString(16)))
   }
 
   /* ── objects / classdata ───────────────────────────── */
 
   private readNewObject(depth: number, origin: number): Node {
-    const descriptor = this.requiredClassDesc(depth + 1, '对象')
+    const descriptor = this.requiredClassDesc(depth + 1, 'object')
     this.assignHandle({ kind: 'value', summary: `object ${this.classNameOf(descriptor)}` }, origin)
     const chain = this.classChain(descriptor)
     const classes: JavaClassData[] = chain.map((layer) => ({
@@ -761,13 +769,13 @@ class Parser {
       (descriptor.superClass?.layer.kind !== 'class' ||
         descriptor.superClass.layer.name !== 'java.lang.reflect.Proxy')
     ) {
-      this.fail('dynamic proxy 的直接 superclass descriptor 必须是 java.lang.reflect.Proxy')
+      this.fail(t.codec.java.proxySuperclass)
     }
     if (leaf.kind === 'class') {
       const leafFlags = leaf.flags as number
-      if (leaf.name.startsWith('[')) this.fail(`数组类型 ${leaf.name} 应该用 TC_ARRAY，不能用 TC_OBJECT`)
+      if (leaf.name.startsWith('[')) this.fail(t.codec.java.arrayAsObject(leaf.name))
       if ((leafFlags & (SC_SERIALIZABLE | SC_EXTERNALIZABLE)) === 0) {
-        this.fail(`TC_OBJECT 的最派生类 ${leaf.name} 没有可用的序列化 flags`)
+        this.fail(t.codec.java.leafWithoutFlags(leaf.name))
       }
     }
     if (leaf.kind === 'class' && ((leaf.flags as number) & SC_EXTERNALIZABLE) !== 0) {
@@ -775,13 +783,13 @@ class Parser {
       if ((flags & SC_BLOCK_DATA) === 0) {
         // Protocol 1 externalContents 没有结束标记；规范明确只有该类的
         // readExternal 知道该读多少。猜边界会把后面的对象吃错，必须拒绝。
-        this.fail(`Externalizable 类 ${leaf.name} 使用 protocol 1，缺少可机械解析的结束边界`)
+        this.fail(t.codec.java.externalizableProtocol1(leaf.name))
       }
       // Externalizable 的 writeExternal 负责**整个对象**，不会再沿 descriptor 链
       // 自动写父类字段；只有最派生类这一段 objectAnnotation。
       classes[classes.length - 1].custom = this.readAnnotation(
         depth + 1,
-        `Externalizable 类 ${leaf.name} 的数据`,
+        t.codec.java.label.externalData(leaf.name),
       )
       return this.node({
         t: 'java',
@@ -798,15 +806,15 @@ class Parser {
 
       const flags = layer.flags as number
       if ((flags & SC_ENUM) !== 0) {
-        this.fail(`枚举类 ${layer.name} 应该用 TC_ENUM，不能用 TC_OBJECT`)
+        this.fail(t.codec.java.enumAsObject(layer.name))
       }
 
       if ((flags & SC_SERIALIZABLE) !== 0) {
         classes[index] = this.readSerializableClassData(layer, depth + 1)
       } else if ((flags & SC_EXTERNALIZABLE) !== 0) {
-        this.fail(`Externalizable 类 ${layer.name} 不是最派生类，无法按普通 classdata 读取`)
+        this.fail(t.codec.java.externalizableNotLeaf(layer.name))
       } else {
-        this.fail(`TC_OBJECT 的 classdata 链包含没有序列化 flags 的类 ${layer.name}`)
+        this.fail(t.codec.java.chainWithoutFlags(layer.name))
       }
     }
 
@@ -841,7 +849,7 @@ class Parser {
         fields: readFields(),
         custom:
           ((layer.flags as number) & SC_WRITE_METHOD) !== 0
-            ? this.readAnnotation(depth + 1, `类 ${layer.name} 的 custom data`)
+            ? this.readAnnotation(depth + 1, t.codec.java.label.customData(layer.name))
             : [],
         defaultFieldBoundary: 0,
       }
@@ -855,7 +863,7 @@ class Parser {
     const omitted = this.branch(() => ({
       descriptor: layer,
       fields: [],
-      custom: this.readAnnotation(depth + 1, `类 ${layer.name} 的 custom data`),
+      custom: this.readAnnotation(depth + 1, t.codec.java.label.customData(layer.name)),
       defaultFieldBoundary: null,
     }))
     if (omitted.ok) candidates.push({ value: omitted.value, state: omitted.state })
@@ -867,7 +875,7 @@ class Parser {
       const prefixState = this.snapshot()
       const insertion = this.branch(() => {
         const fields = readFields()
-        const suffix = this.readAnnotation(depth + 1, `类 ${layer.name} 的 custom data`)
+        const suffix = this.readAnnotation(depth + 1, t.codec.java.label.customData(layer.name))
         return {
           descriptor: layer,
           fields,
@@ -878,7 +886,7 @@ class Parser {
       if (insertion.ok) {
         candidates.push({ value: insertion.value, state: insertion.state })
         if (candidates.length > MAX_AMBIGUOUS_LAYOUTS) {
-          this.fail(`类 ${layer.name} 的默认字段布局超过 ${MAX_AMBIGUOUS_LAYOUTS} 种`)
+          this.fail(t.codec.java.tooManyLayouts(layer.name, MAX_AMBIGUOUS_LAYOUTS))
         }
       } else if (insertionError === null) {
         insertionError = insertion.error
@@ -902,21 +910,19 @@ class Parser {
       }
 
       if (boundary === MAX_DEFAULT_FIELD_BOUNDARIES) {
-        this.fail(`类 ${layer.name} 的 defaultWriteObject 插入点超过 ${MAX_DEFAULT_FIELD_BOUNDARIES} 个`)
+        this.fail(t.codec.java.tooManyBoundaries(layer.name, MAX_DEFAULT_FIELD_BOUNDARIES))
       }
     }
 
     this.restore(start)
     if (candidates.length === 0) {
       const detail = insertionError ?? (omitted.ok ? '' : omitted.error)
-      this.fail(
-        `类 ${layer.name} 的 SC_WRITE_METHOD 数据找不到唯一的默认字段边界${detail ? `；${detail}` : ''}`,
-      )
+      this.fail(t.codec.java.noUniqueBoundary(layer.name, detail))
     }
     if (candidates.length > 1) {
       const firstState = candidates[0].state
       if (!candidates.every((candidate) => equivalentState(firstState, candidate.state))) {
-        this.fail(`类 ${layer.name} 的多个默认字段布局会留下不同的游标或 handle 状态，拒绝猜测`)
+        this.fail(t.codec.java.ambiguousLayouts(layer.name))
       }
 
       const retainedNodes =
@@ -925,7 +931,7 @@ class Parser {
           (total, candidate) => total + (candidate.state.nodeCount - start.nodeCount),
           0,
         )
-      if (retainedNodes > MAX_NODES) this.fail(`节点数超过 ${MAX_NODES}`)
+      if (retainedNodes > MAX_NODES) this.fail(t.codec.parse.nodeLimit(MAX_NODES))
 
       this.restore(firstState)
       this.nodeCount = retainedNodes
@@ -964,33 +970,33 @@ class Parser {
       case '[':
         return this.readValue(depth + 1)
       default:
-        return this.fail(`字段 ${field.name} 的 type code ${field.type} 不认识`)
+        return this.fail(t.codec.java.unknownFieldTypeCode(field.name, field.type))
     }
   }
 
   /* ── arrays / enum / Class / exception ─────────────── */
 
   private readNewArray(depth: number, origin: number): Node {
-    const descriptor = this.requiredClassDesc(depth + 1, '数组')
+    const descriptor = this.requiredClassDesc(depth + 1, 'array')
     this.assignHandle({ kind: 'value', summary: `array ${this.classNameOf(descriptor)}` }, origin)
     const className = this.classNameOf(descriptor)
     if (descriptor.layer.kind !== 'class' || descriptor.layer.flags !== SC_SERIALIZABLE) {
-      this.fail(`TC_ARRAY 的 class descriptor flags 应该只有 SC_SERIALIZABLE`)
+      this.fail(t.codec.java.arrayFlags)
     }
     if (descriptor.layer.fields.length !== 0 || descriptor.superClass !== null) {
-      this.fail('TC_ARRAY 的 class descriptor 不能有字段或 superclass')
+      this.fail(t.codec.java.arrayFieldsOrSuperclass)
     }
     if (!validArrayClassName(className)) {
-      this.fail(`TC_ARRAY 的 class descriptor ${JSON.stringify(className)} 不是数组类型`)
+      this.fail(t.codec.java.arrayNotArrayType(JSON.stringify(className)))
     }
 
     const count = this.reader.i32()
-    if (count < 0) this.fail(`数组 ${className} 声明了负长度 ${count}`)
+    if (count < 0) this.fail(t.codec.java.arrayNegativeLength(className, count))
     const component = className[1]
     const width = primitiveWidth(component)
 
     if (width !== null && className.length === 2) {
-      const bytes = this.reader.takePrimitiveArray(count, width, `数组 ${className}`)
+      const bytes = this.reader.takePrimitiveArray(count, width, className)
       return this.node({
         t: 'java',
         v: { kind: 'primitiveArray', className, component, count, bytes },
@@ -998,23 +1004,23 @@ class Parser {
     }
 
     if (component !== 'L' && component !== '[') {
-      this.fail(`数组 ${className} 的 component descriptor 不合法`)
+      this.fail(t.codec.java.badComponentDescriptor(className))
     }
-    this.reader.checkCount(count, 1, '数组元素')
+    this.reader.checkCount(count, 1, 'arrayElement')
     const values: Node[] = []
     for (let i = 0; i < count; i += 1) values.push(this.readValue(depth + 1))
     return this.node({ t: 'java', v: { kind: 'array', className, values } })
   }
 
   private readNewEnum(depth: number, origin: number): Node {
-    const descriptor = this.requiredClassDesc(depth + 1, '枚举')
+    const descriptor = this.requiredClassDesc(depth + 1, 'enum')
     this.assignHandle({ kind: 'value', summary: `enum ${this.classNameOf(descriptor)}` }, origin)
     const classes = this.classChain(descriptor)
     const leaf = classes[classes.length - 1]
     if (leaf.kind !== 'class' || ((leaf.flags as number) & SC_ENUM) === 0) {
-      this.fail(`TC_ENUM 的 class descriptor ${leaf.name} 没有 SC_ENUM`)
+      this.fail(t.codec.java.enumWithoutFlag(leaf.name))
     }
-    const name = this.readStringObject(depth + 1, '枚举常量名').node
+    const name = this.readStringObject(depth + 1, 'enumConstantName').node
     return this.node({
       t: 'java',
       v: { kind: 'enum', className: this.classNameOf(descriptor), name, classes },
@@ -1022,14 +1028,14 @@ class Parser {
   }
 
   private readNewClass(depth: number, origin: number): Node {
-    const descriptor = this.requiredClassDesc(depth + 1, 'Class')
+    const descriptor = this.requiredClassDesc(depth + 1, 'class')
     this.assignHandle({ kind: 'value', summary: `Class ${this.classNameOf(descriptor)}` }, origin)
     return this.node({ t: 'java', v: { kind: 'class', classes: this.classChain(descriptor) } })
   }
 
   private throwWriteException(depth: number): never {
     if (this.readingFatalException) {
-      throw new NestedWriteExceptionError('Java 序列化的 TC_EXCEPTION 里面不能再嵌 TC_EXCEPTION')
+      throw new NestedWriteExceptionError(t.codec.java.nestedException)
     }
     this.readingFatalException = true
     let value: Node
@@ -1038,7 +1044,7 @@ class Parser {
     try {
       this.resetHandles()
       if (this.reader.peek() !== TC_OBJECT) {
-        this.fail('TC_EXCEPTION 后面应该是一个 TC_OBJECT Throwable')
+        this.fail(t.codec.java.exceptionNeedsThrowable)
       }
       const origin = this.reader.mark()
       this.reader.u8()

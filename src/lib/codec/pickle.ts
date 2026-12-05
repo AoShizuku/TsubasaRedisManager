@@ -1,3 +1,4 @@
+import { t } from '@/i18n'
 import type { ReadonlyCodec } from './index'
 import type { Node } from './types'
 
@@ -195,7 +196,7 @@ class Reader {
 
   /** 错误信息直接显示给用户，所以要说清"在哪里""期待什么"。 */
   fail(message: string): never {
-    throw new Error(`不是 pickle 数据（偏移 ${this.at}）：${message}`)
+    throw new Error(t.codec.pickle.notPickle(this.at, message))
   }
 
   get offset(): number {
@@ -211,7 +212,7 @@ class Reader {
   }
 
   byte(): number {
-    if (this.at >= this.src.length) this.fail('数据到这里就没了')
+    if (this.at >= this.src.length) this.fail(t.codec.parse.unexpectedEnd)
     const value = this.src[this.at]
     this.at += 1
     return value
@@ -227,7 +228,7 @@ class Reader {
    */
   bytes(len: number): Uint8Array {
     if (len > this.remaining) {
-      this.fail(`声明了 ${len} 个字节，但只剩 ${this.remaining} 个`)
+      this.fail(t.codec.pickle.declaredBytesExceed(len, this.remaining))
     }
     const out = this.src.slice(this.at, this.at + len)
     this.at += len
@@ -251,7 +252,7 @@ class Reader {
     let value = 0n
     for (let i = 7; i >= 0; i -= 1) value = (value << 8n) | BigInt(raw[i])
     if (value > BigInt(this.remaining)) {
-      this.fail(`声明了 ${value} 个字节，但只剩 ${this.remaining} 个`)
+      this.fail(t.codec.pickle.declaredBytesExceed(value, this.remaining))
     }
     return Number(value)
   }
@@ -266,10 +267,10 @@ class Reader {
   line(what: string): Uint8Array {
     const start = this.at
     while (this.at < this.src.length && this.src[this.at] !== 0x0a) {
-      if (this.at - start > MAX_LINE) this.fail(`${what}太长`)
+      if (this.at - start > MAX_LINE) this.fail(t.codec.pickle.lineTooLong(what))
       this.at += 1
     }
-    if (this.at >= this.src.length) this.fail(`${what}没有以换行结束`)
+    if (this.at >= this.src.length) this.fail(t.codec.pickle.lineUnterminated(what))
     const out = this.src.slice(start, this.at)
     this.at += 1 // 吃掉 \n
     return out
@@ -327,7 +328,7 @@ function textOrBytes(raw: Uint8Array): Node {
  */
 function unescapeString(raw: Uint8Array, reader: Reader): Uint8Array {
   if (raw.length < 2 || raw[0] !== raw[raw.length - 1] || (raw[0] !== 0x27 && raw[0] !== 0x22)) {
-    reader.fail('STRING 的参数必须用引号括起来')
+    reader.fail(t.codec.pickle.stringUnquoted)
   }
   const body = raw.subarray(1, raw.length - 1)
   const out: number[] = []
@@ -338,7 +339,7 @@ function unescapeString(raw: Uint8Array, reader: Reader): Uint8Array {
       continue
     }
     i += 1
-    if (i >= body.length) reader.fail('STRING 的内容以一个落单的反斜杠结束')
+    if (i >= body.length) reader.fail(t.codec.pickle.stringTrailingBackslash)
 
     const escape = body[i]
     const simple = SIMPLE_ESCAPES[escape]
@@ -350,7 +351,7 @@ function unescapeString(raw: Uint8Array, reader: Reader): Uint8Array {
       // \xNN —— 恰好两位，位数不够是错的
       const hi = hexValue(body[i + 1])
       const lo = hexValue(body[i + 2])
-      if (hi < 0 || lo < 0) reader.fail('`\\x` 后面应该是两位十六进制')
+      if (hi < 0 || lo < 0) reader.fail(t.codec.pickle.badHexEscape)
       out.push((hi << 4) | lo)
       i += 2
       continue
@@ -422,10 +423,10 @@ function decodeRawUnicodeEscape(raw: Uint8Array, reader: Reader): string {
     let code = 0
     for (let d = 0; d < width; d += 1) {
       const digit = hexValue(raw[i + 2 + d])
-      if (digit < 0) reader.fail(`\`\\${String.fromCharCode(kind)}\` 后面应该是 ${width} 位十六进制`)
+      if (digit < 0) reader.fail(t.codec.pickle.badUnicodeEscape(String.fromCharCode(kind), width))
       code = code * 16 + digit
     }
-    if (code > 0x10ffff) reader.fail('码位超出 Unicode 范围')
+    if (code > 0x10ffff) reader.fail(t.codec.pickle.codePointRange)
     // 单独的 surrogate 码位是合法的 Python str，String.fromCodePoint 也接受
     out += String.fromCodePoint(code)
     i += 1 + width
@@ -453,7 +454,7 @@ class Machine {
   /** 每造一个节点扣一次预算。容器不额外计费，它的元素各自计过了。 */
   private alloc<T extends Node>(node: T): T {
     this.budget -= 1
-    if (this.budget < 0) this.fail(`节点数超过 ${MAX_NODES}`)
+    if (this.budget < 0) this.fail(t.codec.parse.nodeLimit(MAX_NODES))
     return node
   }
 
@@ -463,23 +464,23 @@ class Machine {
 
   private pop(): Node {
     const node = this.stack.pop()
-    if (node === undefined) this.fail('栈空了，但这个 opcode 还要取一个值')
+    if (node === undefined) this.fail(t.codec.pickle.stackEmptyPop)
     if (this.stack.length < (this.marks[this.marks.length - 1] ?? 0)) {
-      this.fail('这个 opcode 取值时越过了 MARK')
+      this.fail(t.codec.pickle.popPastMark)
     }
     return node
   }
 
   private peek(): Node {
     const node = this.stack[this.stack.length - 1]
-    if (node === undefined) this.fail('栈空了，但这个 opcode 还要看一眼栈顶')
+    if (node === undefined) this.fail(t.codec.pickle.stackEmptyPeek)
     return node
   }
 
   /** 弹出最近一个 `MARK` 之后的全部值，`MARK` 本身一并消掉。 */
   private popMark(): Node[] {
     const base = this.marks.pop()
-    if (base === undefined) this.fail('这里需要一个 MARK，但前面没有')
+    if (base === undefined) this.fail(t.codec.pickle.missingMark)
     return this.stack.splice(base)
   }
 
@@ -500,7 +501,7 @@ class Machine {
    * 取不到就抛错，不给默认值 —— 一个 `undefined` 混进树里比失败难查得多。
    */
   private loadGet(index: number): void {
-    if (!this.memo.has(index)) this.fail(`memo 里没有编号 ${index}`)
+    if (!this.memo.has(index)) this.fail(t.codec.pickle.memoMissing(index))
     this.push(this.alloc({ t: 'call', fn: `${MARK_PREFIX}memo:${index}`, v: null }))
   }
 
@@ -530,20 +531,20 @@ class Machine {
   /** `push(...items)` 会在 items 上万时把参数栈撑爆，容器操作一律用循环。 */
   private appendInto(items: Node[]): void {
     const target = this.containerFor('arr')
-    if (target.t !== 'arr') this.fail(`APPEND 的目标应该是一个 list，实际是 ${target.t}`)
+    if (target.t !== 'arr') this.fail(t.codec.pickle.appendTarget(target.t))
     for (const item of items) target.v.push(item)
   }
 
   private setItemsInto(items: Node[]): void {
-    if (items.length % 2 !== 0) this.fail('SETITEMS 的键与值没有配成对')
+    if (items.length % 2 !== 0) this.fail(t.codec.pickle.setItemsUnpaired)
     const target = this.containerFor('map')
-    if (target.t !== 'map') this.fail(`SETITEM 的目标应该是一个 dict，实际是 ${target.t}`)
+    if (target.t !== 'map') this.fail(t.codec.pickle.setItemTarget(target.t))
     for (let i = 0; i < items.length; i += 2) target.v.push([items[i], items[i + 1]])
   }
 
   private addItemsInto(items: Node[]): void {
     const target = this.containerFor('set')
-    if (target.t !== 'seq') this.fail(`ADDITEMS 的目标应该是一个 set，实际是 ${target.t}`)
+    if (target.t !== 'seq') this.fail(t.codec.pickle.addItemsTarget(target.t))
     for (const item of items) target.v.push(item)
   }
 
@@ -559,9 +560,9 @@ class Machine {
     const state = this.pop()
     const target = this.peek()
     if (target.t !== 'call') {
-      this.fail(`BUILD 的目标应该是一个对象，实际是 ${target.t}`)
+      this.fail(t.codec.pickle.buildTarget(target.t))
     }
-    if (target.state !== undefined) this.fail('同一个对象上有两次 BUILD')
+    if (target.state !== undefined) this.fail(t.codec.pickle.buildTwice)
     target.state = state
   }
 
@@ -573,13 +574,13 @@ class Machine {
   /** 把一个引用变成一次调用。`v: null → Node[]` 正是"没被调用 → 被调用了"。 */
   private callWith(callee: Node, args: Node[]): Node {
     if (callee.t !== 'call' || callee.v !== null) {
-      this.fail(`这里应该是一个可调用对象，实际是 ${callee.t}`)
+      this.fail(t.codec.pickle.notCallable(callee.t))
     }
     return this.alloc({ t: 'call', fn: callee.fn, v: args })
   }
 
   private textFromStack(node: Node, what: string): string {
-    if (node.t !== 'str') this.fail(`${what}应该是字符串，实际是 ${node.t}`)
+    if (node.t !== 'str') this.fail(t.codec.pickle.expectedString(what, node.t))
     return node.v
   }
 
@@ -593,10 +594,10 @@ class Machine {
     // 消费完整性，两条一起断言，见文件头。顺序要紧：先说栈的事，
     // 因为"栈上不止一个值"往往是解析走偏的**因**，尾部有剩是它的果
     if (this.stack.length !== 1) {
-      this.fail(`STOP 时栈上有 ${this.stack.length} 个值，应该恰好一个`)
+      this.fail(t.codec.pickle.stopStack(this.stack.length))
     }
     if (!this.reader.done) {
-      this.fail(`STOP 之后还剩 ${this.reader.remaining} 个字节没有解释`)
+      this.fail(t.codec.pickle.stopTrailing(this.reader.remaining))
     }
     return this.stack[0]
   }
@@ -606,7 +607,7 @@ class Machine {
       /* ── 协议与分帧 ── */
       case OP_PROTO: {
         const version = this.reader.byte()
-        if (version > MAX_PROTOCOL) this.fail(`protocol ${version} 还不认识`)
+        if (version > MAX_PROTOCOL) this.fail(t.codec.pickle.unknownProtocol(version))
         return
       }
       case OP_FRAME: {
@@ -628,14 +629,14 @@ class Machine {
       case OP_INT: {
         // `I01\n` / `I00\n` 是 protocol 0 的 True / False —— 它们**不是**整数 1 和 0，
         // 解成 int 会把类型悄悄改掉
-        const text = this.reader.asciiLine('INT 的参数')
+        const text = this.reader.asciiLine(t.codec.pickle.label.argument('INT'))
         if (text === '01') return this.push(this.alloc({ t: 'bool', v: true }))
         if (text === '00') return this.push(this.alloc({ t: 'bool', v: false }))
         return this.push(this.alloc({ t: 'int', v: this.intFromText(text, 'INT') }))
       }
       case OP_LONG: {
         // 尾部的 `L` 是 Python 2 的 long 后缀，可有可无
-        const text = this.reader.asciiLine('LONG 的参数')
+        const text = this.reader.asciiLine(t.codec.pickle.label.argument('LONG'))
         const body = text.endsWith('L') ? text.slice(0, -1) : text
         return this.push(this.alloc({ t: 'int', v: this.intFromText(body, 'LONG') }))
       }
@@ -654,7 +655,7 @@ class Machine {
       case OP_FLOAT: {
         // 不填 `literal`：那个字段是给往返自检用的（同一个 double 有多种写法），
         // 而这里根本没有 encode 那一侧。见 types.ts
-        const text = this.reader.asciiLine('FLOAT 的参数')
+        const text = this.reader.asciiLine(t.codec.pickle.label.argument('FLOAT'))
         return this.push(this.alloc({ t: 'float', v: this.floatFromText(text), bits: 64 }))
       }
       case OP_BINFLOAT: {
@@ -666,7 +667,7 @@ class Machine {
 
       /* ── 字符串与字节 ── */
       case OP_STRING: {
-        const raw = unescapeString(this.reader.line('STRING 的参数'), this.reader)
+        const raw = unescapeString(this.reader.line(t.codec.pickle.label.argument('STRING')), this.reader)
         return this.push(this.alloc(textOrBytes(raw)))
       }
       case OP_BINSTRING:
@@ -674,7 +675,10 @@ class Machine {
       case OP_SHORT_BINSTRING:
         return this.push(this.alloc(textOrBytes(this.reader.bytes(this.reader.uint(1)))))
       case OP_UNICODE: {
-        const text = decodeRawUnicodeEscape(this.reader.line('UNICODE 的参数'), this.reader)
+        const text = decodeRawUnicodeEscape(
+          this.reader.line(t.codec.pickle.label.argument('UNICODE')),
+          this.reader,
+        )
         return this.push(this.alloc({ t: 'str', v: text }))
       }
       case OP_BINUNICODE:
@@ -717,7 +721,7 @@ class Machine {
         return this.push(this.alloc({ t: 'seq', cls: 'frozenset', v: this.popMark() }))
       case OP_DICT: {
         const items = this.popMark()
-        if (items.length % 2 !== 0) this.fail('DICT 的键与值没有配成对')
+        if (items.length % 2 !== 0) this.fail(t.codec.pickle.dictUnpaired)
         const pairs: Array<[Node, Node]> = []
         for (let i = 0; i < items.length; i += 2) pairs.push([items[i], items[i + 1]])
         return this.push(this.alloc({ t: 'map', v: pairs }))
@@ -740,7 +744,10 @@ class Machine {
 
       /* ── memo ── */
       case OP_PUT:
-        return this.memoPut(this.parseIndex(this.reader.asciiLine('PUT 的参数')), this.peek())
+        return this.memoPut(
+          this.parseIndex(this.reader.asciiLine(t.codec.pickle.label.argument('PUT'))),
+          this.peek(),
+        )
       case OP_BINPUT:
         return this.memoPut(this.reader.uint(1), this.peek())
       case OP_LONG_BINPUT:
@@ -749,7 +756,7 @@ class Machine {
         // 编号是**当前 memo 的条数**，不是流里的某个数字
         return this.memoPut(this.memo.size, this.peek())
       case OP_GET:
-        return this.loadGet(this.parseIndex(this.reader.asciiLine('GET 的参数')))
+        return this.loadGet(this.parseIndex(this.reader.asciiLine(t.codec.pickle.label.argument('GET'))))
       case OP_BINGET:
         return this.loadGet(this.reader.uint(1))
       case OP_LONG_BINGET:
@@ -757,7 +764,7 @@ class Machine {
 
       /* ── 栈操作 ── */
       case OP_MARK: {
-        if (this.marks.length >= MAX_MARKS) this.fail(`MARK 超过 ${MAX_MARKS} 层`)
+        if (this.marks.length >= MAX_MARKS) this.fail(t.codec.pickle.markLimit(MAX_MARKS))
         this.marks.push(this.stack.length)
         return
       }
@@ -779,20 +786,20 @@ class Machine {
 
       /* ── 对象构造。这几个就是"反序列化即执行"的那几个 ── */
       case OP_GLOBAL: {
-        const moduleName = this.reader.asciiLine('GLOBAL 的模块名')
-        const attrName = this.reader.asciiLine('GLOBAL 的属性名')
+        const moduleName = this.reader.asciiLine(t.codec.pickle.label.moduleName('GLOBAL'))
+        const attrName = this.reader.asciiLine(t.codec.pickle.label.attributeName('GLOBAL'))
         return this.push(this.globalName(moduleName, attrName))
       }
       case OP_STACK_GLOBAL: {
-        const attrName = this.textFromStack(this.pop(), 'STACK_GLOBAL 的属性名')
-        const moduleName = this.textFromStack(this.pop(), 'STACK_GLOBAL 的模块名')
+        const attrName = this.textFromStack(this.pop(), t.codec.pickle.label.attributeName('STACK_GLOBAL'))
+        const moduleName = this.textFromStack(this.pop(), t.codec.pickle.label.moduleName('STACK_GLOBAL'))
         return this.push(this.globalName(moduleName, attrName))
       }
       case OP_REDUCE: {
         const args = this.pop()
         const callee = this.pop()
         if (args.t !== 'seq' || args.cls !== 'tuple') {
-          this.fail(`REDUCE 的参数应该是一个 tuple，实际是 ${args.t}`)
+          this.fail(t.codec.pickle.argsNotTuple('REDUCE', args.t))
         }
         return this.push(this.callWith(callee, args.v))
       }
@@ -800,7 +807,7 @@ class Machine {
         const args = this.pop()
         const cls = this.pop()
         if (args.t !== 'seq' || args.cls !== 'tuple') {
-          this.fail(`NEWOBJ 的参数应该是一个 tuple，实际是 ${args.t}`)
+          this.fail(t.codec.pickle.argsNotTuple('NEWOBJ', args.t))
         }
         return this.push(this.callWith(cls, args.v))
       }
@@ -809,15 +816,15 @@ class Machine {
         const args = this.pop()
         const cls = this.pop()
         if (args.t !== 'seq' || args.cls !== 'tuple') {
-          this.fail(`NEWOBJ_EX 的参数应该是一个 tuple，实际是 ${args.t}`)
+          this.fail(t.codec.pickle.argsNotTuple('NEWOBJ_EX', args.t))
         }
         // 关键字参数摆在位置参数后面，用一个 map 节点兜着 —— 丢掉它等于
         // 隐去了一部分"加载时会拿什么去调用"
         return this.push(this.callWith(cls, [...args.v, kwargs]))
       }
       case OP_INST: {
-        const moduleName = this.reader.asciiLine('INST 的模块名')
-        const attrName = this.reader.asciiLine('INST 的属性名')
+        const moduleName = this.reader.asciiLine(t.codec.pickle.label.moduleName('INST'))
+        const attrName = this.reader.asciiLine(t.codec.pickle.label.attributeName('INST'))
         const args = this.popMark()
         return this.push(this.alloc({ t: 'call', fn: `${moduleName}.${attrName}`, v: args }))
       }
@@ -825,7 +832,7 @@ class Machine {
         // MARK 之后第一个是类，其余是参数
         const items = this.popMark()
         const callee = items.shift()
-        if (callee === undefined) this.fail('OBJ 后面没有类')
+        if (callee === undefined) this.fail(t.codec.pickle.objWithoutClass)
         return this.push(this.callWith(callee, items))
       }
       case OP_BUILD:
@@ -833,7 +840,7 @@ class Machine {
 
       /* ── 引用类：名字不在字节流里 ── */
       case OP_PERSID: {
-        const id = this.reader.asciiLine('PERSID 的参数')
+        const id = this.reader.asciiLine(t.codec.pickle.label.argument('PERSID'))
         return this.push(
           this.alloc({
             t: 'call',
@@ -854,13 +861,10 @@ class Machine {
       /* ── protocol 5 的带外缓冲：数据根本不在这段字节里 ── */
       case OP_NEXT_BUFFER:
       case OP_READONLY_BUFFER:
-        this.fail(
-          'protocol 5 的带外缓冲（out-of-band buffer）把数据放在字节流之外，' +
-            '需要额外的传输通道才能读 —— Redis 里存不下这种值',
-        )
+        this.fail(t.codec.pickle.outOfBand)
     }
 
-    this.fail(`没有 0x${op.toString(16).padStart(2, '0')} 这个 opcode`)
+    this.fail(t.codec.pickle.unknownOpcode(op.toString(16).padStart(2, '0')))
   }
 
   private pushTuple(count: number): void {
@@ -876,7 +880,7 @@ class Machine {
   }
 
   private intFromText(text: string, what: string): bigint {
-    if (!INT_TEXT.test(text)) this.fail(`\`${text}\` 不是 ${what} 该有的整数`)
+    if (!INT_TEXT.test(text)) this.fail(t.codec.pickle.badInt(text, what))
     return BigInt(text)
   }
 
@@ -891,12 +895,12 @@ class Machine {
     if (text === 'inf') return Number.POSITIVE_INFINITY
     if (text === '-inf') return Number.NEGATIVE_INFINITY
     if (text === 'nan') return Number.NaN
-    if (!FLOAT_TEXT.test(text)) this.fail(`\`${text}\` 不是一个浮点字面量`)
+    if (!FLOAT_TEXT.test(text)) this.fail(t.codec.parse.notFloatLiteral(text))
     return Number(text)
   }
 
   private parseIndex(text: string): number {
-    if (!INDEX_TEXT.test(text)) this.fail(`\`${text}\` 不是一个 memo 编号`)
+    if (!INDEX_TEXT.test(text)) this.fail(t.codec.pickle.badMemoIndex(text))
     return Number(text)
   }
 }
@@ -922,7 +926,7 @@ function assertDepth(root: Node): void {
 
   while (pending.length > 0) {
     const [node, depth] = pending.pop() as [Node, number]
-    if (depth > MAX_DEPTH) throw new Error(`不是 pickle 数据：嵌套超过 ${MAX_DEPTH} 层`)
+    if (depth > MAX_DEPTH) throw new Error(t.codec.pickle.nestingTooDeep(MAX_DEPTH))
     if (visited.has(node)) continue
     visited.add(node)
 

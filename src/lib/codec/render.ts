@@ -1,3 +1,4 @@
+import { t } from '@/i18n'
 import type {
   JavaClassData,
   JavaClassDataLayout,
@@ -400,14 +401,14 @@ function block(
   depth: number,
 ): string {
   if (count === 0) return `${open}${close}`
-  if (depth >= MAX_DEPTH) return `${open} … 嵌套过深，${count} 项未展开 ${close}`
+  if (depth >= MAX_DEPTH) return `${open} ${t.codec.render.tooDeep(count)} ${close}`
 
   const pad = INDENT.repeat(depth + 1)
   const shown = Math.min(count, MAX_ITEMS)
   const lines: string[] = []
   // 先切再渲染：一个百万元素的数组不能为了丢弃而先全部渲染一遍
   for (let i = 0; i < shown; i += 1) lines.push(pad + renderItem(i))
-  if (count > shown) lines.push(`${pad}… 还有 ${count - shown} 项未显示`)
+  if (count > shown) lines.push(`${pad}${t.codec.render.moreItems(count - shown)}`)
 
   return `${open}\n${lines.join('\n')}\n${INDENT.repeat(depth)}${close}`
 }

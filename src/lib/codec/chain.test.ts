@@ -12,7 +12,7 @@ import {
   rebaseChain,
   resetChain,
   saveBlockedReason,
-  TERMINAL_REASON,
+  terminalReason,
   undoStep,
   type CodecChain,
 } from './chain'
@@ -146,8 +146,8 @@ describe('struct 之后链就到头了', () => {
     const chain = await extendChain(newChain(textFromBytes(bytes(1, 2, 3))), 'msgpack')
 
     expect(isTerminal(chain)).toBe(true)
-    expect(extendBlockedReason(chain)).toBe(TERMINAL_REASON)
-    await expect(extendChain(chain, 'gzip')).rejects.toThrow(TERMINAL_REASON)
+    expect(extendBlockedReason(chain)).toBe(terminalReason())
+    await expect(extendChain(chain, 'gzip')).rejects.toThrow(terminalReason())
     expect(native.codecDecode).not.toHaveBeenCalled()
   })
 

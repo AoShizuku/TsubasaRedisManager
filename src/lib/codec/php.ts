@@ -1,3 +1,4 @@
+import { t } from '@/i18n'
 import type { RendererCodec } from './index'
 import type { Node } from './types'
 
@@ -130,11 +131,11 @@ class Reader {
 
   /** 错误信息会直接显示给用户，所以要说清"在哪里""期待什么"。 */
   fail(message: string): never {
-    throw new Error(`不是 PHP serialize 数据（偏移 ${this.at}）：${message}`)
+    throw new Error(t.codec.php.notPhp(this.at, message))
   }
 
   private peek(): number {
-    if (this.at >= this.src.length) this.fail('数据到这里就没了')
+    if (this.at >= this.src.length) this.fail(t.codec.parse.unexpectedEnd)
     return this.src[this.at]
   }
 
@@ -145,14 +146,14 @@ class Reader {
   }
 
   private expect(byte: number, what: string): void {
-    if (this.peek() !== byte) this.fail(`这里应该是 ${what}`)
+    if (this.peek() !== byte) this.fail(t.codec.php.expected(what))
     this.at += 1
   }
 
   /** 解完必须一个字节都不剩，见文件头"严格是刚性要求"。 */
   expectEnd(): void {
     if (this.at !== this.src.length) {
-      this.fail(`末尾还剩 ${this.src.length - this.at} 个字节没有解释`)
+      this.fail(t.codec.parse.trailingBytes(this.src.length - this.at))
     }
   }
 
@@ -165,10 +166,10 @@ class Reader {
       value = value * 10 + (this.src[this.at] - CH_ZERO)
       // 长度不可能超过整段输入。这一卡兼作溢出保护：不然 `s:99999999999999999999:`
       // 会把 value 撑成 Infinity，后面的边界检查就全成了摆设
-      if (value > this.src.length) this.fail('长度比整段数据还长')
+      if (value > this.src.length) this.fail(t.codec.php.lengthTooLong)
       this.at += 1
     }
-    if (this.at === start) this.fail('这里应该是一个长度')
+    if (this.at === start) this.fail(t.codec.php.expectedLength)
     return value
   }
 
@@ -180,30 +181,32 @@ class Reader {
 
     const start = this.at
     while (this.at < this.src.length && isDigit(this.src[this.at])) this.at += 1
-    if (this.at === start) this.fail('这里应该是一个整数')
+    if (this.at === start) this.fail(t.codec.php.expectedInt)
 
     const digits = BigInt(asciiOf(this.src.subarray(start, this.at)))
     const value = negative ? -digits : digits
     // PHP 的 serialize 不可能写出超出 int64 的 i:，所以超了就是"不是这个格式"。
     // 卡住它让自动识别更可靠，代价只是拒绝一份 PHP 自己也读不回去的数据
-    if (value < INT64_MIN || value > INT64_MAX) this.fail('整数超出 int64')
+    if (value < INT64_MIN || value > INT64_MAX) this.fail(t.codec.php.intRange)
     return value
   }
 
   /** 取 `len` 个原始字节。`slice` 而不是 `subarray`：不能让节点吊着整段输入的引用。 */
   private takeBytes(len: number): Uint8Array {
-    if (this.at + len > this.src.length) this.fail(`还差 ${this.at + len - this.src.length} 个字节`)
+    if (this.at + len > this.src.length) {
+      this.fail(t.codec.parse.bytesShort(this.at + len - this.src.length))
+    }
     const out = this.src.slice(this.at, this.at + len)
     this.at += len
     return out
   }
 
   /** 类名 / enum 名要当 JS string 用（`Node.obj.cls` 是 string），不合法就别猜。 */
-  private takeText(raw: Uint8Array, what: string): string {
+  private takeText(raw: Uint8Array, what: 'className' | 'enumName'): string {
     try {
       return UTF8_DECODER.decode(raw)
     } catch {
-      this.fail(`${what}不是合法 UTF-8`)
+      this.fail(t.codec.php.notUtf8[what])
     }
   }
 
@@ -213,7 +216,7 @@ class Reader {
     this.expect(CH_QUOTE, '`"`')
     const raw = this.takeBytes(len)
     this.expect(CH_QUOTE, '`"`')
-    return this.takeText(raw, '类名')
+    return this.takeText(raw, 'className')
   }
 
   private takeHexDigit(): number {
@@ -222,7 +225,7 @@ class Reader {
     if (byte >= 0x61 && byte <= 0x66) return byte - 0x61 + 10
     if (byte >= 0x41 && byte <= 0x46) return byte - 0x41 + 10
     this.at -= 1
-    this.fail('`\\` 后面应该是两位十六进制')
+    this.fail(t.codec.php.badEscape)
   }
 
   /**
@@ -241,7 +244,7 @@ class Reader {
   private readDouble(): Node {
     const start = this.at
     while (this.at < this.src.length && this.src[this.at] !== CH_SEMICOLON) {
-      if (this.at - start > MAX_DOUBLE_TEXT) this.fail('浮点字面量太长')
+      if (this.at - start > MAX_DOUBLE_TEXT) this.fail(t.codec.php.floatTooLong)
       this.at += 1
     }
     const text = asciiOf(this.src.subarray(start, this.at))
@@ -256,7 +259,7 @@ class Reader {
     if (text === '-INF') {
       return { t: 'float', v: Number.NEGATIVE_INFINITY, bits: 64, literal: text }
     }
-    if (!DOUBLE_TEXT.test(text)) this.fail(`\`${text}\` 不是一个浮点字面量`)
+    if (!DOUBLE_TEXT.test(text)) this.fail(t.codec.parse.notFloatLiteral(text))
     // PHP 的 float 就是 C 的 double，没有 32 位的那一档
     return { t: 'float', v: Number(text), bits: 64, literal: text }
   }
@@ -282,7 +285,7 @@ class Reader {
   private readKey(depth: number): Node {
     const tag = this.peek()
     if (tag !== CH_LOWER_I && tag !== CH_LOWER_S && tag !== CH_UPPER_S) {
-      this.fail('数组的 key 只能是整数或字符串')
+      this.fail(t.codec.php.arrayKeyType)
     }
     return this.readValue(depth)
   }
@@ -298,7 +301,7 @@ class Reader {
   }
 
   readValue(depth: number): Node {
-    if (depth > MAX_DEPTH) this.fail(`嵌套超过 ${MAX_DEPTH} 层`)
+    if (depth > MAX_DEPTH) this.fail(t.codec.parse.nestingTooDeep(MAX_DEPTH))
     const tag = this.take()
 
     switch (tag) {
@@ -312,7 +315,7 @@ class Reader {
         const digit = this.take()
         if (digit !== CH_ZERO && digit !== CH_ONE) {
           this.at -= 1
-          this.fail('布尔只能是 0 或 1')
+          this.fail(t.codec.php.boolDigit)
         }
         this.expect(CH_SEMICOLON, '`;`')
         return { t: 'bool', v: digit === CH_ONE }
@@ -378,10 +381,10 @@ class Reader {
         this.expect(CH_QUOTE, '`"`')
         this.expect(CH_SEMICOLON, '`;`')
 
-        const payload = this.takeText(raw, 'enum 名')
+        const payload = this.takeText(raw, 'enumName')
         // PHP 找的是**最后**一个冒号（类名与 case 名都不可能含冒号）
         const split = payload.lastIndexOf(':')
-        if (split < 0) this.fail('enum 名里没有冒号')
+        if (split < 0) this.fail(t.codec.php.enumNoColon)
         return {
           t: 'obj',
           cls: `${payload.slice(0, split)}${ENUM_MARK}${payload.slice(split + 1)}`,
@@ -412,7 +415,7 @@ class Reader {
         this.expect(CH_COLON, '`:`')
         const index = this.takeInt()
         this.expect(CH_SEMICOLON, '`;`')
-        if (index < 1n) this.fail('引用编号从 1 开始')
+        if (index < 1n) this.fail(t.codec.php.refIndex)
         // 编号指向序列化时第几个值。**不去校验它落在哪** —— 那要求我们复刻
         // PHP 序列化时的遍历与计数规则，而那套规则正是往返自检要兜住的坑
         // （doc/frontend/codecs.md「往返自检」）
@@ -421,7 +424,7 @@ class Reader {
 
       default: {
         this.at -= 1
-        this.fail(`没有 \`${String.fromCharCode(tag)}\` 这种 token`)
+        this.fail(t.codec.php.unknownToken(String.fromCharCode(tag)))
       }
     }
   }
@@ -557,7 +560,7 @@ function writeString(writer: Writer, raw: Uint8Array): void {
 
 function writeKey(writer: Writer, node: Node): void {
   if (node.t !== 'int' && node.t !== 'str' && node.t !== 'bytes') {
-    throw new Error('PHP 数组的 key 只能是整数或字符串')
+    throw new Error(t.codec.php.keyType)
   }
   writeValue(writer, node, 0)
 }
@@ -585,12 +588,12 @@ function writePairs(writer: Writer, pairs: Array<[Node, Node]>, depth: number): 
  */
 function writeObject(writer: Writer, cls: string, pairs: Array<[Node, Node]>, depth: number): void {
   if (cls.startsWith(REF_MARK)) {
-    throw new Error('R: / r: 引用的编号依赖序列化时的遍历顺序，重建出来会指错值')
+    throw new Error(t.codec.php.refOrder)
   }
   // 顺序要紧：一个名叫 `C` 的 enum 解出来是 `C::X`，先判 `::` 才不会被当成 C:
   const enumSplit = cls.indexOf(ENUM_MARK)
   if (enumSplit >= 0) {
-    if (pairs.length > 0) throw new Error('enum 只有类名与 case 名，没有属性')
+    if (pairs.length > 0) throw new Error(t.codec.php.enumHasProperties)
     const payload = UTF8_ENCODER.encode(
       `${cls.slice(0, enumSplit)}:${cls.slice(enumSplit + ENUM_MARK.length)}`,
     )
@@ -600,7 +603,7 @@ function writeObject(writer: Writer, cls: string, pairs: Array<[Node, Node]>, de
     return
   }
   if (cls.startsWith(CUSTOM_MARK)) {
-    throw new Error('C: 的内容是类自己写的原始字节，格式不自描述，改了没法确认还成不成立')
+    throw new Error(t.codec.php.customOpaque)
   }
 
   const name = UTF8_ENCODER.encode(cls)
@@ -611,7 +614,7 @@ function writeObject(writer: Writer, cls: string, pairs: Array<[Node, Node]>, de
 }
 
 function writeValue(writer: Writer, node: Node, depth: number): void {
-  if (depth > MAX_DEPTH) throw new Error(`嵌套超过 ${MAX_DEPTH} 层`)
+  if (depth > MAX_DEPTH) throw new Error(t.codec.parse.nestingTooDeep(MAX_DEPTH))
 
   switch (node.t) {
     case 'null':
@@ -619,7 +622,7 @@ function writeValue(writer: Writer, node: Node, depth: number): void {
     case 'bool':
       return writer.ascii(node.v ? 'b:1;' : 'b:0;')
     case 'int':
-      if (node.v < INT64_MIN || node.v > INT64_MAX) throw new Error('整数超出 PHP 的 int64')
+      if (node.v < INT64_MIN || node.v > INT64_MAX) throw new Error(t.codec.php.intRangePhp)
       return writer.ascii(`i:${node.v};`)
     case 'float':
       return writer.ascii(`d:${doubleText(node)};`)
@@ -645,14 +648,14 @@ function writeValue(writer: Writer, node: Node, depth: number): void {
       return writeObject(writer, node.cls, node.v, depth)
     case 'field':
     case 'ext':
-      throw new Error('PHP serialize 里没有 protobuf 字段 / msgpack ext 这种东西')
+      throw new Error(t.codec.php.noProtobufOrExt)
     case 'seq':
     case 'call':
       // pickle 的 tuple / 构造调用。PHP 里没有对应物，而且**也不该去凑一个** ——
       // 这两个变体只可能来自只读解析器，它们的值本来就不该走到任何 encode 路径
-      throw new Error('PHP serialize 里没有 tuple / 构造调用这种东西')
+      throw new Error(t.codec.php.noTupleOrCall)
     case 'java':
-      throw new Error('PHP serialize 里没有 Java class / handle / blockdata 这种东西')
+      throw new Error(t.codec.php.noJava)
   }
 }
 
@@ -666,7 +669,7 @@ function encode(node: Node): Uint8Array {
  * 注册进 `RENDERER_CODECS.phpSerialize` 的那一项，挂载写在 `index.ts` 的表里。
  *
  * **片 3（msgpack）与片 4（protobuf）照这个形状各写一个文件**：模块自己只
- * 依赖 `./types`（外加类型 `RendererCodec`，`import type` 会被完全擦掉，
+ * 依赖 `./types` 与取文案的 `@/i18n`（外加类型 `RendererCodec`，`import type` 会被完全擦掉，
  * 所以不构成循环依赖），对外只导出一个 codec 常量。注册集中在表上而不是靠
  * 各模块的副作用自注册 —— 后者会引入"没人 import 它就没注册"的启动顺序问题。
  */

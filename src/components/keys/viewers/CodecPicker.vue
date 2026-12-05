@@ -14,6 +14,7 @@ import {
 } from '@/lib/codec/chain'
 import { CODECS, codecLabel } from '@/lib/codecs'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 import type { CodecName, RedisText } from '@/types/ipc'
 
 /**
@@ -65,7 +66,7 @@ const blockReason = computed(() => extendBlockedReason(props.chain, props.source
 
 const steps = computed(() => props.chain.steps)
 const lastCodec = computed(() => steps.value[steps.value.length - 1]?.codec ?? null)
-const label = computed(() => chainLabel(props.chain) || '编码')
+const label = computed(() => chainLabel(props.chain) || t.viewer.codec.button)
 
 function reasonFor(codec: CodecName): string | undefined {
   return blockReason.value ?? unimplementedReason(codec) ?? undefined
@@ -73,7 +74,7 @@ function reasonFor(codec: CodecName): string | undefined {
 
 function trailFor(codec: CodecName): string | undefined {
   if (blockReason.value) return undefined
-  return isImplemented(codec) ? undefined : '未实现'
+  return isImplemented(codec) ? undefined : t.viewer.codec.notImplemented
 }
 
 async function decode(codec: CodecName) {
@@ -82,9 +83,9 @@ async function decode(codec: CodecName) {
   try {
     const next = await extendChain(props.chain, codec, props.source)
     emit('change', next)
-    ui.notify('ok', `已按 ${chainLabel(next)} 解码`)
+    ui.notify('ok', t.viewer.codec.decoded(chainLabel(next)))
   } catch (error) {
-    ui.notifyError(error, `${codecLabel(codec)} 解码失败`)
+    ui.notifyError(error, t.viewer.codec.decodeFailed(codecLabel(codec)))
   } finally {
     busy.value = false
   }
@@ -96,12 +97,12 @@ async function detect() {
   try {
     const codec = await detectCodec(props.source)
     if (!codec) {
-      ui.notify('info', '没有识别出已支持的编码')
+      ui.notify('info', t.viewer.codec.noneDetected)
       return
     }
     await decode(codec)
   } catch (error) {
-    ui.notifyError(error, '自动识别失败')
+    ui.notifyError(error, t.viewer.codec.detectFailed)
   } finally {
     busy.value = false
   }
@@ -135,10 +136,10 @@ function reset() {
       :title="blockReason ?? undefined"
       @select="detect"
     >
-      自动识别
+      {{ t.viewer.codec.detect }}
     </MenuItem>
     <div class="menu-sep" />
-    <div class="menu-cap">编解码器</div>
+    <div class="menu-cap">{{ t.viewer.codec.caption }}</div>
     <MenuItem
       v-for="codec in CODECS"
       :key="codec.name"
@@ -154,9 +155,9 @@ function reset() {
     <template v-if="steps.length">
       <div class="menu-sep" />
       <MenuItem icon="chevron-left" @select="undo">
-        撤销 {{ lastCodec ? codecLabel(lastCodec) : '' }}
+        {{ t.viewer.codec.undo(lastCodec ? codecLabel(lastCodec) : '') }}
       </MenuItem>
-      <MenuItem v-if="steps.length > 1" icon="rotate-ccw" @select="reset">还原原始值</MenuItem>
+      <MenuItem v-if="steps.length > 1" icon="rotate-ccw" @select="reset">{{ t.viewer.codec.reset }}</MenuItem>
     </template>
   </Menu>
 </template>

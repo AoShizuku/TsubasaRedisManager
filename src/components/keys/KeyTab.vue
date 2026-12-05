@@ -7,6 +7,7 @@ import Menu from '@/components/ui/Menu.vue'
 import MenuItem from '@/components/ui/MenuItem.vue'
 import TypeChip from '@/components/ui/TypeChip.vue'
 import TtlChip from './TtlChip.vue'
+import MarkedText from './MarkedText.vue'
 import StringViewer from './viewers/StringViewer.vue'
 import HllViewer from './viewers/HllViewer.vue'
 import HashViewer from './viewers/HashViewer.vue'
@@ -16,8 +17,9 @@ import ZSetViewer from './viewers/ZSetViewer.vue'
 import StreamViewer from './viewers/StreamViewer.vue'
 import { useKeyMeta } from './useKeyMeta'
 import { deleteKeys, renameKey } from '@/api/redis'
-import { formatBytes, formatCount } from '@/lib/format'
-import { keyTypeMeta } from '@/lib/keyTypes'
+import { formatBytes } from '@/lib/format'
+import { keyTypeSizeLabel } from '@/lib/keyTypes'
+import { t } from '@/i18n'
 import {
   isBinaryKey,
   keyIdBase64,
@@ -167,7 +169,9 @@ async function onChangedInPlace() {
 }
 
 const scope = computed(() => tabs.scopeLabel(props.tab.sessionId))
-const unit = computed(() => keyTypeMeta(meta.type.value).unit)
+const sizeLabel = computed(() =>
+  meta.size.value === null ? null : keyTypeSizeLabel(meta.type.value, meta.size.value),
+)
 
 /**
  * 复制的是显示文本（`keyLabel`）。显示文本不是原文时（二进制 key，或走了转义的文本 key）
@@ -176,9 +180,9 @@ const unit = computed(() => keyTypeMeta(meta.type.value).unit)
 async function copyKey(as: 'label' | 'base64' = 'label') {
   try {
     await navigator.clipboard.writeText(as === 'base64' ? keyIdBase64(keyName.value) : label.value)
-    ui.notify('ok', as === 'base64' ? '已复制为 base64' : '已复制 Key 名')
+    ui.notify('ok', as === 'base64' ? t.viewer.key.copiedBase64 : t.viewer.key.copiedName)
   } catch (error) {
-    ui.notifyError(error, '复制失败')
+    ui.notifyError(error, t.common.copyFailed)
   }
 }
 
@@ -207,20 +211,20 @@ async function commitRename() {
     sessions.rememberKey(props.tab.sessionId, target, meta.type.value)
     props.tab.key = target
     renaming.value = false
-    ui.notify('ok', '已重命名')
+    ui.notify('ok', t.viewer.key.renamed)
     await onChanged()
   } catch (error) {
-    ui.notifyError(error, '重命名失败')
+    ui.notifyError(error, t.viewer.key.renameFailed)
   }
 }
 
 async function remove() {
   if (settings.state.confirmDelete) {
     const ok = await ui.confirm({
-      title: '删除 Key',
-      body: '删除后无法恢复。',
-      detail: binary.value ? `${label.value}（二进制）` : label.value,
-      confirmText: '删除',
+      title: t.viewer.key.deleteTitle,
+      body: t.viewer.deleteIrreversible,
+      detail: binary.value ? t.viewer.binaryKeyDetail(label.value) : label.value,
+      confirmText: t.common.delete,
       danger: true,
     })
     if (!ok) return
@@ -229,9 +233,9 @@ async function remove() {
     await deleteKeys(props.tab.sessionId, [keyName.value])
     sessions.forgetKey(props.tab.sessionId, keyName.value)
     tabs.close(props.tab.id)
-    ui.notify('ok', '已删除')
+    ui.notify('ok', t.common.deleted)
   } catch (error) {
-    ui.notifyError(error, '删除失败')
+    ui.notifyError(error, t.common.deleteFailed)
   }
 }
 </script>
@@ -241,12 +245,12 @@ async function remove() {
     <!-- TTL 归零或 key 被删：切成失效状态，不要继续显示一张陈旧的表 -->
     <div class="emptystate">
       <Icon name="clock" :size="20" />
-      <h3>该 Key 已不存在</h3>
-      <p class="mono selectable key-bin-pair">{{ label }}<span v-if="binary" class="key-bin">二进制</span></p>
-      <p>它可能已经过期，或者被其他客户端删除了。</p>
+      <h3>{{ t.viewer.key.vanishedTitle }}</h3>
+      <p class="mono selectable key-bin-pair">{{ label }}<span v-if="binary" class="key-bin">{{ t.common.binary }}</span></p>
+      <p>{{ t.viewer.key.vanishedBody }}</p>
       <div style="margin-top: 16px; display: flex; gap: 8px">
-        <Btn icon="refresh" @click="reload">重新检查</Btn>
-        <Btn @click="tabs.close(tab.id)">关闭标签页</Btn>
+        <Btn icon="refresh" @click="reload">{{ t.viewer.key.recheck }}</Btn>
+        <Btn @click="tabs.close(tab.id)">{{ t.viewer.key.closeTab }}</Btn>
       </div>
     </div>
   </template>
@@ -261,7 +265,7 @@ async function remove() {
               class="input mono"
               style="width: 320px"
               autofocus
-              :placeholder="binary ? '新的 Key 名（文本）' : undefined"
+              :placeholder="binary ? t.viewer.key.renamePlaceholder : undefined"
               @keydown.enter="commitRename"
               @keydown.esc="renaming = false"
               @blur="renaming = false"
@@ -269,7 +273,7 @@ async function remove() {
           </template>
           <template v-else>
             <span class="kname">{{ label }}</span>
-            <span v-if="binary" class="key-bin">二进制</span>
+            <span v-if="binary" class="key-bin">{{ t.common.binary }}</span>
           </template>
           <TypeChip :type="meta.type.value" />
           <!-- HLL 是 string 的子形态：类型徽标保持 STRING（类型色三处出现的规则
@@ -279,12 +283,10 @@ async function remove() {
 
         <!-- TTL 已经提升为右侧的控件，这一行不再重复它 -->
         <div class="keymeta">
-          <span v-if="meta.size.value !== null">
-            <b>{{ formatCount(meta.size.value) }}</b> {{ unit }}
-          </span>
+          <span v-if="sizeLabel !== null"><MarkedText :text="sizeLabel" /></span>
           <span v-if="meta.hll.value">HLL <b>{{ meta.hll.value.encoding }}</b></span>
           <span v-if="meta.memory.value !== null"><b>{{ formatBytes(meta.memory.value) }}</b></span>
-          <span v-if="meta.encoding.value">编码 <b>{{ meta.encoding.value }}</b></span>
+          <span v-if="meta.encoding.value">{{ t.viewer.key.encoding }} <b>{{ meta.encoding.value }}</b></span>
           <span v-if="meta.slot.value !== null">slot <b>{{ meta.slot.value }}</b></span>
           <span>{{ scope }}</span>
         </div>
@@ -300,22 +302,22 @@ async function remove() {
           @expired="onTtlExpired"
         />
         <span class="vsep" />
-        <Tip text="刷新">
+        <Tip :text="t.common.refresh">
           <Btn variant="ghost" icon="refresh" icon-only @click="reload" />
         </Tip>
-        <Tip text="重命名">
+        <Tip :text="t.viewer.key.rename">
           <Btn variant="ghost" icon="pencil" icon-only :disabled="readonly" @click="startRename" />
         </Tip>
-        <Tip text="复制 Key 名">
+        <Tip :text="t.viewer.key.copyName">
           <Btn variant="ghost" icon="copy" icon-only @click="copyKey()" />
         </Tip>
         <Menu align="end">
-          <template #trigger><Btn variant="ghost" icon="more" icon-only title="更多操作" /></template>
-          <MenuItem icon="copy" @select="ui.openCloneKey(tab.sessionId, keyName)">克隆 Key…</MenuItem>
-          <MenuItem v-if="escaped" icon="copy" @select="copyKey('base64')">复制为 base64</MenuItem>
+          <template #trigger><Btn variant="ghost" icon="more" icon-only :title="t.viewer.key.moreActions" /></template>
+          <MenuItem icon="copy" @select="ui.openCloneKey(tab.sessionId, keyName)">{{ t.viewer.key.clone }}</MenuItem>
+          <MenuItem v-if="escaped" icon="copy" @select="copyKey('base64')">{{ t.viewer.key.copyBase64 }}</MenuItem>
         </Menu>
         <span class="vsep" />
-        <Tip :text="readonly ? '该连接为只读模式' : '删除'">
+        <Tip :text="readonly ? t.viewer.readonlyConnection : t.common.delete">
           <Btn variant="ghost" icon="trash" icon-only :disabled="readonly" @click="remove" />
         </Tip>
       </div>
@@ -387,7 +389,7 @@ async function remove() {
     />
     <div v-else class="emptyline">
       <Icon name="loader" :size="16" />
-      <span>{{ meta.loading.value ? '正在读取…' : meta.error.value?.text ?? '未知类型' }}</span>
+      <span>{{ meta.loading.value ? t.viewer.reading : meta.error.value?.text ?? t.viewer.key.unknownType }}</span>
     </div>
   </template>
 </template>

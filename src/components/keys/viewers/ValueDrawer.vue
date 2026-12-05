@@ -5,18 +5,13 @@ import Icon from '@/components/ui/Icon.vue'
 import CodecPicker from './CodecPicker.vue'
 import { toFault } from '@/api/invoke'
 import { getFullValue } from '@/api/redis'
-import {
-  chainBytes,
-  chainStruct,
-  newChain,
-  STRUCT_LOSSY_PREFIX,
-  type CodecChain,
-} from '@/lib/codec/chain'
+import { chainBytes, chainStruct, newChain, type CodecChain } from '@/lib/codec/chain'
 import { renderNode } from '@/lib/codec/render'
 import { formatBytes } from '@/lib/format'
 import { detectShape, prettyJson } from '@/lib/redisValue'
 import { bytesOf, EMPTY_TEXT, isBinaryText, isTruncated, textOf } from '@/lib/redisText'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 import type { RedisText, ValueRef } from '@/types/ipc'
 
 /**
@@ -136,7 +131,7 @@ async function loadFull() {
     // 换了源字节，上一条链就不再对应屏幕上的值了
     chain.value = newChain(full)
     // 仍然截断说明值超过了后端 8 MB 的重取上限，截断提示会自己留在原地
-    ui.notify('ok', isTruncated(full) ? '值超过 8 MB，取回的仍然是截断值' : '已加载完整值')
+    ui.notify('ok', isTruncated(full) ? t.viewer.drawer.stillTruncated : t.viewer.drawer.fullLoaded)
   } catch (error) {
     if (props.value === source) loadError.value = toFault(error).text
   } finally {
@@ -171,9 +166,9 @@ onBeforeUnmount(onUp)
 async function copy() {
   try {
     await navigator.clipboard.writeText(text.value)
-    ui.notify('ok', '已复制')
+    ui.notify('ok', t.viewer.drawer.copied)
   } catch (error) {
-    ui.notifyError(error, '复制失败')
+    ui.notifyError(error, t.common.copyFailed)
   }
 }
 </script>
@@ -190,23 +185,23 @@ async function copy() {
         {{ formatBytes(bytes) }}
       </span>
       <!-- 结构先判：屏幕上是解出来的树，源字节是不是 UTF-8 已经不影响读它 -->
-      <span v-if="struct" class="tag tag-accent">结构</span>
+      <span v-if="struct" class="tag tag-accent">{{ t.viewer.structTag }}</span>
       <!-- 二进制再判：非 UTF-8 的字节渲染出来是十六进制，再谈 JSON 没有意义 -->
       <span v-else-if="binary" class="tag tag-warn">BIN</span>
       <span v-else-if="pretty" class="tag tag-accent">JSON</span>
       <!-- 收起时下面那条横幅看不见，截断这件事不能只写在那里 -->
-      <span v-if="truncated" class="tag tag-warn">截断</span>
+      <span v-if="truncated" class="tag tag-warn">{{ t.viewer.truncatedTag }}</span>
       <span class="spacer" />
       <template v-if="shown && !collapsed">
         <CodecPicker :source="shown" :chain="chain" @change="chain = $event" />
-        <Btn variant="ghost" size="sm" icon="copy" icon-only title="复制" @click="copy" />
+        <Btn variant="ghost" size="sm" icon="copy" icon-only :title="t.common.copy" @click="copy" />
       </template>
       <Btn
         variant="ghost"
         size="sm"
         :icon="collapsed ? 'chevron-up' : 'chevron-down'"
         icon-only
-        :title="collapsed ? '展开' : '收起'"
+        :title="collapsed ? t.viewer.drawer.expand : t.viewer.drawer.collapse"
         @click="collapsed = !collapsed"
       />
     </div>
@@ -215,34 +210,34 @@ async function copy() {
       <slot name="above-value" />
       <div v-if="!shown" class="emptyline">
         <Icon name="eye" :size="16" />
-        <span>选中一行查看完整值</span>
+        <span>{{ t.viewer.drawer.selectRow }}</span>
       </div>
       <template v-else>
         <!-- 截断必须显式说出来，并且要给得出下一步；给不出就要说清为什么 -->
         <div v-if="truncated" class="banner banner-warn" style="margin: 10px 12px 0">
           <Icon name="alert-triangle" :size="16" />
           <span>
-            这个值太大，只取回了前 {{ formatBytes(bytes) }}（共 {{ formatBytes(totalBytes) }}）。
-            <template v-if="canReload">压缩与序列化格式都要完整字节才解得开。</template>
+            {{ t.viewer.drawer.truncated(formatBytes(bytes), formatBytes(totalBytes)) }}
+            <template v-if="canReload">{{ t.viewer.drawer.needFullBytes }}</template>
             <template v-else>
-              {{ noTargetReason ?? '这个值没有可以用来重取的定位符。' }}
+              {{ noTargetReason ?? t.viewer.drawer.noTarget }}
             </template>
           </span>
           <span class="spacer" />
           <Btn v-if="canReload" size="sm" icon="download" :disabled="loading" @click="loadFull">
-            {{ loading ? '加载中…' : '加载完整值' }}
+            {{ loading ? t.common.loading : t.viewer.drawer.loadFull }}
           </Btn>
         </div>
         <!-- 重取失败照实说，下面仍是原来那份截断值：不能让它看起来像取回了一个空值 -->
         <div v-if="loadError" class="banner banner-danger" style="margin: 10px 12px 0">
           <Icon name="alert-circle" :size="16" />
-          <span>加载完整值失败：{{ loadError }}</span>
+          <span>{{ t.common.withDetail(t.viewer.drawer.loadFullFailed, loadError) }}</span>
         </div>
         <!-- 往返自检没过：解出来的结构编不回原字节，说明这份呈现是有损的。
              这里本来就没有保存路径，所以只需要如实说，不用改任何按钮状态。 -->
         <div v-if="structNote" class="banner banner-warn" style="margin: 10px 12px 0">
           <Icon name="alert-triangle" :size="16" />
-          <span>{{ STRUCT_LOSSY_PREFIX }}（{{ structNote }}），下面这份呈现是有损的。</span>
+          <span>{{ t.viewer.drawer.lossy(structNote) }}</span>
         </div>
         <pre class="term selectable" style="padding: 10px 12px">{{ display }}</pre>
       </template>

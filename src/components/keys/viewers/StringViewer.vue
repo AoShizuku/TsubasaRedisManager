@@ -21,7 +21,7 @@ import {
 import { renderNode } from '@/lib/codec/render'
 import type { EditorHandle } from '@/lib/monaco'
 import { loadMonaco } from '@/lib/monacoLoader'
-import { formatBytes, formatCount } from '@/lib/format'
+import { formatBytes } from '@/lib/format'
 import { detectShape, prettyJson } from '@/lib/redisValue'
 import {
   base64FromBytes,
@@ -33,6 +33,7 @@ import {
   textValue,
 } from '@/lib/redisText'
 import { capabilityBlockedReason } from '@/lib/capabilities'
+import { t } from '@/i18n'
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
@@ -111,20 +112,16 @@ let bitmapWritten = false
 /** 位图读回的总长。文本模式量的是编辑器里那一层，位图看的是服务端原始字节 */
 const bitmapLength = ref<number | null>(null)
 
-const BITMAP_REASON = '位图按服务端原始字节解释，不经过编解码'
-
 const modeOptions = computed(() => [
-  { value: 'plaintext', label: '纯文本' },
+  { value: 'plaintext', label: t.viewer.string.plainText },
   { value: 'json', label: 'JSON' },
   {
     value: 'bitmap',
-    label: '位图',
+    label: t.viewer.string.bitmap,
     // 位图显示的是服务端的字节，不是编辑器里的文本：带着未保存的改动切过去，
     // 屏幕上两边说的不是同一个值
     disabled: dirty.value,
-    title: dirty.value
-      ? '编辑器里有未保存的改动：先保存，或刷新放弃改动，再切到位图'
-      : '把值的原始字节铺成位网格，逐位查看与修改',
+    title: dirty.value ? t.viewer.string.bitmapDirty : t.viewer.string.bitmapTitle,
   },
 ])
 
@@ -202,7 +199,7 @@ async function load() {
     syncEditor()
   } catch (error) {
     // 标签页都关掉了还弹一条「读取失败」只会让人莫名其妙
-    if (!disposed) ui.notifyError(error, '读取失败')
+    if (!disposed) ui.notifyError(error, t.viewer.loadFailed)
   } finally {
     loading.value = false
   }
@@ -290,10 +287,10 @@ async function save() {
     // 已经不在 Redis 里的旧值 —— 界面会说谎，而且说的是最难被怀疑的那种谎
     chain.value = rebaseChain(chain.value, levels)
     dirty.value = false
-    ui.notify('ok', codecs.length ? `已按 ${chainLabel(chain.value)} 重新编码并保存` : '已保存')
+    ui.notify('ok', codecs.length ? t.viewer.string.savedReencoded(chainLabel(chain.value)) : t.common.saved)
     emit('changed')
   } catch (error) {
-    ui.notifyError(error, '保存失败')
+    ui.notifyError(error, t.common.saveFailed)
   } finally {
     saving.value = false
   }
@@ -352,17 +349,17 @@ const keepTtlBlocked = computed(() => {
   const capabilities = sessions.sessions.get(props.sessionId)?.capabilities
   if (capabilities?.setKeepTtl.state !== 'unsupported') return null
   const scripting = capabilityBlockedReason(capabilities, 'scripting')
-  return scripting ? `${capabilities.setKeepTtl.reason}；${scripting}` : null
+  return scripting ? t.viewer.string.keepTtlBlocked(capabilities.setKeepTtl.reason, scripting) : null
 })
 
 const saveTitle = computed(() => {
-  if (props.readonly) return '该连接为只读模式'
+  if (props.readonly) return t.viewer.readonlyConnection
   if (keepTtlBlocked.value) return keepTtlBlocked.value
-  if (truncated.value) return '值已被截断，保存会丢掉未显示的部分'
-  if (binary.value) return '这一层不是 UTF-8，编辑器里显示的是十六进制'
+  if (truncated.value) return t.viewer.string.truncatedTitle
+  if (binary.value) return t.viewer.string.binaryTitle
   if (structReason.value) return structReason.value
   // 解过码就得说清楚写回去的是什么：屏幕上是明文，落进 Redis 的是压缩字节
-  if (chain.value.steps.length) return `保存会按 ${chainLabel(chain.value)} 重新编码后写回`
+  if (chain.value.steps.length) return t.viewer.string.reencodeTitle(chainLabel(chain.value))
   return undefined
 })
 </script>
@@ -376,16 +373,16 @@ const saveTitle = computed(() => {
       size="sm"
       icon="wand"
       :disabled="mode === 'bitmap' || language !== 'json' || !editorReady"
-      :title="mode === 'bitmap' ? '位图模式下不适用' : '格式化 JSON'"
+      :title="mode === 'bitmap' ? t.viewer.string.formatInBitmap : t.viewer.string.formatJson"
       @click="editor?.format()"
     >
-      格式化
+      {{ t.viewer.string.format }}
     </Btn>
     <span class="vsep" />
     <CodecPicker
       :source="codecSource"
       :chain="chain"
-      :blocked="mode === 'bitmap' ? BITMAP_REASON : null"
+      :blocked="mode === 'bitmap' ? t.viewer.string.bitmapCodecBlocked : null"
       @change="onChain"
     />
 
@@ -393,11 +390,11 @@ const saveTitle = computed(() => {
     <template v-if="mode === 'bitmap'">
       <span class="muted num" style="font-size: var(--fs-11)">{{ formatBytes(bitmapLength) }}</span>
       <span class="vsep" />
-      <span class="muted" style="font-size: var(--fs-11)">逐位写入，无需保存</span>
+      <span class="muted" style="font-size: var(--fs-11)">{{ t.viewer.string.bitmapNoSave }}</span>
     </template>
     <template v-else>
-      <span v-if="structReason" class="tag tag-accent">结构</span>
-      <span v-else-if="binary" class="tag tag-warn">二进制</span>
+      <span v-if="structReason" class="tag tag-accent">{{ t.viewer.structTag }}</span>
+      <span v-else-if="binary" class="tag tag-warn">{{ t.common.binary }}</span>
       <span class="muted num" style="font-size: var(--fs-11)">{{ formatBytes(byteLength) }}</span>
       <span class="vsep" />
       <Btn
@@ -408,12 +405,12 @@ const saveTitle = computed(() => {
         :title="saveTitle"
         @click="save"
       >
-        保存
+        {{ t.common.save }}
       </Btn>
     </template>
   </div>
   <div v-if="mode === 'text' && keepTtlBlocked && !readonly" class="blocked-notes is-head">
-    <span>「保存」不可用：{{ keepTtlBlocked }}</span>
+    <span>{{ t.viewer.string.saveBlocked(keepTtlBlocked) }}</span>
   </div>
 
   <!-- 位图模式。编辑器区只是藏起（v-show）：Monaco 冷启动贵，来回切不该重建 -->
@@ -431,25 +428,17 @@ const saveTitle = computed(() => {
   <template v-if="mode === 'text'">
     <div v-if="structReason" class="banner banner-warn" style="margin: 10px 14px 0">
       <Icon name="alert-triangle" :size="16" />
-      <span>{{ structReason }}编辑器已切换为只读。</span>
+      <span>{{ t.viewer.string.structReadonly(structReason) }}</span>
     </div>
 
     <div v-else-if="truncated" class="banner banner-warn" style="margin: 10px 14px 0">
       <Icon name="alert-triangle" :size="16" />
-      <span>
-        这个值太大，只显示了前 {{ formatBytes(byteLength) }}（共
-        {{ formatBytes(current.totalBytes ?? 0) }}）。为避免截断后保存把剩下的部分丢掉，
-        编辑器已切换为只读。
-      </span>
+      <span>{{ t.viewer.string.truncatedBanner(formatBytes(byteLength), formatBytes(current.totalBytes ?? 0)) }}</span>
     </div>
 
     <div v-else-if="binary" class="banner banner-warn" style="margin: 10px 14px 0">
       <Icon name="alert-triangle" :size="16" />
-      <span>
-        {{ chain.steps.length ? '解出来的这一层' : '这个值' }}不是合法 UTF-8，上面显示的是十六进制。
-        照着这串十六进制保存等于把它当成值写进去，所以编辑器已切换为只读 ——
-        请再套一层编解码器，或切到「位图」逐位修改，或改用命令行写入。
-      </span>
+      <span>{{ chain.steps.length ? t.viewer.string.binaryLayerBanner : t.viewer.string.binaryValueBanner }}</span>
     </div>
   </template>
 
@@ -461,16 +450,14 @@ const saveTitle = computed(() => {
     <div v-if="!editorReady" class="ed-overlay">
       <div v-if="loading" class="emptyline">
         <Icon name="loader" :size="16" />
-        <span>正在读取…</span>
+        <span>{{ t.viewer.reading }}</span>
       </div>
       <template v-else>
         <div class="ed-fallback">
           <div class="ed-gutter num">{{ fallback.gutter }}</div>
           <div class="ed-code">{{ fallback.code }}</div>
         </div>
-        <div v-if="fallback.rest > 0" class="ed-more num">
-          还有 {{ formatCount(fallback.rest) }} 行，编辑器就绪后显示
-        </div>
+        <div v-if="fallback.rest > 0" class="ed-more num">{{ t.viewer.string.moreLines(fallback.rest) }}</div>
       </template>
     </div>
   </div>

@@ -17,6 +17,7 @@ import {
 } from '@/lib/redisText'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 import type { ZSetMember } from '@/types/ipc'
 
 const props = defineProps<{
@@ -55,11 +56,11 @@ const rows = computed<Row[]>(() =>
   })),
 )
 
-const columns: Column[] = [
-  { key: 'member', label: '成员', grow: true },
-  { key: 'score', label: '分数', width: 140, align: 'right' },
+const columns = computed<Column[]>(() => [
+  { key: 'member', label: t.viewer.member, grow: true },
+  { key: 'score', label: t.viewer.score, width: 140, align: 'right' },
   { key: 'actions', label: '', width: 68, align: 'right' },
-]
+])
 
 const selected = ref<string | null>(null)
 const selectedRow = computed(() => rows.value.find((row) => row.member === selected.value) ?? null)
@@ -88,16 +89,16 @@ async function editMember(row: Row) {
   // 非 UTF-8 的成员在编辑框里是一串十六进制，改了它等于建一个以十六进制文本命名的
   // 新成员。所以只给改分数，成员原样用原始字节。
   const binary = isBinaryText(row.raw.member)
-  const scoreField = { name: 'score', label: '分数', value: row.score, mono: true }
+  const scoreField = { name: 'score', label: t.viewer.score, value: row.score, mono: true }
   const result = await ui.prompt({
-    title: binary ? '修改分数' : '编辑成员',
+    title: binary ? t.viewer.zset.editScore : t.viewer.zset.editMember,
     fields: binary
       ? [scoreField]
-      : [{ name: 'member', label: '成员', value: row.member, multiline: true }, scoreField],
+      : [{ name: 'member', label: t.viewer.member, value: row.member, multiline: true }, scoreField],
   })
   if (!result) return
   if (!isValidScore(result.score)) {
-    ui.notify('warn', '分数必须是数字，或 inf / -inf')
+    ui.notify('warn', t.viewer.zset.invalidScore)
     return
   }
   const renamed = !binary && result.member !== row.member
@@ -114,23 +115,23 @@ async function editMember(row: Row) {
     )
     await collection.reset()
     emit('changed')
-    ui.notify('ok', '已保存')
+    ui.notify('ok', t.common.saved)
   } catch (error) {
-    ui.notifyError(error, '保存失败')
+    ui.notifyError(error, t.common.saveFailed)
   }
 }
 
 async function addMember() {
   const result = await ui.prompt({
-    title: '新增成员',
+    title: t.viewer.addMember,
     fields: [
-      { name: 'member', label: '成员', multiline: true },
-      { name: 'score', label: '分数', value: '0', mono: true },
+      { name: 'member', label: t.viewer.member, multiline: true },
+      { name: 'score', label: t.viewer.score, value: '0', mono: true },
     ],
   })
   if (!result?.member) return
   if (!isValidScore(result.score)) {
-    ui.notify('warn', '分数必须是数字，或 inf / -inf')
+    ui.notify('warn', t.viewer.zset.invalidScore)
     return
   }
   try {
@@ -143,7 +144,7 @@ async function addMember() {
     await collection.reset()
     emit('changed')
   } catch (error) {
-    ui.notifyError(error, '新增失败')
+    ui.notifyError(error, t.viewer.addFailed)
   }
 }
 
@@ -155,10 +156,10 @@ async function removeMember(row: Row) {
   }
   if (settings.state.confirmDelete) {
     const ok = await ui.confirm({
-      title: '删除成员',
-      body: '删除后无法恢复。',
+      title: t.viewer.deleteMember,
+      body: t.viewer.deleteIrreversible,
       detail: row.member,
-      confirmText: '删除',
+      confirmText: t.common.delete,
       danger: true,
     })
     if (!ok) return
@@ -169,7 +170,7 @@ async function removeMember(row: Row) {
     await collection.reset()
     emit('changed')
   } catch (error) {
-    ui.notifyError(error, '删除失败')
+    ui.notifyError(error, t.common.deleteFailed)
   }
 }
 </script>
@@ -182,7 +183,7 @@ async function removeMember(row: Row) {
     :loading="collection.loading.value"
     :readonly="readonly"
     :searchable="false"
-    add-label="新增成员"
+    :add-label="t.viewer.addMember"
     @load-more="collection.loadMore()"
     @add="addMember"
   >
@@ -213,7 +214,7 @@ async function removeMember(row: Row) {
           icon="pencil"
           icon-only
           :disabled="readonly || memberLocateBlockedReason(row.raw.member) !== null"
-          :title="memberLocateBlockedReason(row.raw.member) ?? '编辑'"
+          :title="memberLocateBlockedReason(row.raw.member) ?? t.common.edit"
           @click.stop="editMember(row)"
         />
         <Btn
@@ -222,7 +223,7 @@ async function removeMember(row: Row) {
           icon="trash"
           icon-only
           :disabled="readonly || memberLocateBlockedReason(row.raw.member) !== null"
-          :title="memberLocateBlockedReason(row.raw.member) ?? '删除'"
+          :title="memberLocateBlockedReason(row.raw.member) ?? t.common.delete"
           @click.stop="removeMember(row)"
         />
       </span>
@@ -231,8 +232,8 @@ async function removeMember(row: Row) {
 
   <!-- 与 Set 同理：成员既是值又是定位符，重取不了。见 doc/backend/ipc-contract.md「完整值重取」 -->
   <ValueDrawer
-    title="成员详情"
+    :title="t.viewer.memberDetails"
     :value="selectedRow ? selectedRow.raw.member : null"
-    no-target-reason="集合成员没有独立的定位符，无法重取完整值 —— 成员本身就是值，要精确定位它得先有完整成员。"
+    :no-target-reason="t.viewer.memberNoTarget"
   />
 </template>

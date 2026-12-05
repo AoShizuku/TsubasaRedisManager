@@ -12,6 +12,7 @@ import { capabilityBlockedReason } from '@/lib/capabilities'
 import { base64FromText, textEditBlockedReason, textOf } from '@/lib/redisText'
 import { useSessionsStore } from '@/stores/sessions'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 import type { RedisText, ValueRef } from '@/types/ipc'
 
 const props = defineProps<{
@@ -48,11 +49,11 @@ const rows = computed<Row[]>(() =>
   collection.items.value.map((raw, index) => ({ index, raw })),
 )
 
-const columns: Column[] = [
+const columns = computed<Column[]>(() => [
   { key: 'index', label: '#', width: 64, align: 'right' },
-  { key: 'value', label: '值', grow: true },
+  { key: 'value', label: t.viewer.value, grow: true },
   { key: 'actions', label: '', width: 68, align: 'right' },
-]
+])
 
 const selected = ref<number | null>(null)
 const selectedRow = computed(() =>
@@ -72,28 +73,28 @@ onMounted(() => collection.reset())
 async function editItem(row: Row) {
   const blocked = textEditBlockedReason(row.raw)
   if (blocked) {
-    ui.notify('warn', blocked, '在值详情里加载完整值或解码后查看，修改请走 CLI 标签页。')
+    ui.notify('warn', blocked, t.viewer.list.editHint)
     return
   }
   const result = await ui.prompt({
-    title: `编辑第 ${row.index} 项`,
-    fields: [{ name: 'value', label: '值', value: textOf(row.raw), multiline: true }],
+    title: t.viewer.list.editItem(row.index),
+    fields: [{ name: 'value', label: t.viewer.value, value: textOf(row.raw), multiline: true }],
   })
   if (!result) return
   try {
     await setListItem(props.sessionId, props.keyName, row.index, base64FromText(result.value))
     await collection.reset()
     emit('changed')
-    ui.notify('ok', '已保存')
+    ui.notify('ok', t.common.saved)
   } catch (error) {
-    ui.notifyError(error, '保存失败')
+    ui.notifyError(error, t.common.saveFailed)
   }
 }
 
 async function push(tail: boolean) {
   const result = await ui.prompt({
-    title: tail ? '从尾部追加' : '从头部插入',
-    fields: [{ name: 'value', label: '值', multiline: true }],
+    title: tail ? t.viewer.list.appendTail : t.viewer.list.insertHead,
+    fields: [{ name: 'value', label: t.viewer.value, multiline: true }],
   })
   if (!result) return
   try {
@@ -101,7 +102,7 @@ async function push(tail: boolean) {
     await collection.reset()
     emit('changed')
   } catch (error) {
-    ui.notifyError(error, '插入失败')
+    ui.notifyError(error, t.viewer.list.insertFailed)
   }
 }
 
@@ -113,22 +114,22 @@ async function push(tail: boolean) {
  */
 async function removeItem(row: Row) {
   const ok = await ui.confirm({
-    title: '删除该项',
-    body: '删除后无法恢复。',
+    title: t.viewer.list.deleteTitle,
+    body: t.viewer.deleteIrreversible,
     detail: textOf(row.raw),
-    confirmText: '删除',
+    confirmText: t.common.delete,
     danger: true,
   })
   if (!ok) return
 
   try {
     const deleted = await deleteListItem(props.sessionId, props.keyName, row.index)
-    if (!deleted) ui.notify('warn', '该位置已经不存在，列表可能刚被别处改过')
+    if (!deleted) ui.notify('warn', t.viewer.list.gone)
     selected.value = null
     await collection.reset()
     emit('changed')
   } catch (error) {
-    ui.notifyError(error, '删除失败')
+    ui.notifyError(error, t.common.deleteFailed)
   }
 }
 </script>
@@ -141,12 +142,12 @@ async function removeItem(row: Row) {
     :loading="collection.loading.value"
     :readonly="readonly"
     :searchable="false"
-    add-label="追加"
+    :add-label="t.viewer.list.append"
     @load-more="collection.loadMore()"
     @add="push(true)"
   />
   <div v-if="deleteBlocked && !readonly" class="blocked-notes is-head">
-    <span>「删除」不可用：{{ deleteBlocked }}</span>
+    <span>{{ t.viewer.list.deleteBlocked(deleteBlocked) }}</span>
   </div>
 
   <VirtualTable
@@ -170,7 +171,7 @@ async function removeItem(row: Row) {
           icon="pencil"
           icon-only
           :disabled="readonly || textEditBlockedReason(row.raw) !== null"
-          :title="textEditBlockedReason(row.raw) ?? '编辑'"
+          :title="textEditBlockedReason(row.raw) ?? t.common.edit"
           @click.stop="editItem(row)"
         />
         <Btn
@@ -179,7 +180,7 @@ async function removeItem(row: Row) {
           icon="trash"
           icon-only
           :disabled="readonly || deleteBlocked !== null"
-          :title="deleteBlocked ?? '删除'"
+          :title="deleteBlocked ?? t.common.delete"
           @click.stop="removeItem(row)"
         />
       </span>
@@ -187,7 +188,7 @@ async function removeItem(row: Row) {
   </VirtualTable>
 
   <ValueDrawer
-    :title="selectedRow ? `第 ${selectedRow.index} 项` : '值详情'"
+    :title="selectedRow ? t.viewer.list.item(selectedRow.index) : t.viewer.valueDetails"
     :value="selectedRow ? selectedRow.raw : null"
     :session-id="sessionId"
     :target="drawerTarget"

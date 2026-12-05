@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { detectShape } from '@/lib/redisValue'
 import { isBinaryText, isTruncated, textOf } from '@/lib/redisText'
 import { toSingleLine } from '@/lib/format'
+import { t } from '@/i18n'
 import type { RedisText } from '@/types/ipc'
 
 /**
@@ -42,6 +43,6 @@ const truncated = computed(() => isTruncated(props.value))
   <span class="vprev">
     <span v-if="tag" class="vtag">{{ tag }}</span>
     <span class="v">{{ text }}</span>
-    <span v-if="truncated" class="vtag" title="值过大，只取回了前一段">截断</span>
+    <span v-if="truncated" class="vtag" :title="t.viewer.drawer.previewTruncated">{{ t.viewer.truncatedTag }}</span>
   </span>
 </template>

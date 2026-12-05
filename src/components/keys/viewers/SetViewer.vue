@@ -11,6 +11,7 @@ import { addSetMembers, deleteSetMembers, getSetMembers } from '@/api/redis'
 import { base64FromText, base64Of, memberLocateBlockedReason, textOf } from '@/lib/redisText'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 import type { RedisText } from '@/types/ipc'
 
 const props = defineProps<{ sessionId: string; keyName: KeyId; readonly: boolean }>()
@@ -32,10 +33,10 @@ const rows = computed<Row[]>(() =>
   collection.items.value.map((raw) => ({ member: textOf(raw), raw })),
 )
 
-const columns: Column[] = [
-  { key: 'member', label: '成员', grow: true },
+const columns = computed<Column[]>(() => [
+  { key: 'member', label: t.viewer.member, grow: true },
   { key: 'actions', label: '', width: 40, align: 'right' },
-]
+])
 
 const selected = ref<string | null>(null)
 const selectedRow = computed(() => rows.value.find((row) => row.member === selected.value) ?? null)
@@ -44,8 +45,8 @@ onMounted(() => collection.reset())
 
 async function addMember() {
   const result = await ui.prompt({
-    title: '新增成员',
-    fields: [{ name: 'member', label: '成员', multiline: true }],
+    title: t.viewer.addMember,
+    fields: [{ name: 'member', label: t.viewer.member, multiline: true }],
   })
   if (!result?.member) return
   try {
@@ -53,7 +54,7 @@ async function addMember() {
     await collection.reset()
     emit('changed')
   } catch (error) {
-    ui.notifyError(error, '新增失败')
+    ui.notifyError(error, t.viewer.addFailed)
   }
 }
 
@@ -65,10 +66,10 @@ async function removeMember(row: Row) {
   }
   if (settings.state.confirmDelete) {
     const ok = await ui.confirm({
-      title: '删除成员',
-      body: '删除后无法恢复。',
+      title: t.viewer.deleteMember,
+      body: t.viewer.deleteIrreversible,
       detail: row.member,
-      confirmText: '删除',
+      confirmText: t.common.delete,
       danger: true,
     })
     if (!ok) return
@@ -80,7 +81,7 @@ async function removeMember(row: Row) {
     await collection.reset()
     emit('changed')
   } catch (error) {
-    ui.notifyError(error, '删除失败')
+    ui.notifyError(error, t.common.deleteFailed)
   }
 }
 </script>
@@ -91,8 +92,8 @@ async function removeMember(row: Row) {
     :complete="collection.complete.value"
     :loading="collection.loading.value"
     :readonly="readonly"
-    search-placeholder="在成员中搜索"
-    add-label="新增成员"
+    :search-placeholder="t.viewer.set.searchPlaceholder"
+    :add-label="t.viewer.addMember"
     @search="collection.reset($event)"
     @load-more="collection.loadMore()"
     @add="addMember"
@@ -116,7 +117,7 @@ async function removeMember(row: Row) {
           icon="trash"
           icon-only
           :disabled="readonly || memberLocateBlockedReason(row.raw) !== null"
-          :title="memberLocateBlockedReason(row.raw) ?? '删除'"
+          :title="memberLocateBlockedReason(row.raw) ?? t.common.delete"
           @click.stop="removeMember(row)"
         />
       </span>
@@ -128,8 +129,8 @@ async function removeMember(row: Row) {
     实现偷懒，所以不能只把按钮禁掉，得说出原因。见 doc/backend/ipc-contract.md「完整值重取」。
   -->
   <ValueDrawer
-    title="成员详情"
+    :title="t.viewer.memberDetails"
     :value="selectedRow ? selectedRow.raw : null"
-    no-target-reason="集合成员没有独立的定位符，无法重取完整值 —— 成员本身就是值，要精确定位它得先有完整成员。"
+    :no-target-reason="t.viewer.memberNoTarget"
   />
 </template>

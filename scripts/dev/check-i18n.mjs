@@ -41,21 +41,9 @@ const PENDING = new Set([
   // 连接、新建 / 克隆、批量、TTL 对话框
 
   // 值查看器
-  'src/components/keys/KeyTab.vue',
-  'src/components/keys/viewers/StringViewer.vue',
-  'src/components/keys/viewers/HashViewer.vue',
-  'src/components/keys/viewers/ListViewer.vue',
-  'src/components/keys/viewers/SetViewer.vue',
-  'src/components/keys/viewers/ZSetViewer.vue',
-  'src/components/keys/viewers/ValueDrawer.vue',
-  'src/components/keys/viewers/ValuePreview.vue',
-  'src/components/keys/viewers/CodecPicker.vue',
-  'src/components/keys/viewers/CollectionToolbar.vue',
   'src/components/keys/viewers/HllViewer.vue',
   'src/components/keys/viewers/BitmapView.vue',
   'src/lib/bitmap.ts',
-  'src/lib/codecs.ts',
-  'src/lib/keyTypes.ts',
 
   // Stream：消息
 

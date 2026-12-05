@@ -1,3 +1,4 @@
+import { t } from '@/i18n'
 import type { CodecConclusion, CodecName } from '@/types/ipc'
 
 /**
@@ -10,6 +11,7 @@ import type { CodecConclusion, CodecName } from '@/types/ipc'
  */
 export interface CodecInfo {
   name: CodecName
+  /** 显示名。大多是专有名词不翻译；要翻译的写成 getter，每次读都现取（随界面语言变） */
   label: string
   conclusion: CodecConclusion
   /**
@@ -46,18 +48,36 @@ export const CODECS: CodecInfo[] = [
   { name: 'phpSerialize', label: 'PHP serialize', conclusion: 'rendererRoundTrip', detectable: true },
   { name: 'protobuf', label: 'Protobuf', conclusion: 'rendererRoundTrip', detectable: false },
   { name: 'pickle', label: 'Python pickle', conclusion: 'readonly', detectable: true },
-  { name: 'javaSerialize', label: 'Java 序列化', conclusion: 'readonly', detectable: true },
+  {
+    name: 'javaSerialize',
+    get label() {
+      return t.viewer.codecs.javaSerialize
+    },
+    conclusion: 'readonly',
+    detectable: true,
+  },
 ]
 
 /**
  * 归属不是用户关心的事，所以文案里不出现"渲染进程"——
  * 界面只该说这个编解码器能做什么，不该说它在哪一侧做。
+ *
+ * 每一项是 getter：表在模块顶层，存字符串就定型在 import 那一刻的语言
+ * （doc/frontend/i18n.md「文案必须在渲染时取」）。
  */
-export const CONCLUSION_LABEL: Record<CodecConclusion, string> = {
-  rustRoundTrip: '可解可编',
-  rendererRoundTrip: '可解可编',
-  readonly: '只能解码',
-  deferredUnsupported: '暂不支持',
+export const CONCLUSION_LABEL: Readonly<Record<CodecConclusion, string>> = {
+  get rustRoundTrip() {
+    return t.viewer.codecs.roundTrip
+  },
+  get rendererRoundTrip() {
+    return t.viewer.codecs.roundTrip
+  },
+  get readonly() {
+    return t.viewer.codecs.decodeOnly
+  },
+  get deferredUnsupported() {
+    return t.viewer.codecs.unsupported
+  },
 }
 
 /**

@@ -5,13 +5,13 @@ import Btn from '@/components/ui/Btn.vue'
 import VirtualTable, { type Column } from '@/components/ui/VirtualTable.vue'
 import HashFieldAddDialog from '@/components/dialogs/HashFieldAddDialog.vue'
 import HashFieldTtlDialog from '@/components/dialogs/HashFieldTtlDialog.vue'
+import MarkedText from '../MarkedText.vue'
 import CollectionToolbar from './CollectionToolbar.vue'
 import HashFieldTtlCell from './HashFieldTtlCell.vue'
 import ValueDrawer from './ValueDrawer.vue'
 import ValuePreview from './ValuePreview.vue'
 import { useScanCollection } from './useScanCollection'
 import { deleteHashFields, getHashEntries, renameHashField, setHashField } from '@/api/redis'
-import { formatCount } from '@/lib/format'
 import {
   countdownDeadline,
   fieldTtlRemaining,
@@ -30,6 +30,7 @@ import {
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 import type { HashEntry, HashFieldTtlOutcome, ValueRef } from '@/types/ipc'
 
 const props = defineProps<{ sessionId: string; keyName: KeyId; readonly: boolean }>()
@@ -88,9 +89,11 @@ const fieldTtlUsable = computed(
 const fieldTtlBatch = computed(() => fieldTtlUsable.value && !props.readonly)
 
 const columns = computed<Column[]>(() => [
-  { key: 'field', label: '字段', width: 260 },
-  { key: 'value', label: '值', grow: true },
-  ...(fieldTtlUsable.value ? [{ key: 'ttl', label: '过期', width: 96, align: 'right' as const }] : []),
+  { key: 'field', label: t.viewer.field, width: 260 },
+  { key: 'value', label: t.viewer.value, grow: true },
+  ...(fieldTtlUsable.value
+    ? [{ key: 'ttl', label: t.viewer.hash.ttlColumn, width: 96, align: 'right' as const }]
+    : []),
   { key: 'actions', label: '', width: 68, align: 'right' },
 ])
 
@@ -143,7 +146,7 @@ function onFieldTtlApplied(outcomes: HashFieldTtlOutcome[], mode: TtlMode) {
  */
 function onFieldTtlFailed(cause: unknown) {
   ttlDialogOpen.value = false
-  ui.notifyError(cause, '设置字段过期时间失败，部分字段可能已经改了')
+  ui.notifyError(cause, t.viewer.hash.fieldTtlFailed)
   void afterWrite()
 }
 
@@ -169,11 +172,13 @@ const drawerTarget = computed<ValueRef | null>(() =>
 /** 抽屉标题带上该字段的过期读数（随共享 tick 走），能力不可用或没取到时与原来一样 */
 const drawerTitle = computed(() => {
   const row = selectedRow.value
-  if (!row) return '值详情'
+  if (!row) return t.viewer.valueDetails
   const remaining = fieldTtlUsable.value ? remainingOf(row) : null
-  if (remaining === null) return `字段 ${row.field}`
+  if (remaining === null) return t.viewer.hash.drawerTitle(row.field)
   const view = fieldTtlView(remaining, settings.state.ttlSoonThreshold)
-  return `字段 ${row.field} · ${view.state === 'live' || view.state === 'soon' ? `剩余 ${view.text}` : view.text}`
+  return view.state === 'live' || view.state === 'soon'
+    ? t.viewer.hash.drawerTitleRemaining(row.field, view.text)
+    : t.viewer.hash.drawerTitleTtl(row.field, view.text)
 })
 
 onMounted(() => reload())
@@ -185,24 +190,24 @@ onMounted(() => reload())
 function uneditableReason(row: Row): string | null {
   const blocked = textEditBlockedReason(row.entry.value)
   if (blocked) return blocked
-  if (isBinaryText(row.entry.field)) return '字段名不是 UTF-8，编辑框里显示的是十六进制'
+  if (isBinaryText(row.entry.field)) return t.viewer.hash.binaryFieldName
   return null
 }
 
 async function editField(row: Row) {
   const blocked = uneditableReason(row)
   if (blocked) {
-    ui.notify('warn', blocked, '在值详情里解码后再改，或走 CLI 标签页。')
+    ui.notify('warn', blocked, t.viewer.hash.editHint)
     return
   }
   const result = await ui.prompt({
-    title: '编辑字段',
+    title: t.viewer.hash.edit,
     fields: [
-      { name: 'field', label: '字段', value: row.field, mono: true },
-      { name: 'value', label: '值', value: textOf(row.entry.value), multiline: true },
+      { name: 'field', label: t.viewer.field, value: row.field, mono: true },
+      { name: 'value', label: t.viewer.value, value: textOf(row.entry.value), multiline: true },
     ],
     // 后端按能力保留字段 TTL（doc/backend/capabilities.md「Hash 保存」），这里只是把这件事说出来
-    note: fieldTtlUsable.value ? '保存会保留该字段原有的过期时间；改名后的字段沿用原来的到期时刻。' : null,
+    note: fieldTtlUsable.value ? t.viewer.hash.keepTtlNote : null,
   })
   if (!result) return
   const renamed = result.field !== row.field
@@ -227,9 +232,9 @@ async function editField(row: Row) {
       )
     }
     await afterWrite()
-    ui.notify('ok', '已保存')
+    ui.notify('ok', t.common.saved)
   } catch (error) {
-    ui.notifyError(error, '保存失败')
+    ui.notifyError(error, t.common.saveFailed)
   }
 }
 
@@ -242,10 +247,10 @@ async function addField() {
     return
   }
   const result = await ui.prompt({
-    title: '新增字段',
+    title: t.viewer.hash.add,
     fields: [
-      { name: 'field', label: '字段', mono: true },
-      { name: 'value', label: '值', multiline: true },
+      { name: 'field', label: t.viewer.field, mono: true },
+      { name: 'value', label: t.viewer.value, multiline: true },
     ],
   })
   if (!result?.field) return
@@ -258,17 +263,17 @@ async function addField() {
     )
     await afterWrite()
   } catch (error) {
-    ui.notifyError(error, '新增失败')
+    ui.notifyError(error, t.viewer.addFailed)
   }
 }
 
 async function removeField(row: Row) {
   if (settings.state.confirmDelete) {
     const ok = await ui.confirm({
-      title: '删除字段',
-      body: '删除后无法恢复。',
+      title: t.viewer.hash.deleteTitle,
+      body: t.viewer.deleteIrreversible,
       detail: row.field,
-      confirmText: '删除',
+      confirmText: t.common.delete,
       danger: true,
     })
     if (!ok) return
@@ -279,7 +284,7 @@ async function removeField(row: Row) {
     if (selected.value === row.id) selected.value = null
     await afterWrite()
   } catch (error) {
-    ui.notifyError(error, '删除失败')
+    ui.notifyError(error, t.common.deleteFailed)
   }
 }
 </script>
@@ -290,8 +295,8 @@ async function removeField(row: Row) {
     :complete="collection.complete.value"
     :loading="collection.loading.value"
     :readonly="readonly"
-    search-placeholder="在字段名中搜索"
-    add-label="新增字段"
+    :search-placeholder="t.viewer.hash.searchPlaceholder"
+    :add-label="t.viewer.hash.add"
     @search="reload($event)"
     @load-more="collection.loadMore()"
     @add="addField"
@@ -332,7 +337,7 @@ async function removeField(row: Row) {
           icon="pencil"
           icon-only
           :disabled="readonly || uneditableReason(row) !== null"
-          :title="uneditableReason(row) ?? '编辑'"
+          :title="uneditableReason(row) ?? t.common.edit"
           @click.stop="editField(row)"
         />
         <Btn
@@ -341,7 +346,7 @@ async function removeField(row: Row) {
           icon="trash"
           icon-only
           :disabled="readonly"
-          title="删除"
+          :title="t.common.delete"
           @click.stop="removeField(row)"
         />
       </span>
@@ -350,12 +355,12 @@ async function removeField(row: Row) {
 
   <!-- 插在表格与抽屉之间，不是浮层（与 Key 浏览器、Stream 同一个操作条） -->
   <div v-if="fieldTtlBatch && checked.size" class="dt-bulkbar">
-    <span class="count">已选 <b>{{ formatCount(checkedFields.length) }}</b> 个字段</span>
+    <span class="count"><MarkedText :text="t.viewer.hash.selected(checkedFields.length)" /></span>
     <!-- 勾的只可能是已加载的行 -->
-    <span class="scope">仅限已加载的 {{ formatCount(rows.length) }} 个字段</span>
+    <span class="scope">{{ t.viewer.hash.loadedOnly(rows.length) }}</span>
     <span class="spacer" />
-    <Btn size="sm" icon="clock" @click="ttlDialogOpen = true">设置过期时间…</Btn>
-    <Btn size="sm" variant="ghost" @click="checked = new Set()">取消选择</Btn>
+    <Btn size="sm" icon="clock" @click="ttlDialogOpen = true">{{ t.viewer.hash.setTtl }}</Btn>
+    <Btn size="sm" variant="ghost" @click="checked = new Set()">{{ t.common.clearSelection }}</Btn>
   </div>
 
   <ValueDrawer

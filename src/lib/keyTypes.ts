@@ -1,3 +1,5 @@
+import { t } from '@/i18n'
+
 /**
  * Redis 类型元数据。
  *
@@ -13,21 +15,19 @@ export type KeyType = (typeof KEY_TYPES)[number]
 export type KeyTypeOrNone = KeyType | 'none'
 
 export interface KeyTypeMeta {
-  /** 元信息头的文字徽标 */
+  /** 元信息头的文字徽标。类型名不翻译；未知类型那个词随界面语言，所以 `keyTypeMeta` 每次调用现取 */
   label: string
-  /** 集合成员的量词，用在 `9 字段` / `24 成员` 这类计数上 */
-  unit: string
   /** 该类型的元素计数命令 */
   sizeCommand: string
 }
 
 const META: Record<KeyType, KeyTypeMeta> = {
-  string: { label: 'STRING', unit: '字节', sizeCommand: 'STRLEN' },
-  hash: { label: 'HASH', unit: '字段', sizeCommand: 'HLEN' },
-  list: { label: 'LIST', unit: '元素', sizeCommand: 'LLEN' },
-  set: { label: 'SET', unit: '成员', sizeCommand: 'SCARD' },
-  zset: { label: 'ZSET', unit: '成员', sizeCommand: 'ZCARD' },
-  stream: { label: 'STREAM', unit: '条目', sizeCommand: 'XLEN' },
+  string: { label: 'STRING', sizeCommand: 'STRLEN' },
+  hash: { label: 'HASH', sizeCommand: 'HLEN' },
+  list: { label: 'LIST', sizeCommand: 'LLEN' },
+  set: { label: 'SET', sizeCommand: 'SCARD' },
+  zset: { label: 'ZSET', sizeCommand: 'ZCARD' },
+  stream: { label: 'STREAM', sizeCommand: 'XLEN' },
 }
 
 export function isKeyType(value: string | null | undefined): value is KeyType {
@@ -35,7 +35,16 @@ export function isKeyType(value: string | null | undefined): value is KeyType {
 }
 
 export function keyTypeMeta(type: string | null | undefined): KeyTypeMeta {
-  return isKeyType(type) ? META[type] : { label: '未知', unit: '项', sizeCommand: 'TYPE' }
+  return isKeyType(type) ? META[type] : { label: t.viewer.type.unknown, sizeCommand: 'TYPE' }
+}
+
+/**
+ * 元信息头的元素计数，如 `9 字段` / `24 成员`。量词随类型变，英文还要按数量分单复数，
+ * 所以是函数而不是表上的字段。数字带 `{b}` 标记（加粗），用 `MarkedText` 渲染。
+ */
+export function keyTypeSizeLabel(type: string | null | undefined, size: number): string {
+  const sizes = t.viewer.type.size
+  return isKeyType(type) ? sizes[type](size) : sizes.unknown(size)
 }
 
 /** 色点与徽标共用的 class 后缀；未知类型退回中性灰。 */

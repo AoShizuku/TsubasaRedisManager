@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
-import { formatCount } from '@/lib/format'
+import { t } from '@/i18n'
 
 /** 集合类视图共用的工具条：值内搜索、加载进度、加载更多、新增。 */
 withDefaults(
@@ -13,10 +13,11 @@ withDefaults(
     readonly: boolean
     /** List 没有服务端的成员过滤命令，那里就别摆一个搜不了的框 */
     searchable?: boolean
+    /** 缺省是通用的「搜索」。不写成 props 默认值：默认值在定义时求值，切换语言后不会变 */
     searchPlaceholder?: string
     addLabel: string
   }>(),
-  { searchable: true, searchPlaceholder: '搜索' },
+  { searchable: true },
 )
 
 const emit = defineEmits<{ search: [value: string]; loadMore: []; add: [] }>()
@@ -38,13 +39,13 @@ function onInput() {
         v-model="search"
         class="input"
         type="search"
-        :placeholder="searchPlaceholder"
+        :placeholder="searchPlaceholder ?? t.viewer.toolbar.search"
         @input="onInput"
       />
     </div>
 
     <span class="muted num" style="font-size: var(--fs-11)">
-      已加载 {{ formatCount(loaded) }}<template v-if="total != null"> / {{ formatCount(total) }}</template>
+      {{ total != null ? t.viewer.toolbar.loadedOf(loaded, total) : t.viewer.toolbar.loaded(loaded) }}
     </span>
 
     <Btn
@@ -54,7 +55,7 @@ function onInput() {
       :disabled="loading"
       @click="emit('loadMore')"
     >
-      {{ loading ? '加载中…' : '加载更多' }}
+      {{ loading ? t.common.loading : t.common.loadMore }}
     </Btn>
 
     <span class="spacer" />
@@ -62,7 +63,7 @@ function onInput() {
       size="sm"
       icon="plus"
       :disabled="readonly"
-      :title="readonly ? '该连接为只读模式' : undefined"
+      :title="readonly ? t.viewer.readonlyConnection : undefined"
       @click="emit('add')"
     >
       {{ addLabel }}

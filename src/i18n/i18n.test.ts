@@ -2,7 +2,7 @@ import { computed } from 'vue'
 import { afterEach, describe, expect, it } from 'vitest'
 import en from './en'
 import zh from './zh'
-import { locale, resolveLocale, setLocale, t } from '.'
+import { languageOptions, locale, resolveLocale, setLocale, t } from '.'
 
 const HAN = /[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff01-\uff5e]/
 
@@ -105,5 +105,19 @@ describe('语言切换', () => {
     expect(resolveLocale('en', 'zh-CN')).toBe('en')
     expect(resolveLocale('zh-CN', 'en-US')).toBe('zh-CN')
     expect(resolveLocale('fr' as never, 'zh-CN')).toBe('zh-CN')
+  })
+
+  it('语言选项：语言名用各自的文字写、不随界面变，跟随系统注明此刻判定出的语言', () => {
+    expect(languageOptions('en-US')).toEqual([
+      { value: 'auto', label: '跟随系统（English）' },
+      { value: 'zh-CN', label: '简体中文' },
+      { value: 'en', label: 'English' },
+    ])
+    setLocale('en')
+    expect(languageOptions('zh-TW')).toEqual([
+      { value: 'auto', label: 'Follow system (简体中文)' },
+      { value: 'zh-CN', label: '简体中文' },
+      { value: 'en', label: 'English' },
+    ])
   })
 })

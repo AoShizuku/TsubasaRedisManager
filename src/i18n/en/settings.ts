@@ -37,7 +37,11 @@ const settings: Messages['settings'] = {
   },
 
   appearance: {
-    lead: 'Density, fonts, and zoom.',
+    lead: 'Language, density, fonts, and zoom.',
+    language: {
+      label: 'Language',
+      auto: (resolved) => `Follow system (${resolved})`,
+    },
     darkTheme: {
       label: 'Dark theme',
       hint: 'v0.1 only has the light theme.',

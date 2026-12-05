@@ -11,6 +11,15 @@ export type Locale = 'zh-CN' | 'en'
 /** 设置里的语言选项：`auto` 按系统语言判定。 */
 export type LanguageSetting = 'auto' | Locale
 
+/**
+ * 各语言的名字，一律用该语言自己的文字写，不随界面语言变：看不懂当前界面的人也要能认出自己的语言。
+ * 所以它们是数据而不是文案，不进词典 —— 英文词典里不许出现中文（i18n.test.ts）。
+ */
+export const LOCALE_NAMES: Readonly<Record<Locale, string>> = {
+  'zh-CN': '简体中文',
+  en: 'English',
+}
+
 const DICTIONARIES: Record<Locale, Messages> = { 'zh-CN': zh, en }
 
 /* 起始值是 zh-CN：设置 store 建立时（`applyToDocument`）才按用户设置改写。
@@ -47,3 +56,15 @@ export const t: Messages = new Proxy({} as Messages, {
     return (DICTIONARIES[current.value] as unknown as Record<PropertyKey, unknown>)[namespace]
   },
 })
+
+/**
+ * 设置里的语言选项。`auto` 注明此刻判定成了哪种语言：只写「跟随系统」，用户不知道系统被认成了什么。
+ * 选项的文案在调用时取，放进 `computed` 才会随切换变。
+ */
+export function languageOptions(systemLanguage: string | undefined): Array<{ value: LanguageSetting; label: string }> {
+  return [
+    { value: 'auto', label: t.settings.appearance.language.auto(LOCALE_NAMES[resolveLocale('auto', systemLanguage)]) },
+    { value: 'zh-CN', label: LOCALE_NAMES['zh-CN'] },
+    { value: 'en', label: LOCALE_NAMES.en },
+  ]
+}

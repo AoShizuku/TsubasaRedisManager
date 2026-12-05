@@ -15,7 +15,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useUiStore, type SettingsSection } from '@/stores/ui'
 import type { IconName } from '@/lib/icons'
 import type { UpdateCheckResult } from '@/types/ipc'
-import { t } from '@/i18n'
+import { languageOptions, t } from '@/i18n'
 
 const settings = useSettingsStore()
 const connections = useConnectionsStore()
@@ -82,6 +82,9 @@ const densityOptions = computed(() => [
   { value: 'standard', label: t.settings.appearance.densities.standard },
   { value: 'cozy', label: t.settings.appearance.densities.cozy },
 ])
+
+/* 「跟随系统」注明此刻判定出的语言；选项文案随界面语言变，所以是 computed */
+const languageChoices = computed(() => languageOptions(globalThis.navigator?.language))
 
 const treeModeOptions = computed(() => [
   { value: 'tree', label: t.settings.appearance.modes.tree },
@@ -236,6 +239,22 @@ async function resetAll() {
           <h3>{{ t.settings.sections.appearance }}</h3>
           <p class="lead">{{ t.settings.appearance.lead }}</p>
           <div class="set-group">
+            <!-- 改动由设置 store 的 watcher 即时应用，不重载窗口（doc/frontend/i18n.md「语言设置」） -->
+            <div class="srow">
+              <div class="srow-txt">
+                <b>{{ t.settings.appearance.language.label }}</b>
+              </div>
+              <div class="srow-ctl">
+                <div class="select">
+                  <select v-model="settings.state.language" class="input w-160">
+                    <option v-for="option in languageChoices" :key="option.value" :value="option.value">
+                      {{ option.label }}
+                    </option>
+                  </select>
+                  <span class="caret"><Icon name="chevron-down" :size="12" /></span>
+                </div>
+              </div>
+            </div>
             <div class="srow is-disabled">
               <div class="srow-txt">
                 <b>{{ t.settings.appearance.darkTheme.label }}</b>

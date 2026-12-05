@@ -43,7 +43,12 @@ export default {
   },
 
   appearance: {
-    lead: '密度、字体与缩放。',
+    lead: '语言、密度、字体与缩放。',
+    language: {
+      label: '界面语言',
+      /** `auto` 的选项，括号里是此刻判定出的语言名（`LOCALE_NAMES`，用该语言自己的文字写）。 */
+      auto: (resolved: string) => `跟随系统（${resolved}）`,
+    },
     darkTheme: {
       label: '深色主题',
       hint: 'v0.1 只提供浅色主题。',

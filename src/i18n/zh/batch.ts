@@ -7,7 +7,7 @@ const keys = (n: number | null) => (n === null ? '匹配的 Key' : `${count(n)} 
  * 批量删除（`BatchDeleteDialog`）、批量设置 TTL（`BatchTtlDialog`）与作用范围（`KeyScopePicker`，导出也用）。
  * 过期时间的模式、条件 flag 在 `ttl`。
  *
- * 句中要加粗的数字、时刻用 `{b}…{/b}` 标出，渲染时由 `lib/boldMarks.ts` 拆段。
+ * 句中要加粗的数字、时刻用 `{b}…{/b}` 标出，渲染时由 `MarkedText` 拆段（标记见 `src/i18n/marks.ts`）。
  * 参数 `affected` 是受影响的 Key 数，null = 模式未试算、数量未知。
  */
 export default {

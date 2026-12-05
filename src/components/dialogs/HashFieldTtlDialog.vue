@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Dlg from '@/components/ui/Dlg.vue'
 import Icon from '@/components/ui/Icon.vue'
+import MarkedText from '@/components/ui/MarkedText.vue'
 import TtlModePicker from '@/components/keys/TtlModePicker.vue'
 import { setHashFieldTtl } from '@/api/redis'
 import { formatDateTime, formatSpan } from '@/lib/format'
@@ -18,7 +19,6 @@ import {
 } from '@/lib/ttl'
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
-import { splitBold } from '@/lib/boldMarks'
 import { t } from '@/i18n'
 import type { HashFieldTtlOutcome } from '@/types/ipc'
 
@@ -210,7 +210,7 @@ async function submit() {
         <template v-else-if="resultAt">
           <span :class="{ 'bulk-danger': imminentIn !== null }">
             <Icon v-if="imminentIn !== null" name="alert-triangle" :size="12" />
-            <template v-for="(seg, i) in splitBold(t.ttl.fieldDialog.willExpire(fields.length, formatDateTime(resultAt)))" :key="i"><b v-if="seg.bold" class="num">{{ seg.text }}</b><template v-else>{{ seg.text }}</template></template>
+            <MarkedText :text="t.ttl.fieldDialog.willExpire(fields.length, formatDateTime(resultAt))" bold-class="num" />
           </span>
         </template>
         <span class="bulk-cmd mono">{{ preview }}</span>

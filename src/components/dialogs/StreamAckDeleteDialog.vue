@@ -5,7 +5,7 @@ import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import StreamRefPolicyPicker from './StreamRefPolicyPicker.vue'
-import StreamGroupsMarkup from './StreamGroupsMarkup.vue'
+import MarkedText from '@/components/ui/MarkedText.vue'
 import { ackDeleteStreamPending } from '@/api/redis'
 import { toFault } from '@/api/invoke'
 import { t } from '@/i18n'
@@ -114,7 +114,7 @@ async function submit() {
         <div class="form-sec">
           <div class="cap">{{ t.streamGroups.ackDelete.others }}</div>
           <p class="streamgroup-effect">
-            <StreamGroupsMarkup
+            <MarkedText
               v-if="otherGroups > 0"
               :text="t.streamGroups.ackDelete.otherGroups(otherGroups)"
               bold-class="num"

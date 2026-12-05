@@ -4,6 +4,7 @@ import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Cbx from '@/components/ui/Cbx.vue'
 import Icon from '@/components/ui/Icon.vue'
+import MarkedText from '@/components/ui/MarkedText.vue'
 import TypeChip from '@/components/ui/TypeChip.vue'
 import TtlModePicker from '@/components/keys/TtlModePicker.vue'
 import KeyBytesInput from './KeyBytesInput.vue'
@@ -21,7 +22,6 @@ import { useTasksStore } from '@/stores/tasks'
 import { useSessionsStore } from '@/stores/sessions'
 import { useTabsStore } from '@/stores/tabs'
 import { useUiStore } from '@/stores/ui'
-import { splitBold } from '@/lib/boldMarks'
 import { t } from '@/i18n'
 
 /**
@@ -381,7 +381,7 @@ async function submit() {
             <TtlModePicker v-if="customTtl" v-model="draft" hide-command-hints />
           </div>
           <p v-if="customTtl && resultAt" class="field-hint" style="grid-column: auto; margin-top: 6px">
-            <template v-for="(seg, i) in splitBold(t.ttl.expiresAt(formatDateTime(resultAt)))" :key="i"><b v-if="seg.bold" class="num">{{ seg.text }}</b><template v-else>{{ seg.text }}</template></template>
+            <MarkedText :text="t.ttl.expiresAt(formatDateTime(resultAt))" bold-class="num" />
           </p>
         </div>
 

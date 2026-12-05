@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { KeyScope } from '@/lib/keyScope'
-import { splitBold } from '@/lib/boldMarks'
+import MarkedText from '@/components/ui/MarkedText.vue'
 import { t } from '@/i18n'
 
 /**
@@ -37,7 +37,7 @@ const pattern = defineModel<string>('pattern', { required: true })
         @click="selectedCount > 0 && (scope = 'keys')"
       />
       <span :class="{ muted: selectedCount === 0 }">
-        <template v-for="(seg, i) in splitBold(t.batch.scope.selected(selectedCount))" :key="i"><b v-if="seg.bold" class="num">{{ seg.text }}</b><template v-else>{{ seg.text }}</template></template>
+        <MarkedText :text="t.batch.scope.selected(selectedCount)" bold-class="num" />
       </span>
       <span v-if="selectedCount === 0" class="muted" style="font-size: var(--fs-11)">
         {{ t.batch.scope.noneSelected }}
@@ -59,7 +59,7 @@ const pattern = defineModel<string>('pattern', { required: true })
     <!-- 模式的命中数在 SCAN 之前是未知的。不要编一个数字出来。 -->
     <p v-if="scope === 'pattern'" class="field-hint" style="grid-column: auto; margin-top: 4px">
       <template v-if="estimated !== null">
-        <template v-for="(seg, i) in splitBold(t.batch.scope.estimated(estimated))" :key="i"><b v-if="seg.bold" class="num">{{ seg.text }}</b><template v-else>{{ seg.text }}</template></template>
+        <MarkedText :text="t.batch.scope.estimated(estimated)" bold-class="num" />
       </template>
       <template v-else>
         {{ t.batch.scope.unknown }}

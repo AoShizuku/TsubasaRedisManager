@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Dlg from '@/components/ui/Dlg.vue'
 import Icon from '@/components/ui/Icon.vue'
+import MarkedText from '@/components/ui/MarkedText.vue'
 import TtlModePicker from '@/components/keys/TtlModePicker.vue'
 import { setHashField } from '@/api/redis'
 import { toFault } from '@/api/invoke'
@@ -11,7 +12,6 @@ import { formatDateTime } from '@/lib/format'
 import { base64FromText } from '@/lib/redisText'
 import { MAX_FIELD_EXPIRY_UNIX } from '@/lib/hashFieldTtl'
 import { newTtlDraft, useTtlDraft } from '@/lib/ttl'
-import { splitBold } from '@/lib/boldMarks'
 import { t } from '@/i18n'
 import { useSessionsStore } from '@/stores/sessions'
 import type { HashFieldInitialTtl } from '@/types/ipc'
@@ -105,7 +105,7 @@ async function submit() {
           </div>
           <p v-if="invalid" class="field-err" style="grid-column: auto; margin-top: 6px">{{ problem }}</p>
           <p v-else-if="resultAt" class="field-hint" style="grid-column: auto; margin-top: 6px">
-            <template v-for="(seg, i) in splitBold(t.ttl.expiresAt(formatDateTime(resultAt)))" :key="i"><b v-if="seg.bold" class="num">{{ seg.text }}</b><template v-else>{{ seg.text }}</template></template>
+            <MarkedText :text="t.ttl.expiresAt(formatDateTime(resultAt))" bold-class="num" />
           </p>
           <p v-else class="field-hint" style="grid-column: auto; margin-top: 6px">
             {{ t.ttl.addField.persistHint }}

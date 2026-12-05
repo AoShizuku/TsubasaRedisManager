@@ -4,7 +4,7 @@ import { computed, ref } from 'vue'
 import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
-import StreamGroupsMarkup from './StreamGroupsMarkup.vue'
+import MarkedText from '@/components/ui/MarkedText.vue'
 import { setStreamGroupId } from '@/api/redis'
 import { toFault } from '@/api/invoke'
 import { t } from '@/i18n'
@@ -139,12 +139,12 @@ async function submit() {
 
           <label class="pop-opt">
             <button type="button" class="radio" :class="{ on: target === 'head' }" :aria-pressed="target === 'head'" :aria-label="t.streamGroups.setId.head" @click="target = 'head'" />
-            <span><StreamGroupsMarkup :text="t.streamGroups.setId.headOption" /></span>
+            <span><MarkedText :text="t.streamGroups.setId.headOption" code-tag="span" code-class="mono" /></span>
           </label>
 
           <label class="pop-opt">
             <button type="button" class="radio" :class="{ on: target === 'tail' }" :aria-pressed="target === 'tail'" :aria-label="t.streamGroups.setId.tail" @click="target = 'tail'" />
-            <span><StreamGroupsMarkup :text="t.streamGroups.setId.tailOption" /></span>
+            <span><MarkedText :text="t.streamGroups.setId.tailOption" code-tag="span" code-class="mono" /></span>
           </label>
         </div>
 
@@ -153,18 +153,27 @@ async function submit() {
           <p class="streamgroup-effect">
             <template v-if="effect === null">{{ t.streamGroups.setId.effectNone }}</template>
             <template v-else-if="effect === 'same'">{{ t.streamGroups.setId.effectSame }}</template>
-            <StreamGroupsMarkup
+            <MarkedText
               v-else-if="effect === 'back' && target === 'head'"
               :text="t.streamGroups.setId.effectBackToHead(current)"
+              code-tag="span"
+              code-class="mono"
             />
-            <StreamGroupsMarkup v-else-if="effect === 'back'" :text="t.streamGroups.setId.effectBack(targetArg, current)" />
-            <StreamGroupsMarkup
+            <MarkedText
+              v-else-if="effect === 'back'"
+              :text="t.streamGroups.setId.effectBack(targetArg, current)"
+              code-tag="span"
+              code-class="mono"
+            />
+            <MarkedText
               v-else-if="effect === 'forward'"
               :text="t.streamGroups.setId.effectForward(current, targetArg)"
+              code-tag="span"
+              code-class="mono"
             />
             <template v-else-if="effect === 'tail'">
               {{ t.streamGroups.setId.effectTail }}
-              <StreamGroupsMarkup
+              <MarkedText
                 v-if="group.lag !== null"
                 :text="t.streamGroups.setId.effectTailLag(group.lag)"
                 bold-class="num"

@@ -4,7 +4,7 @@ import { computed, ref } from 'vue'
 import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
-import StreamGroupsMarkup from './StreamGroupsMarkup.vue'
+import MarkedText from '@/components/ui/MarkedText.vue'
 import { createStreamGroup } from '@/api/redis'
 import { toFault } from '@/api/invoke'
 import { t } from '@/i18n'
@@ -112,13 +112,13 @@ async function submit() {
 
           <label class="pop-opt">
             <button type="button" class="radio" :class="{ on: start === 'tail' }" :aria-pressed="start === 'tail'" :aria-label="t.streamGroups.create.tail" @click="start = 'tail'" />
-            <span><StreamGroupsMarkup :text="t.streamGroups.create.tailOption" /></span>
+            <span><MarkedText :text="t.streamGroups.create.tailOption" code-tag="span" code-class="mono" /></span>
           </label>
           <p v-if="start === 'tail'" class="streamtrim-note">{{ t.streamGroups.create.tailNote }}</p>
 
           <label class="pop-opt">
             <button type="button" class="radio" :class="{ on: start === 'head' }" :aria-pressed="start === 'head'" :aria-label="t.streamGroups.create.head" @click="start = 'head'" />
-            <span><StreamGroupsMarkup :text="t.streamGroups.create.headOption" /></span>
+            <span><MarkedText :text="t.streamGroups.create.headOption" code-tag="span" code-class="mono" /></span>
           </label>
           <p v-if="start === 'head'" class="streamtrim-note">{{ t.streamGroups.create.headNote }}</p>
 

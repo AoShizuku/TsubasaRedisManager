@@ -5,14 +5,15 @@ import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Cbx from '@/components/ui/Cbx.vue'
 import Icon from '@/components/ui/Icon.vue'
+import MarkedText from '@/components/ui/MarkedText.vue'
 import StreamRefPolicyPicker from './StreamRefPolicyPicker.vue'
 import { getStreamEntries, trimStream } from '@/api/redis'
 import { toFault } from '@/api/invoke'
 import { capabilityBlockedReason } from '@/lib/capabilities'
-import { markedParts, splitAtInput } from '@/lib/inlineMarks'
 import { entryRefPolicies, estimateMaxLenTrim, parseMaxLen, parseMinId } from '@/lib/streamWrite'
 import { useSessionsStore } from '@/stores/sessions'
 import { t } from '@/i18n'
+import { splitAtInput } from '@/i18n/marks'
 import type { StreamRefPolicy, StreamTrimStrategy } from '@/types/ipc'
 
 /**
@@ -186,10 +187,10 @@ async function submit() {
             <template v-if="!parsedMaxLen.ok">{{ parsedMaxLen.reason }}</template>
             <template v-else-if="estimate && estimate.count === 0">{{ t.stream.trim.nothingToDelete }}</template>
             <template v-else-if="estimate">
-              <template
-                v-for="(part, i) in markedParts(t.stream.trim.willDelete(estimate.count, estimate.upperBound, sentPolicy === 'acked'))"
-                :key="i"
-              ><b v-if="part.mark" class="num">{{ part.text }}</b><template v-else>{{ part.text }}</template></template>
+              <MarkedText
+                :text="t.stream.trim.willDelete(estimate.count, estimate.upperBound, sentPolicy === 'acked')"
+                bold-class="num"
+              />
             </template>
             <template v-else>{{ t.stream.trim.lengthUnknown }}</template>
           </p>
@@ -222,10 +223,12 @@ async function submit() {
             <template v-if="minId.trim() !== '' && !parsedMinId.ok">{{ parsedMinId.reason }}</template>
             <template v-else>
               {{ t.stream.trim.minIdNote }}
-              <template v-if="earliestLoadedId">
-                <template v-for="(part, i) in markedParts(t.stream.trim.earliestLoaded(earliestLoadedId))" :key="i"
-                ><span v-if="part.mark" class="mono">{{ part.text }}</span><template v-else>{{ part.text }}</template></template>
-              </template>
+              <MarkedText
+                v-if="earliestLoadedId"
+                :text="t.stream.trim.earliestLoaded(earliestLoadedId)"
+                code-tag="span"
+                code-class="mono"
+              />
             </template>
           </p>
         </div>
@@ -240,7 +243,7 @@ async function submit() {
           <div class="cap">{{ t.stream.trim.precision }}</div>
           <label class="pop-opt">
             <Cbx v-model="approximate" />
-            <span><template v-for="(part, i) in markedParts(t.stream.trim.approximate)" :key="i"><span v-if="part.mark" class="mono">{{ part.text }}</span><template v-else>{{ part.text }}</template></template></span>
+            <span><MarkedText :text="t.stream.trim.approximate" code-tag="span" code-class="mono" /></span>
           </label>
           <p class="streamtrim-note">
             {{ approximate ? t.stream.trim.approximateNote : t.stream.trim.exactNote }}

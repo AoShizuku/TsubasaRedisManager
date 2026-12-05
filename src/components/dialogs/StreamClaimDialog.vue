@@ -5,7 +5,7 @@ import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import StreamConsumerPicker from './StreamConsumerPicker.vue'
-import StreamGroupsMarkup from './StreamGroupsMarkup.vue'
+import MarkedText from '@/components/ui/MarkedText.vue'
 import { claimStreamPending } from '@/api/redis'
 import { toFault } from '@/api/invoke'
 import { t } from '@/i18n'
@@ -144,7 +144,7 @@ async function submit() {
         <div class="form-sec">
           <div class="cap">{{ t.streamGroups.claim.minIdle }}</div>
           <label class="pop-opt">
-            <StreamGroupsMarkup :text="t.streamGroups.claim.minIdleRow">
+            <MarkedText :text="t.streamGroups.claim.minIdleRow">
               <template #input>
                 <input
                   v-model="idleText"
@@ -154,7 +154,7 @@ async function submit() {
                   @input="error = ''"
                 />
               </template>
-            </StreamGroupsMarkup>
+            </MarkedText>
             <span v-if="idle.ok" class="muted num">{{ t.streamGroups.form.durationAside(formatDuration(idle.ms)) }}</span>
           </label>
           <p class="streamtrim-note streamclaim-idle-note" :class="{ 'is-err': !idle.ok }">

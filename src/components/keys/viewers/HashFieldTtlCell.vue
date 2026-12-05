@@ -10,8 +10,8 @@ import { MAX_FIELD_EXPIRY_UNIX, fieldTtlOutcomeNotice, fieldTtlView } from '@/li
 import { hashFieldTtlCommandFor, newTtlDraft, useTtlDraft } from '@/lib/ttl'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
-import { stripMarks } from '@/lib/boldMarks'
 import { t } from '@/i18n'
+import { stripMarks } from '@/i18n/marks'
 
 /**
  * Hash 表格里的「过期」单元格：读数 + 单字段 TTL 的 popover。

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
+import MarkedText from '@/components/ui/MarkedText.vue'
 import Sw from '@/components/ui/Sw.vue'
 import TypeDot from '@/components/ui/TypeDot.vue'
 import CtxMenu from '@/components/ui/CtxMenu.vue'
@@ -242,14 +243,6 @@ function openBatchDelete() {
  * 导出勾选的 key。导出是读操作，只读会话照常可用；模式框预填浏览器当前的筛选模式，
  * 想导「全部匹配」而不只是已加载的行，在对话框里切到模式。见 doc/frontend/import-export.md「入口」。
  */
-/**
- * 把词典整句按 `{b}…{/b}` / `{code}…{/code}` 切开，奇数下标是被括起的一段，由模板决定怎么排版
- * （见 src/i18n/zh/browser.ts 顶部）。
- */
-function markedParts(text: string): string[] {
-  return text.split(/\{\/?(?:b|code)\}/)
-}
-
 function openExport() {
   ui.openExport({
     sessionId: props.tab.sessionId,
@@ -308,12 +301,7 @@ function openExport() {
 
   <div v-if="memoryUnavailable" class="banner banner-warn" style="margin: 10px 14px 0">
     <Icon name="lock" :size="16" />
-    <span>
-      <template v-for="(part, index) in markedParts(t.browser.memoryUnavailable)" :key="index">
-        <code v-if="index % 2">{{ part }}</code>
-        <template v-else>{{ part }}</template>
-      </template>
-    </span>
+    <span><MarkedText :text="t.browser.memoryUnavailable" /></span>
   </div>
 
   <!-- 扫完了一个都没有：与内存分析 / 订阅页同一种容器内空态，表头也不画 -->
@@ -369,7 +357,7 @@ function openExport() {
 
   <!-- 勾选后浮出。只读连接下勾选照常可用（选中不是写操作），只有写操作的按钮置灰；导出是读，照常可用。 -->
   <div v-if="selected.size" class="dt-bulkbar">
-    <span class="count"><template v-for="(part, index) in markedParts(t.browser.selection.count(selected.size))" :key="index"><b v-if="index % 2">{{ part }}</b><template v-else>{{ part }}</template></template></span>
+    <span class="count"><MarkedText :text="t.browser.selection.count(selected.size)" /></span>
     <!-- 勾的只可能是已加载的行。想对"全部匹配"动手要用模式作用范围 —— 说出来。 -->
     <span class="scope">{{ t.browser.selection.scope(rows.length) }}</span>
 
@@ -399,12 +387,7 @@ function openExport() {
 
   <!-- 对百万级 keyspace 做全量排序需要先全量加载，界面不能假装已经排好了 -->
   <div class="statusbar" style="border-top: 1px solid var(--bd)">
-    <span class="sb muted">
-      <template v-for="(part, index) in markedParts(t.browser.sortScope(keys.length, complete))" :key="index">
-        <b v-if="index % 2" class="num">{{ part }}</b>
-        <template v-else>{{ part }}</template>
-      </template>
-    </span>
+    <span class="sb muted"><MarkedText :text="t.browser.sortScope(keys.length, complete)" bold-class="num" /></span>
     <span class="spacer" />
     <span class="sb muted mono">{{ session ? `${session.name} / db${session.db}` : '' }}</span>
   </div>

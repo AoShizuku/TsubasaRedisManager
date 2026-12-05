@@ -5,7 +5,7 @@ import { count } from '../helpers'
  * StreamConsumerPicker、lib/streamGroups.ts）。
  *
  * 句中要加粗或等宽的部分用 `{b}…{/b}`、`{code}…{/code}` 标出，输入框的位置写 `{input}`，
- * 渲染时由 `StreamGroupsMarkup` 切开（`markupParts`）。标记里只放数字与 ID：它们不会含有标记本身。
+ * 渲染时由 `MarkedText` 切开（标记见 `src/i18n/marks.ts`）。标记里只放数字与 ID：它们不会含有标记本身。
  */
 export default {
   readonlyHint: '该连接为只读模式',

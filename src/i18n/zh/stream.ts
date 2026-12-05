@@ -3,7 +3,7 @@ import { count } from '../helpers'
 /**
  * Stream 查看器：消息、新增、裁剪、删除。
  *
- * 句内标记（`{b}…{/b}` 加粗、`{code}…{/code}` 等宽、`{input}` 输入框）在渲染时由 `lib/inlineMarks.ts` 拆开。
+ * 句内标记（`{b}…{/b}` 加粗、`{code}…{/code}` 等宽、`{input}` 输入框）在渲染时拆开，见 `src/i18n/marks.ts`。
  */
 export default {
   tabs: {

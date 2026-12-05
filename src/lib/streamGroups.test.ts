@@ -10,7 +10,6 @@ import {
   groupNamed,
   isFatalDeliveries,
   isReleasedEntry,
-  markupParts,
   MAX_AUTOCLAIM_LIMIT,
   minIdleOf,
   NACK_MODES,
@@ -255,31 +254,5 @@ describe('ack and delete (XACKDEL)', () => {
     const missing = ackDeleteNote({ deleted: 1, referenced: 0, missing: 1 })
     expect(missing.level).toBe('warn')
     expect(missing.detail).toContain('没有确认也没有删除')
-  })
-})
-
-describe('markupParts', () => {
-  it('splits bold, code and input markers, keeping the text around them', () => {
-    expect(markupParts('ID 大于 {code}1-0{/code}、不大于 {code}5-0{/code} 的消息')).toEqual([
-      { kind: 'text', text: 'ID 大于 ' },
-      { kind: 'code', text: '1-0' },
-      { kind: 'text', text: '、不大于 ' },
-      { kind: 'code', text: '5-0' },
-      { kind: 'text', text: ' 的消息' },
-    ])
-    expect(markupParts('{b}3{/b} selected')).toEqual([
-      { kind: 'b', text: '3' },
-      { kind: 'text', text: ' selected' },
-    ])
-    expect(markupParts('只认领闲置至少 {input} 毫秒的')).toEqual([
-      { kind: 'text', text: '只认领闲置至少 ' },
-      { kind: 'input', text: '' },
-      { kind: 'text', text: ' 毫秒的' },
-    ])
-  })
-
-  it('leaves unpaired or unknown braces as text', () => {
-    expect(markupParts('a {b}b{/code} {x} c')).toEqual([{ kind: 'text', text: 'a {b}b{/code} {x} c' }])
-    expect(markupParts('')).toEqual([])
   })
 })

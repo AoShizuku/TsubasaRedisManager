@@ -5,7 +5,7 @@ import Dlg from '@/components/ui/Dlg.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import StreamConsumerPicker from './StreamConsumerPicker.vue'
-import StreamGroupsMarkup from './StreamGroupsMarkup.vue'
+import MarkedText from '@/components/ui/MarkedText.vue'
 import { autoclaimStreamPending } from '@/api/redis'
 import { toFault } from '@/api/invoke'
 import { t } from '@/i18n'
@@ -152,7 +152,7 @@ async function submit() {
         <div class="form-sec">
           <div class="cap">{{ t.streamGroups.autoclaim.conditions }}</div>
           <label class="pop-opt">
-            <StreamGroupsMarkup :text="t.streamGroups.autoclaim.minIdleRow">
+            <MarkedText :text="t.streamGroups.autoclaim.minIdleRow">
               <template #input>
                 <input
                   v-model="idleText"
@@ -168,7 +168,7 @@ async function submit() {
                   <span class="caret"><Icon name="chevron-down" :size="12" /></span>
                 </span>
               </template>
-            </StreamGroupsMarkup>
+            </MarkedText>
           </label>
           <p class="streamtrim-note streamclaim-idle-note" :class="{ 'is-err': idleText.trim() !== '' && !idle.ok }">
             <template v-if="idleText.trim() !== '' && !idle.ok">{{ idle.reason }}</template>
@@ -176,7 +176,7 @@ async function submit() {
             <template v-else>{{ t.streamGroups.autoclaim.idleNote }}</template>
           </p>
           <label class="pop-opt">
-            <StreamGroupsMarkup :text="t.streamGroups.autoclaim.limitRow">
+            <MarkedText :text="t.streamGroups.autoclaim.limitRow">
               <template #input>
                 <input
                   v-model="limitText"
@@ -185,7 +185,7 @@ async function submit() {
                   :aria-label="t.streamGroups.autoclaim.limit"
                 />
               </template>
-            </StreamGroupsMarkup>
+            </MarkedText>
           </label>
           <p v-if="!limit.ok" class="streamtrim-note streamclaim-idle-note is-err">{{ limit.reason }}</p>
         </div>
@@ -198,7 +198,7 @@ async function submit() {
           <span class="num">{{ t.streamGroups.autoclaim.claimed(claimedTotal) }}</span>
           <span v-if="deletedTotal > 0" class="num">{{ t.streamGroups.autoclaim.cleaned(deletedTotal) }}</span>
           <span v-if="finished">{{ t.streamGroups.autoclaim.finished }}</span>
-          <span v-else><StreamGroupsMarkup :text="t.streamGroups.autoclaim.unfinished(cursor)" /></span>
+          <span v-else><MarkedText :text="t.streamGroups.autoclaim.unfinished(cursor)" code-tag="span" code-class="mono" /></span>
         </span>
       </div>
       <div v-if="error" class="banner banner-danger selectable" style="margin-top: 14px" role="alert">

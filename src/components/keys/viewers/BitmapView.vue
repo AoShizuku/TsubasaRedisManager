@@ -5,7 +5,7 @@ import { useVirtualizer } from '@tanstack/vue-virtual'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import Seg from '@/components/ui/Seg.vue'
-import MarkedText from '../MarkedText.vue'
+import MarkedText from '@/components/ui/MarkedText.vue'
 import { bitcount, bitpos, getStringRange, setBit, startBitcount } from '@/api/redis'
 import { toFault, type AppFault } from '@/api/invoke'
 import {

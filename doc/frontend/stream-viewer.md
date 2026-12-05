@@ -1,6 +1,6 @@
 # Stream 查看器
 
-覆盖：`src/components/keys/viewers/StreamViewer.vue`、`src/components/keys/viewers/StreamGroupsPanel.vue`、`src/components/dialogs/StreamAddDialog.vue`、`src/components/dialogs/StreamTrimDialog.vue`、`src/components/dialogs/StreamDeleteDialog.vue`、`src/components/dialogs/StreamAckDeleteDialog.vue`、`src/components/dialogs/StreamRefPolicyPicker.vue`、`src/components/dialogs/StreamClaimDialog.vue`、`src/components/dialogs/StreamConsumerPicker.vue`、`src/components/dialogs/StreamAutoclaimDialog.vue`、`src/components/dialogs/StreamNackDialog.vue`、`src/components/dialogs/StreamGroupCreateDialog.vue`、`src/components/dialogs/StreamGroupSetIdDialog.vue`、`src/components/dialogs/StreamGroupsMarkup.vue`、`src/lib/streamWrite.ts`、`src/lib/streamGroups.ts`、`src/lib/format.ts`（`formatDuration`）、`src/components/keys/KeyTab.vue`（`onChanged`、`onChangedInPlace`、`vanished`）、`src/styles/table.css`（`.stream-fields`、`.stream-groups-error`、`.sg-*`）、`src/styles/keywrite.css`（`.streamtrim-*`、`.streamclaim-*`、`.streamautoclaim-*`、`.streamnack-*`、`.streamgroup-*`）
+覆盖：`src/components/keys/viewers/StreamViewer.vue`、`src/components/keys/viewers/StreamGroupsPanel.vue`、`src/components/dialogs/StreamAddDialog.vue`、`src/components/dialogs/StreamTrimDialog.vue`、`src/components/dialogs/StreamDeleteDialog.vue`、`src/components/dialogs/StreamAckDeleteDialog.vue`、`src/components/dialogs/StreamRefPolicyPicker.vue`、`src/components/dialogs/StreamClaimDialog.vue`、`src/components/dialogs/StreamConsumerPicker.vue`、`src/components/dialogs/StreamAutoclaimDialog.vue`、`src/components/dialogs/StreamNackDialog.vue`、`src/components/dialogs/StreamGroupCreateDialog.vue`、`src/components/dialogs/StreamGroupSetIdDialog.vue`、`src/lib/streamWrite.ts`、`src/lib/streamGroups.ts`、`src/lib/format.ts`（`formatDuration`）、`src/components/keys/KeyTab.vue`（`onChanged`、`onChangedInPlace`、`vanished`）、`src/styles/table.css`（`.stream-fields`、`.stream-groups-error`、`.sg-*`）、`src/styles/keywrite.css`（`.streamtrim-*`、`.streamclaim-*`、`.streamautoclaim-*`、`.streamnack-*`、`.streamgroup-*`）
 
 条目按 ID 区间分页，端点与 `XREVRANGE` 的反序由后端处理，见 [backend/ipc-contract](../backend/ipc-contract.md)
 「参数形状按分页语义」。三个写命令（`XADD` / `XDEL` / `XTRIM`）的后端约定见同文「Stream 写命令」，
@@ -61,8 +61,8 @@
 选中的组、详情的分段与筛选是它自己的。子标签切换用 `v-show`：切回条目页再回来，这些都还在。
 
 消费组页与它的对话框里，句中带等宽 ID、加粗数字或夹着输入框的文案，在词典（`streamGroups` 命名空间）里仍是一整句，
-用 `{code}…{/code}`、`{b}…{/b}`、`{input}` 标出，由 `StreamGroupsMarkup`（`markupParts`）切开渲染，
-见 [i18n](i18n.md)「词典」。
+用 `{code}…{/code}`、`{b}…{/b}`、`{input}` 标出，由共用的 `MarkedText` 切开渲染；等宽段是 `<span>`，
+消费组页用 `sg-data` 类、对话框用 `mono` 类。见 [i18n](i18n.md)「词典」。
 
 ### 组表
 

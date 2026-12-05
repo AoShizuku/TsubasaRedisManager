@@ -11,7 +11,7 @@ import StreamClaimDialog from '@/components/dialogs/StreamClaimDialog.vue'
 import StreamGroupCreateDialog from '@/components/dialogs/StreamGroupCreateDialog.vue'
 import StreamGroupSetIdDialog from '@/components/dialogs/StreamGroupSetIdDialog.vue'
 import StreamNackDialog from '@/components/dialogs/StreamNackDialog.vue'
-import StreamGroupsMarkup from '@/components/dialogs/StreamGroupsMarkup.vue'
+import MarkedText from '@/components/ui/MarkedText.vue'
 import { toFault, type AppFault } from '@/api/invoke'
 import {
   ackStreamPending,
@@ -1011,7 +1011,7 @@ const cappedGroupsHeight = computed(
             </template>
             <template v-else-if="summaryState.value.count === 0">{{ t.streamGroups.noPending }}</template>
             <!-- count > 0 时两端 ID 总是有的；null 只出现在空 PEL -->
-            <StreamGroupsMarkup
+            <MarkedText
               v-else
               :text="
                 t.streamGroups.panel.summary(
@@ -1020,6 +1020,7 @@ const cappedGroupsHeight = computed(
                   summaryState.value.maxId ?? '',
                 )
               "
+              code-tag="span"
               code-class="sg-data"
             />
           </span>
@@ -1166,9 +1167,10 @@ const cappedGroupsHeight = computed(
             <span class="muted num" style="font-size: var(--fs-11)">
               <template v-if="total !== null">{{ t.streamGroups.panel.loadedOfTotal(pendingRows.length, total) }}</template>
               <!-- 按闲置筛选时一次只扫有限的行数，没读完的话说出扫到了哪里 -->
-              <StreamGroupsMarkup
+              <MarkedText
                 v-else-if="minIdleMs !== null && !pendingComplete && pendingNext !== null"
                 :text="t.streamGroups.panel.loadedScanned(pendingRows.length, pendingNext)"
+                code-tag="span"
                 code-class="sg-data"
               />
               <template v-else>{{ t.streamGroups.panel.loaded(pendingRows.length) }}</template>
@@ -1201,7 +1203,7 @@ const cappedGroupsHeight = computed(
           <!-- 按闲置筛选、满足条件的稀疏：这一次扫到上限还没找到。没读完，不能说「没有」 -->
           <div v-else-if="!pendingComplete && !pendingRows.length && pendingNext !== null" class="emptyline">
             <Icon name="search" :size="16" />
-            <span><StreamGroupsMarkup :text="t.streamGroups.panel.scannedNoMatch(pendingNext)" code-class="sg-data" /></span>
+            <span><MarkedText :text="t.streamGroups.panel.scannedNoMatch(pendingNext)" code-tag="span" code-class="sg-data" /></span>
             <Btn size="sm" icon="chevron-down" @click="loadMorePending">{{ t.streamGroups.panel.keepSearching }}</Btn>
           </div>
           <!-- 勾选按 key-browser「多选」：复选框独占选择，这张表没有当前行 -->
@@ -1239,7 +1241,7 @@ const cappedGroupsHeight = computed(
 
           <!-- 同条目页的删除勾选：插在表格下方，不是浮层。只读会话下勾选照常可用，只有写按钮置灰 -->
           <div v-if="checked.size" class="dt-bulkbar">
-            <span class="count"><StreamGroupsMarkup :text="t.streamGroups.panel.checked(checked.size)" /></span>
+            <span class="count"><MarkedText :text="t.streamGroups.panel.checked(checked.size)" /></span>
             <span class="scope">{{ t.streamGroups.panel.loadedScope(pendingRows.length) }}</span>
             <span class="spacer" />
             <Btn

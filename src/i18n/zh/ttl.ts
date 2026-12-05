@@ -4,7 +4,8 @@ import { count } from '../helpers'
  * TTL chip、TTL 编辑（`TtlModePicker` 的模式、单位、预设，条件 flag，草稿校验）、Hash 字段 TTL
  * （单元格、批量对话框、新增字段对话框、结局提示）。批量设置 key 的 TTL 在 `batch`。
  *
- * 句中要加粗的读数用 `{b}…{/b}` 标出，渲染时由 `lib/boldMarks.ts` 拆段；不加粗的地方去掉标记。
+ * 句中要加粗的读数用 `{b}…{/b}` 标出，渲染时由 `MarkedText` 拆段；不加粗的地方用 `stripMarks` 去掉标记
+ * （标记见 `src/i18n/marks.ts`）。
  */
 export default {
   /** popover 标题、表单分节的小标题。 */

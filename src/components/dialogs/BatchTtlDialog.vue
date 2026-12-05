@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Dlg from '@/components/ui/Dlg.vue'
 import Icon from '@/components/ui/Icon.vue'
+import MarkedText from '@/components/ui/MarkedText.vue'
 import KeyScopePicker from './KeyScopePicker.vue'
 import TtlModePicker from '@/components/keys/TtlModePicker.vue'
 import { startBatchTtl } from '@/api/redis'
@@ -20,7 +21,6 @@ import { useSettingsStore } from '@/stores/settings'
 import { useTasksStore } from '@/stores/tasks'
 import { useUiStore } from '@/stores/ui'
 import type { BatchTtlTaskOptions } from '@/types/ipc'
-import { splitBold } from '@/lib/boldMarks'
 import { t } from '@/i18n'
 
 /**
@@ -314,7 +314,7 @@ async function report(taskId: string, sessionId: string) {
         <template v-else-if="resultAt">
           <span :class="{ 'bulk-danger': imminentIn !== null }">
             <Icon v-if="imminentIn !== null" name="alert-triangle" :size="12" />
-            <template v-for="(seg, i) in splitBold(t.batch.ttl.willExpire(affected, formatDateTime(resultAt)))" :key="i"><b v-if="seg.bold" class="num">{{ seg.text }}</b><template v-else>{{ seg.text }}</template></template>
+            <MarkedText :text="t.batch.ttl.willExpire(affected, formatDateTime(resultAt))" bold-class="num" />
           </span>
         </template>
         <span class="bulk-cmd mono">{{ preview }}</span>

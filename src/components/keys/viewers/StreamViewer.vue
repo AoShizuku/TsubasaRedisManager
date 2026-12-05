@@ -3,6 +3,7 @@ import { keyIdBase64, type KeyId } from '@/lib/redisKey'
 import { computed, onMounted, ref, shallowRef } from 'vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
+import MarkedText from '@/components/ui/MarkedText.vue'
 import VirtualTable, { type Column } from '@/components/ui/VirtualTable.vue'
 import ValueDrawer from './ValueDrawer.vue'
 import ValuePreview from './ValuePreview.vue'
@@ -14,7 +15,6 @@ import { toFault } from '@/api/invoke'
 import { deleteStreamEntries, deleteStreamEntriesByPolicy, getStreamEntries, getStreamGroups } from '@/api/redis'
 import { capabilityBlockedReason } from '@/lib/capabilities'
 import { formatBytes, formatCount } from '@/lib/format'
-import { markedParts } from '@/lib/inlineMarks'
 import { base64Of, bytesOf, textOf } from '@/lib/redisText'
 import { STREAM_KEY_MISSING, type GroupsState } from '@/lib/streamGroups'
 import {
@@ -598,7 +598,7 @@ function onTrimmed(deleted: number) {
 
       <!-- 插在表格与抽屉之间，不是浮层。只读会话下勾选照常可用（选中不是写操作），只有删除置灰。 -->
       <div v-if="checked.size" class="dt-bulkbar">
-        <span class="count"><template v-for="(part, i) in markedParts(t.stream.bulk.selected(checked.size))" :key="i"><b v-if="part.mark">{{ part.text }}</b><template v-else>{{ part.text }}</template></template></span>
+        <span class="count"><MarkedText :text="t.stream.bulk.selected(checked.size)" /></span>
         <!-- 勾的只可能是已加载的行 -->
         <span class="scope">{{ t.stream.bulk.scope(entries.length) }}</span>
         <span class="spacer" />

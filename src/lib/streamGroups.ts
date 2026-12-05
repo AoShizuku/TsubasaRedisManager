@@ -313,34 +313,3 @@ export function readPositionEffect(current: string, target: GroupPosition): Posi
 export function groupNamed(groups: readonly StreamGroup[], base64: string): StreamGroup | null {
   return groups.find((group) => base64Of(group.name) === base64) ?? null
 }
-
-/* ── 句中标记 ─────────────────────────────────────────── */
-
-/**
- * 词典条目里的一段：`text` 原样作文本，`b` 加粗，`code` 等宽，`input` 是输入框的位置（`text` 为空）。
- * 见 `src/i18n/zh/streamGroups.ts` 顶部注释。
- */
-export interface MarkupPart {
-  kind: 'text' | 'b' | 'code' | 'input'
-  text: string
-}
-
-const MARKUP = /\{(b|code)\}([\s\S]*?)\{\/\1\}|\{input\}/g
-
-/**
- * 把带 `{b}…{/b}`、`{code}…{/code}`、`{input}` 的整句切成段，渲染时用（`StreamGroupsMarkup`）。
- * 句子在词典里始终是一个条目，语序与标点由词典决定；这里只认标记，不拼接。
- * 认不出的花括号（没配对、不认识的名字）原样当文本。
- */
-export function markupParts(text: string): MarkupPart[] {
-  const parts: MarkupPart[] = []
-  let last = 0
-  for (const match of text.matchAll(MARKUP)) {
-    if (match.index > last) parts.push({ kind: 'text', text: text.slice(last, match.index) })
-    const kind = match[1] as 'b' | 'code' | undefined
-    parts.push(kind ? { kind, text: match[2] ?? '' } : { kind: 'input', text: '' })
-    last = match.index + match[0].length
-  }
-  if (last < text.length) parts.push({ kind: 'text', text: text.slice(last) })
-  return parts
-}

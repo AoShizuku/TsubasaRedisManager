@@ -10,8 +10,8 @@ import { formatDateTime, formatTtl, ttlState } from '@/lib/format'
 import { newTtlDraft, ttlCommandFor, useTtlCountdown, useTtlDraft } from '@/lib/ttl'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
-import { stripMarks } from '@/lib/boldMarks'
 import { t } from '@/i18n'
+import { stripMarks } from '@/i18n/marks'
 
 /**
  * TTL 既是读数也是入口，所以它是控件而不是元数据 ——

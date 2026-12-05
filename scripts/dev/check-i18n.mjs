@@ -2,7 +2,7 @@
 // 字符串字面量、模板文本、属性值里出现中文就失败。注释不管。
 //
 //   node scripts/dev/check-i18n.mjs                 检查（并入 npm run check）
-//   node scripts/dev/check-i18n.mjs --list [路径…]   列出命中的文案，迁移时用来找漏网的
+//   node scripts/dev/check-i18n.mjs --list [路径…]   列出命中的文案
 //
 // 文案一律进 src/i18n/，后端只给 code 与参数。见 doc/frontend/i18n.md「检查脚本」。
 //
@@ -17,33 +17,7 @@ import ts from 'typescript'
 import { parse as parseSfc } from 'vue/compiler-sfc'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
-const HAN = /[㐀-鿿豈-﫿　-〿！-～]/
-
-/**
- * 迁移期间尚未抽取文案的文件。每批迁移完把对应的行删掉；文件里已经没有中文却还在这里，
- * 检查同样失败，名单只会变短。全部迁完后连同这套机制一起删掉。
- *
- * 按批次分组、组间空行隔开：各批在各自的分支上删行，合并时互不冲突。
- */
-const PENDING = new Set([
-  // 后端结构化
-
-  // sidebar 与 Key 浏览器
-
-  // 连接、新建 / 克隆、批量、TTL 对话框
-
-  // 值查看器
-
-  // Stream：消息
-
-  // Stream：消费组
-
-  // 格式化与 codec 诊断
-
-  // shell、store 与实时标签页
-
-  // 设置、导入导出
-])
+const HAN = /[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff01-\uff5e]/
 
 /* ── 收集 ─────────────────────────────────────────────── */
 
@@ -278,21 +252,11 @@ if (args[0] === '--list') {
 }
 
 const problems = []
-const seen = new Set()
 for (const file of sourceFiles()) {
   const name = rel(file)
-  seen.add(name)
-  const hits = scanFile(file)
-  if (PENDING.has(name)) {
-    if (!hits.length) problems.push(`${name}: 已经没有写死的中文，从 check-i18n.mjs 的 PENDING 里删掉这一行`)
-    continue
-  }
-  for (const hit of hits) {
+  for (const hit of scanFile(file)) {
     problems.push(`${name}:${hit.line}: 写死的中文文案，移进 src/i18n/ —— ${hit.text.replace(/\s+/g, ' ').slice(0, 120)}`)
   }
-}
-for (const name of PENDING) {
-  if (!seen.has(name)) problems.push(`${name}: 文件不存在，从 check-i18n.mjs 的 PENDING 里删掉这一行`)
 }
 
 if (problems.length) {
@@ -300,4 +264,4 @@ if (problems.length) {
   console.error(`\ncheck-i18n：${problems.length} 处问题。见 doc/frontend/i18n.md「检查脚本」。`)
   process.exit(1)
 }
-console.log(`check-i18n：通过（待迁移 ${PENDING.size} 个文件）`)
+console.log('check-i18n：通过')

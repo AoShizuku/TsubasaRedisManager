@@ -106,7 +106,7 @@ npm test             # 前端 vitest
 
 - **界面文案一律进 `src/i18n/`，后端只给 code 与参数。** 后端的 `message` 是英文兜底，`detail` 只放服务端与库的原文，
   我们自己判出的原因是 code 加 `args`。代码里写死中文，`npm run check` 的
-  `check-i18n.mjs` 直接失败（迁移期间 `PENDING` 名单里的文件除外）。见 [i18n](doc/frontend/i18n.md)。
+  `check-i18n.mjs` 直接失败。见 [i18n](doc/frontend/i18n.md)。
 - **文案在渲染时取**：`t.xxx` 只写在模板、`computed`、函数体里，不在模块顶层或 setup 的普通 const 里求值。
 - 中文词典是源头，英文词典由类型对齐；英文一律 sentence case，术语以 `doc/frontend/i18n.md`「术语表」为准。
 

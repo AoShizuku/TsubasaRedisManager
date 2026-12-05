@@ -4,9 +4,7 @@ import { count } from '../helpers'
 export default {
   /** 侧栏顶部标题 */
   connections: '连接',
-  newConnection: '新建连接',
   reloadConnections: '重新读取连接列表',
-  settings: '设置',
   modes: {
     tree: '树形',
     list: '列表',
@@ -60,7 +58,6 @@ export default {
     bulkSetTtl: '批量设置 TTL…',
     bulkDelete: '批量删除…',
   },
-  importReadonlyHint: '该连接为只读模式，无法导入',
   /** 「扫描此前缀」禁用的原因 */
   scanPrefixBlocked: {
     searching: '搜索进行中，先退出搜索',

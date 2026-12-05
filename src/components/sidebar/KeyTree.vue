@@ -594,7 +594,7 @@ watch(
           <MenuItem
             icon="upload"
             :disabled="!!row.sessionId && isReadonly(row.sessionId)"
-            :title="row.sessionId && isReadonly(row.sessionId) ? t.sidebar.importReadonlyHint : undefined"
+            :title="row.sessionId && isReadonly(row.sessionId) ? t.common.importReadonly : undefined"
             @select="transferInDb(row, 'import')"
           >
             {{ t.sidebar.menu.import }}

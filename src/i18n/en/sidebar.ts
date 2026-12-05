@@ -3,9 +3,7 @@ import { count } from '../helpers'
 
 const sidebar: Messages['sidebar'] = {
   connections: 'Connections',
-  newConnection: 'New connection',
   reloadConnections: 'Reload connections',
-  settings: 'Settings',
   modes: {
     tree: 'Tree',
     list: 'List',
@@ -54,7 +52,6 @@ const sidebar: Messages['sidebar'] = {
     bulkSetTtl: 'Bulk set TTL…',
     bulkDelete: 'Bulk delete…',
   },
-  importReadonlyHint: "Can't import: this connection is read-only",
   scanPrefixBlocked: {
     searching: 'Search in progress; exit search first',
     scanning: 'This prefix is already being scanned',

@@ -138,7 +138,7 @@ async function onDeleteKey(sessionId: string, key: KeyId) {
     <div class="side-hd">
       <span class="t">{{ t.sidebar.connections }}</span>
       <span class="spacer" />
-      <Tip :text="t.sidebar.newConnection">
+      <Tip :text="t.common.newConnection">
         <Btn variant="ghost" size="sm" icon="plus" icon-only @click="ui.openConnectionDialog()" />
       </Tip>
       <Tip :text="t.sidebar.reloadConnections">
@@ -252,9 +252,9 @@ async function onDeleteKey(sessionId: string, key: KeyId) {
     <KeyTree @delete-key="onDeleteKey" />
 
     <div class="side-ft">
-      <Btn variant="ghost" size="sm" icon="plus" @click="ui.openConnectionDialog()">{{ t.sidebar.newConnection }}</Btn>
+      <Btn variant="ghost" size="sm" icon="plus" @click="ui.openConnectionDialog()">{{ t.common.newConnection }}</Btn>
       <span class="spacer" />
-      <Tip :text="t.sidebar.settings">
+      <Tip :text="t.common.settings">
         <Btn variant="ghost" size="sm" icon="settings" icon-only @click="ui.openSettings()" />
       </Tip>
     </div>

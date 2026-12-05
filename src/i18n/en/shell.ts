@@ -9,7 +9,6 @@ const shell: Messages['shell'] = {
   titleBar: {
     commandPaletteSoon: 'The command palette is coming in a later version',
     commandPalette: 'Search commands, connections, keys',
-    settings: 'Settings',
     minimize: 'Minimize',
     restore: 'Restore',
     maximize: 'Maximize',
@@ -39,7 +38,6 @@ const shell: Messages['shell'] = {
     pubsub: 'Pub/Sub',
     memory: 'Memory analysis',
     import: 'Import…',
-    importReadonly: "Can't import: this connection is read-only",
     scope: 'Scope for new tabs',
   },
   splitViewSoon: 'Split view is coming in a later version',
@@ -48,7 +46,6 @@ const shell: Messages['shell'] = {
     hint: 'Select a connection on the left, or create a new one.',
     recent: 'Recent',
     noConnections: 'No connections yet',
-    newConnection: 'New connection',
     connectFailed: 'Connection failed',
   },
   sessionClosed: {

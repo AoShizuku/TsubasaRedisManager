@@ -16,7 +16,6 @@ export default {
     /** 命令面板还没做，入口先占住 */
     commandPaletteSoon: '命令面板将在后续版本提供',
     commandPalette: '搜索命令、连接与 Key',
-    settings: '设置',
     minimize: '最小化',
     restore: '向下还原',
     maximize: '最大化',
@@ -51,7 +50,6 @@ export default {
     pubsub: '订阅 (Pub/Sub)',
     memory: '内存分析',
     import: '导入…',
-    importReadonly: '该连接为只读模式，无法导入',
     /** 菜单底部，后面跟着等宽的作用域 */
     scope: '新标签页作用域',
   },
@@ -62,7 +60,6 @@ export default {
     hint: '从左侧选择一个连接，或新建一个。',
     recent: '最近打开',
     noConnections: '还没有连接',
-    newConnection: '新建连接',
     /** 从「最近打开」连接失败的 toast，原因接在后面 */
     connectFailed: '连接失败',
   },

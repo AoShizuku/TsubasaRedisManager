@@ -32,6 +32,10 @@ const common: Messages['common'] = {
 
   readonlyConnection: 'This connection is read-only',
   clusterDbOnly: 'Cluster mode only has db0',
+  importReadonly: "Can't import: this connection is read-only",
+
+  newConnection: 'New connection',
+  settings: 'Settings',
 
   target: 'Target',
 

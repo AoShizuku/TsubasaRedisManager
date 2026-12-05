@@ -147,7 +147,7 @@ function openImport() {
       <MenuItem
         icon="upload"
         :disabled="!!scopeSession?.readonly"
-        :title="scopeSession?.readonly ? t.shell.newTab.importReadonly : undefined"
+        :title="scopeSession?.readonly ? t.common.importReadonly : undefined"
         @select="openImport"
       >
         {{ t.shell.newTab.import }}

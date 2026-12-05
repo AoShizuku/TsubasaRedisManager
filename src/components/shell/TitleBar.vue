@@ -60,7 +60,7 @@ async function onToggleMaximize() {
     </button>
 
     <div class="wctl">
-      <button :title="t.shell.titleBar.settings" @click="ui.openSettings()">
+      <button :title="t.common.settings" @click="ui.openSettings()">
         <Icon name="settings" :size="16" />
       </button>
       <button :title="t.shell.titleBar.minimize" @click="minimizeWindow()">

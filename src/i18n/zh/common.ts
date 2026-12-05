@@ -36,6 +36,12 @@ export default {
   readonlyConnection: '该连接为只读模式',
   /** 集群下 DB 只能选 db0 时的旁注（连接对话框、克隆 Key 的目标）。 */
   clusterDbOnly: '集群模式只有 db0',
+  /** 导入入口因只读置灰时的 title（标签栏的 `+` 菜单、侧栏的右键菜单）。 */
+  importReadonly: '该连接为只读模式，无法导入',
+
+  /* ── 入口按钮：新建连接（侧栏、空白页）、设置（侧栏、标题栏） ── */
+  newConnection: '新建连接',
+  settings: '设置',
 
   /** 对话框表单的「目标」分节：操作作用或写入的 key（新建 / 克隆 Key、Stream 与消费组的对话框）。 */
   target: '目标',

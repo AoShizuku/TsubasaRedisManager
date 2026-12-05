@@ -45,7 +45,7 @@ async function open(key: string) {
     <div v-else-if="!connections.items.length" class="recent">
       <div class="cap">{{ t.shell.idle.noConnections }}</div>
       <div style="padding: 8px">
-        <Btn variant="primary" icon="plus" @click="ui.openConnectionDialog()">{{ t.shell.idle.newConnection }}</Btn>
+        <Btn variant="primary" icon="plus" @click="ui.openConnectionDialog()">{{ t.common.newConnection }}</Btn>
       </div>
     </div>
 

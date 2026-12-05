@@ -15,6 +15,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useTabsStore } from '@/stores/tabs'
 import { useUiStore } from '@/stores/ui'
 import { isBinaryKey, keyLabel, type KeyId } from '@/lib/redisKey'
+import { t } from '@/i18n'
 
 const connections = useConnectionsStore()
 const sessions = useSessionsStore()
@@ -99,23 +100,23 @@ function onVisibilityChange() {
 onMounted(() => document.addEventListener('visibilitychange', onVisibilityChange))
 onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisibilityChange))
 
-const modeOptions = [
-  { value: 'tree', label: '树形', icon: 'list-tree' as const },
-  { value: 'list', label: '列表', icon: 'list' as const },
-]
+const modeOptions = computed(() => [
+  { value: 'tree', label: t.sidebar.modes.tree, icon: 'list-tree' as const },
+  { value: 'list', label: t.sidebar.modes.list, icon: 'list' as const },
+])
 
 async function onDeleteKey(sessionId: string, key: KeyId) {
   const session = sessions.sessions.get(sessionId)
   if (session?.readonly) {
-    ui.notify('warn', '该连接为只读模式，无法删除')
+    ui.notify('warn', t.sidebar.deleteKey.readonly)
     return
   }
   if (settings.state.confirmDelete) {
     const ok = await ui.confirm({
-      title: '删除 Key',
-      body: '删除后无法恢复。',
-      detail: isBinaryKey(key) ? `${keyLabel(key)}（二进制）` : keyLabel(key),
-      confirmText: '删除',
+      title: t.sidebar.deleteKey.title,
+      body: t.sidebar.deleteKey.body,
+      detail: isBinaryKey(key) ? t.sidebar.deleteKey.binaryDetail(keyLabel(key)) : keyLabel(key),
+      confirmText: t.common.delete,
       danger: true,
     })
     if (!ok) return
@@ -125,9 +126,9 @@ async function onDeleteKey(sessionId: string, key: KeyId) {
     sessions.forgetKey(sessionId, key)
     const tab = tabs.findKeyTab(sessionId, key)
     if (tab) tabs.close(tab.id)
-    ui.notify('ok', '已删除')
+    ui.notify('ok', t.common.deleted)
   } catch (error) {
-    ui.notifyError(error, '删除失败')
+    ui.notifyError(error, t.common.deleteFailed)
   }
 }
 </script>
@@ -135,12 +136,12 @@ async function onDeleteKey(sessionId: string, key: KeyId) {
 <template>
   <aside class="side">
     <div class="side-hd">
-      <span class="t">连接</span>
+      <span class="t">{{ t.sidebar.connections }}</span>
       <span class="spacer" />
-      <Tip text="新建连接">
+      <Tip :text="t.sidebar.newConnection">
         <Btn variant="ghost" size="sm" icon="plus" icon-only @click="ui.openConnectionDialog()" />
       </Tip>
-      <Tip text="重新读取连接列表">
+      <Tip :text="t.sidebar.reloadConnections">
         <Btn variant="ghost" size="sm" icon="refresh" icon-only @click="connections.refresh()" />
       </Tip>
     </div>
@@ -152,7 +153,7 @@ async function onDeleteKey(sessionId: string, key: KeyId) {
              作用域是过滤器不是危险物 → accent 一族，红色只留给危险。 -->
         <span v-if="scope" class="side-scope" :title="`${scope}${active?.separator ?? ':'}`">
           <span class="t">{{ scope }}{{ active?.separator ?? ':' }}</span>
-          <button class="x" type="button" title="清除前缀作用域" @click="clearScope">
+          <button class="x" type="button" :title="t.sidebar.search.clearScope" @click="clearScope">
             <Icon name="x" :size="12" />
           </button>
         </span>
@@ -160,7 +161,7 @@ async function onDeleteKey(sessionId: string, key: KeyId) {
           v-model="search"
           class="input"
           type="search"
-          :placeholder="active ? (scope ? '在此前缀下搜索' : `在 db${active.db} 中搜索 Key`) : '先打开一个数据库'"
+          :placeholder="active ? (scope ? t.sidebar.search.placeholderInPrefix : t.sidebar.search.placeholderInDb(active.db)) : t.sidebar.search.placeholderNoDb"
           :disabled="!active"
           @keydown="onSearchKeydown"
         />
@@ -170,13 +171,13 @@ async function onDeleteKey(sessionId: string, key: KeyId) {
             <button
               class="side-browse"
               type="button"
-              aria-label="在 Key 浏览器中查看"
+              :aria-label="t.sidebar.viewInBrowser"
               @click="openSearchInBrowser"
             >
               <Icon name="list-tree" :size="12" />
             </button>
             <template #content>
-              在 Key 浏览器中查看
+              {{ t.sidebar.viewInBrowser }}
               <span class="tip-pattern">{{ browserPattern }}</span>
             </template>
           </Tip>
@@ -185,35 +186,35 @@ async function onDeleteKey(sessionId: string, key: KeyId) {
 
       <Pop :width="264" align="end">
         <template #trigger>
-          <Btn variant="ghost" icon="filter" icon-only title="扫描选项" />
+          <Btn variant="ghost" icon="filter" icon-only :title="t.sidebar.scanOptions.title" />
         </template>
         <template #default>
-          <div class="pop-hd">扫描选项</div>
+          <div class="pop-hd">{{ t.sidebar.scanOptions.title }}</div>
           <div class="pop-body">
             <div class="field" style="grid-template-columns: 84px minmax(0, 1fr)">
               <label>SCAN COUNT</label>
               <div class="field-ctl">
                 <input v-model.number="settings.state.scanCount" class="input w-88" type="number" min="10" step="10" />
-                <span class="muted" style="font-size: var(--fs-11)">每批</span>
+                <span class="muted" style="font-size: var(--fs-11)">{{ t.sidebar.scanOptions.perBatch }}</span>
               </div>
             </div>
             <div class="field" style="grid-template-columns: 84px minmax(0, 1fr)">
-              <label>树节点上限</label>
+              <label>{{ t.sidebar.scanOptions.treeNodeLimit }}</label>
               <div class="field-ctl">
                 <input v-model.number="settings.state.treeNodeLimit" class="input w-88" type="number" min="1000" step="1000" />
               </div>
             </div>
             <div class="pop-opt">
               <Sw v-model="settings.state.indentGuides" size="sm" />
-              <span>缩进参考线</span>
+              <span>{{ t.sidebar.scanOptions.indentGuides }}</span>
             </div>
-            <div class="pop-opt" :title="'每个 key 多一条 TTL 命令，与 TYPE 同批 pipeline'">
+            <div class="pop-opt" :title="t.sidebar.scanOptions.treeTtlCost">
               <Sw v-model="settings.state.treeTtl" size="sm" />
-              <span>在树里显示 TTL</span>
+              <span>{{ t.sidebar.scanOptions.treeTtl }}</span>
             </div>
           </div>
           <div class="pop-note">
-            改动会在下次扫描时生效。
+            {{ t.sidebar.scanOptions.note }}
             <span class="cmd">SCAN cursor MATCH {{ active?.pattern || '*' }} COUNT {{ settings.state.scanCount }}</span>
           </div>
         </template>
@@ -224,7 +225,7 @@ async function onDeleteKey(sessionId: string, key: KeyId) {
       <Seg v-model="settings.state.defaultTreeMode" :options="modeOptions" />
       <!-- 紧凑开关放在这里而不是漏斗弹层里：它的效果需要"开一下关一下对比"
            才能理解，藏进弹层会让对比成本变高。 -->
-      <Tip text="紧凑路径：把只有一个子节点的层级合并成一行">
+      <Tip :text="t.sidebar.compactPaths">
         <Btn
           variant="ghost"
           size="sm"
@@ -236,7 +237,7 @@ async function onDeleteKey(sessionId: string, key: KeyId) {
         />
       </Tip>
       <span class="spacer" />
-      <Tip text="重新扫描当前数据库">
+      <Tip :text="t.sidebar.rescanDb">
         <Btn
           variant="ghost"
           size="sm"
@@ -251,9 +252,9 @@ async function onDeleteKey(sessionId: string, key: KeyId) {
     <KeyTree @delete-key="onDeleteKey" />
 
     <div class="side-ft">
-      <Btn variant="ghost" size="sm" icon="plus" @click="ui.openConnectionDialog()">新建连接</Btn>
+      <Btn variant="ghost" size="sm" icon="plus" @click="ui.openConnectionDialog()">{{ t.sidebar.newConnection }}</Btn>
       <span class="spacer" />
-      <Tip text="设置">
+      <Tip :text="t.sidebar.settings">
         <Btn variant="ghost" size="sm" icon="settings" icon-only @click="ui.openSettings()" />
       </Tip>
     </div>

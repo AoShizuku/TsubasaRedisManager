@@ -5,6 +5,7 @@ import { useConnectionsStore } from '@/stores/connections'
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
 import type { ConnectionSummary } from '@/types/ipc'
+import type { Messages } from '@/i18n'
 
 /**
  * 侧栏是一棵**复合**树：`连接 → DB → namespace → key` 在同一个虚拟列表里。
@@ -81,7 +82,13 @@ export type SidebarRow =
        */
       progress: number | null
     }
-  | { kind: 'hint'; id: string; depth: number; text: string }
+  /**
+   * 提示行。存词典条目名而不是文案：行序列不随语言重建，文案在渲染时取
+   * （doc/frontend/i18n.md「文案必须在渲染时取」）。
+   */
+  | { kind: 'hint'; id: string; depth: number; hint: SidebarHint }
+
+export type SidebarHint = keyof Messages['sidebar']['hints']
 
 export function useSidebarRows(): ComputedRef<SidebarRow[]> {
   const connections = useConnectionsStore()
@@ -105,7 +112,7 @@ export function useSidebarRows(): ComputedRef<SidebarRow[]> {
       if (!expanded) continue
 
       if (!dbs) {
-        rows.push({ kind: 'hint', id: `hint:${connection.key}`, depth: 1, text: '正在连接…' })
+        rows.push({ kind: 'hint', id: `hint:${connection.key}`, depth: 1, hint: 'connecting' })
         continue
       }
 
@@ -167,7 +174,7 @@ export function useSidebarRows(): ComputedRef<SidebarRow[]> {
             kind: 'hint',
             id: `empty:${sessionId}`,
             depth: 2,
-            text: session.pattern ? '没有匹配的 Key' : '这个数据库是空的',
+            hint: session.pattern ? 'noMatch' : 'emptyDb',
           })
         }
 

@@ -14,6 +14,7 @@ import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
 import { useTabsStore } from '@/stores/tabs'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 import { useSidebarRows, type SidebarRow } from './sidebarRows'
 
 const connections = useConnectionsStore()
@@ -28,7 +29,7 @@ async function createInDb(row: Extract<SidebarRow, { kind: 'db' }>) {
   try {
     const id = row.sessionId ?? await sessions.openDb(row.connectionKey, row.db)
     ui.openCreateKey(id)
-  } catch (error) { ui.notifyError(error, '打开数据库失败') }
+  } catch (error) { ui.notifyError(error, t.sidebar.toasts.openDatabaseFailed) }
 }
 
 function createInPrefix(sessionId: string, prefix: string | null) {
@@ -174,7 +175,7 @@ async function activate(row: SidebarRow) {
         try {
           await sessions.openConnection(row.connection.key)
         } catch (error) {
-          ui.notifyError(error, `连接 ${row.connection.name} 失败`)
+          ui.notifyError(error, t.sidebar.toasts.connectFailed(row.connection.name))
         }
       }
       break
@@ -187,7 +188,7 @@ async function activate(row: SidebarRow) {
           sessions.expandedDbs.add(`${row.connectionKey}/${row.db}`)
           sessions.activeSessionId = id
         } catch (error) {
-          ui.notifyError(error, `打开 db${row.db} 失败`)
+          ui.notifyError(error, t.sidebar.toasts.openDbFailed(row.db))
         }
       }
       break
@@ -316,7 +317,7 @@ async function transferInDb(row: Extract<SidebarRow, { kind: 'db' }>, action: 'e
     const sessionId = row.sessionId ?? await sessions.openDb(row.connectionKey, row.db)
     if (action === 'export') ui.openExport({ sessionId, keys: [], pattern: '*', scope: 'pattern' })
     else ui.openImport({ sessionId })
-  } catch (error) { ui.notifyError(error, '打开数据库失败') }
+  } catch (error) { ui.notifyError(error, t.sidebar.toasts.openDatabaseFailed) }
 }
 
 function isReadonly(sessionId: string) {
@@ -339,19 +340,19 @@ async function disconnect(connectionKey: string) {
 
 async function removeConnection(connectionKey: string, name: string) {
   const ok = await ui.confirm({
-    title: '删除连接',
-    body: '连接配置与保存在系统密钥链里的密码都会被删除。服务端的数据不受影响。',
+    title: t.sidebar.menu.deleteConnection,
+    body: t.sidebar.toasts.deleteConnectionBody,
     detail: name,
-    confirmText: '删除',
+    confirmText: t.common.delete,
     danger: true,
   })
   if (!ok) return
   try {
     await disconnect(connectionKey)
     await connections.remove(connectionKey)
-    ui.notify('ok', '连接已删除')
+    ui.notify('ok', t.sidebar.toasts.connectionDeleted)
   } catch (error) {
-    ui.notifyError(error, '删除连接失败')
+    ui.notifyError(error, t.sidebar.toasts.deleteConnectionFailed)
   }
 }
 
@@ -359,9 +360,9 @@ async function copyText(text: string | null) {
   if (text === null) return
   try {
     await navigator.clipboard.writeText(text)
-    ui.notify('ok', '已复制')
+    ui.notify('ok', t.sidebar.toasts.copied)
   } catch (error) {
-    ui.notifyError(error, '复制失败')
+    ui.notifyError(error, t.common.copyFailed)
   }
 }
 
@@ -389,8 +390,8 @@ function prefixBusy(row: Extract<SidebarRow, { kind: 'node' }>): boolean {
 function countTitle(row: Extract<SidebarRow, { kind: 'node' }>): string | undefined {
   if (countExact(row)) return undefined
   return sessions.canScanPrefix(row.sessionId, row.row.path)
-    ? '扫描未完成，实际数量可能更多。点击扫描此前缀。'
-    : '扫描未完成，实际数量可能更多'
+    ? t.sidebar.partialCount.clickable
+    : t.sidebar.partialCount.static
 }
 
 /** 点 `N+` 徽标 = 扫描此前缀。只在可扫时拦下点击 ——
@@ -405,9 +406,9 @@ function onCountClick(event: MouseEvent, row: Extract<SidebarRow, { kind: 'node'
 function scanPrefixHint(sessionId: string, prefix: KeyId | undefined): string | undefined {
   if (!prefix) return undefined
   const session = sessions.sessions.get(sessionId)
-  if (session && session.searchStatus !== 'idle') return '搜索进行中，先退出搜索'
-  if (sessions.isPrefixScanning(sessionId, prefix)) return '该前缀正在扫描'
-  if (sessions.isCountExact(sessionId, prefix)) return '该前缀已扫描完整'
+  if (session && session.searchStatus !== 'idle') return t.sidebar.scanPrefixBlocked.searching
+  if (sessions.isPrefixScanning(sessionId, prefix)) return t.sidebar.scanPrefixBlocked.scanning
+  if (sessions.isCountExact(sessionId, prefix)) return t.sidebar.scanPrefixBlocked.complete
   return undefined
 }
 
@@ -522,9 +523,9 @@ watch(
               <span class="cdot" :style="{ background: row.connection.color || 'var(--fg-3)' }" />
               <span class="tname">{{ row.connection.name }}</span>
               <span class="tbadges">
-                <span v-if="row.connection.readonly" class="tag tag-danger">只读</span>
-                <span v-if="row.connection.cluster" class="tag">集群</span>
-                <span v-if="row.connection.sentinelEnabled" class="tag">哨兵</span>
+                <span v-if="row.connection.readonly" class="tag tag-danger">{{ t.common.readonly }}</span>
+                <span v-if="row.connection.cluster" class="tag">{{ t.sidebar.tags.cluster }}</span>
+                <span v-if="row.connection.sentinelEnabled" class="tag">{{ t.sidebar.tags.sentinel }}</span>
                 <span v-if="row.connection.sshEnabled" class="tag">SSH</span>
                 <span v-if="row.connection.tlsEnabled" class="tag">TLS</span>
               </span>
@@ -533,10 +534,10 @@ watch(
 
           <div class="menu-cap clip">{{ row.connection.host }}:{{ row.connection.port }}</div>
           <MenuItem icon="plug" @select="activate(row)">
-            {{ row.expanded ? '折叠' : '连接并展开' }}
+            {{ row.expanded ? t.sidebar.menu.collapse : t.sidebar.menu.connectAndExpand }}
           </MenuItem>
           <MenuItem icon="pencil" @select="ui.openConnectionDialog(row.connection.key)">
-            编辑连接…
+            {{ t.sidebar.menu.editConnection }}
           </MenuItem>
           <div class="menu-sep" />
           <MenuItem
@@ -544,10 +545,10 @@ watch(
             :disabled="!row.opened"
             @select="disconnect(row.connection.key)"
           >
-            断开
+            {{ t.sidebar.menu.disconnect }}
           </MenuItem>
           <MenuItem icon="trash" danger @select="removeConnection(row.connection.key, row.connection.name)">
-            删除连接
+            {{ t.sidebar.menu.deleteConnection }}
           </MenuItem>
         </CtxMenu>
 
@@ -571,7 +572,7 @@ watch(
 
           <div class="menu-cap mono">db{{ row.db }}</div>
           <MenuItem icon="plus" :disabled="!!row.sessionId && isReadonly(row.sessionId)" @select="createInDb(row)">
-            新建 Key…
+            {{ t.sidebar.menu.newKey }}
           </MenuItem>
           <!-- 右键 DB 打开浏览器：作用域 = 该 DB，MATCH `*` -->
           <MenuItem
@@ -579,24 +580,24 @@ watch(
             :disabled="!row.sessionId"
             @select="row.sessionId && openBrowserFor(row.sessionId, '')"
           >
-            在 Key 浏览器中打开
+            {{ t.sidebar.menu.openInBrowser }}
           </MenuItem>
           <MenuItem
             icon="terminal"
             :disabled="!row.sessionId"
             @select="row.sessionId && tabs.open({ kind: 'cli', sessionId: row.sessionId })"
           >
-            命令行
+            {{ t.sidebar.menu.cli }}
           </MenuItem>
           <div class="menu-sep" />
-          <MenuItem icon="download" @select="transferInDb(row, 'export')">导出…</MenuItem>
+          <MenuItem icon="download" @select="transferInDb(row, 'export')">{{ t.sidebar.menu.export }}</MenuItem>
           <MenuItem
             icon="upload"
             :disabled="!!row.sessionId && isReadonly(row.sessionId)"
-            :title="row.sessionId && isReadonly(row.sessionId) ? '该连接为只读模式，无法导入' : undefined"
+            :title="row.sessionId && isReadonly(row.sessionId) ? t.sidebar.importReadonlyHint : undefined"
             @select="transferInDb(row, 'import')"
           >
-            导入…
+            {{ t.sidebar.menu.import }}
           </MenuItem>
           <div class="menu-sep" />
           <MenuItem
@@ -604,10 +605,10 @@ watch(
             :disabled="!row.sessionId"
             @select="row.sessionId && sessions.rescan(row.sessionId)"
           >
-            重新扫描
+            {{ t.sidebar.menu.rescan }}
           </MenuItem>
           <MenuItem icon="ban" :disabled="!row.sessionId" @select="closeDb(row.sessionId)">
-            关闭此数据库
+            {{ t.sidebar.menu.closeDb }}
           </MenuItem>
         </CtxMenu>
 
@@ -653,7 +654,7 @@ watch(
                 </template>
               </span>
               <!-- 小标在 .tname 外面：名字长了截断的是名字，小标常驻 -->
-              <span v-if="row.row.binary" class="key-bin">二进制</span>
+              <span v-if="row.row.binary" class="key-bin">{{ t.common.binary }}</span>
 
               <!-- TTL 标记。刻意做成和计数不同的视觉：原型里它们同槽位同字重，
                    `23:41` 会被读成"41 个"。这里用带边框的小 chip 区分开，
@@ -691,23 +692,23 @@ watch(
           <template v-if="row.row.kind === 'key'">
             <!-- 右键「打开」是明确意图，直接给驻留页，不进预览 -->
             <MenuItem icon="key" @select="openKey(row.sessionId, row.row.path, typeFor(row), false)">
-              打开
+              {{ t.common.open }}
             </MenuItem>
             <!-- 复制的是显示文本；显示文本不是原文时（二进制，或走了转义）贴到别处不能还原字节，另给 base64 -->
-            <MenuItem icon="copy" @select="copyText(keyLabel(row.row.path))">复制 Key 名</MenuItem>
+            <MenuItem icon="copy" @select="copyText(keyLabel(row.row.path))">{{ t.sidebar.menu.copyKeyName }}</MenuItem>
             <MenuItem v-if="keyLabelEscaped(row.row.path)" icon="copy" @select="copyText(keyIdBase64(row.row.path))">
-              复制为 base64
+              {{ t.sidebar.menu.copyBase64 }}
             </MenuItem>
-            <MenuItem icon="copy" @select="ui.openCloneKey(row.sessionId, row.row.path)">克隆 Key…</MenuItem>
-            <MenuItem icon="download" @select="exportKey(row.sessionId, row.row.path)">导出…</MenuItem>
+            <MenuItem icon="copy" @select="ui.openCloneKey(row.sessionId, row.row.path)">{{ t.sidebar.menu.cloneKey }}</MenuItem>
+            <MenuItem icon="download" @select="exportKey(row.sessionId, row.row.path)">{{ t.sidebar.menu.export }}</MenuItem>
             <!-- 既是 key 又是前缀的节点，或右键落在合并行的中间段（那一段是
                  命名空间）：前缀那套操作也得留着。 -->
             <template v-if="row.row.hasChildren || ctxSegment?.path !== row.row.path">
               <div class="menu-sep" />
-              <MenuItem icon="plus" :disabled="isReadonly(row.sessionId)" @select="createInPrefix(row.sessionId, ctxPrefix())">在此前缀下新建 Key…</MenuItem>
+              <MenuItem icon="plus" :disabled="isReadonly(row.sessionId)" @select="createInPrefix(row.sessionId, ctxPrefix())">{{ t.sidebar.menu.newKeyInPrefix }}</MenuItem>
               <!-- doc/frontend/key-tree.md「文件夹内搜索与前缀权威」的两个入口，与 namespace 菜单同一组文案 -->
               <MenuItem icon="search" @select="searchHere(row.sessionId, ctxPrefix())">
-                在此搜索
+                {{ t.sidebar.menu.searchHere }}
               </MenuItem>
               <MenuItem
                 icon="refresh"
@@ -715,14 +716,14 @@ watch(
                 :title="scanPrefixHint(row.sessionId, ctxSegment?.path)"
                 @select="ctxSegment && sessions.scanPrefix(row.sessionId, ctxSegment.path)"
               >
-                扫描此前缀
+                {{ t.sidebar.menu.scanPrefix }}
               </MenuItem>
               <MenuItem icon="list-tree" @select="openBrowserFor(row.sessionId, ctxPrefix())">
-                在 Key 浏览器中打开
+                {{ t.sidebar.menu.openInBrowser }}
               </MenuItem>
               <!-- 上面那个「导出…」只导这一个 key；这一项导整个前缀，文案得分开 -->
               <MenuItem icon="download" @select="exportPrefix(row.sessionId, ctxPrefix())">
-                导出此前缀…
+                {{ t.sidebar.menu.exportPrefix }}
               </MenuItem>
               <!-- `user` 与 `user:1` 同时存在时，这一行是从树里删掉 `user:*`
                    的唯一入口。不给的话用户只会看到一个「删除」，而它删的是
@@ -731,25 +732,25 @@ watch(
                 icon="trash"
                 danger
                 :disabled="isReadonly(row.sessionId)"
-                :title="isReadonly(row.sessionId) ? '该连接为只读模式' : undefined"
+                :title="isReadonly(row.sessionId) ? t.sidebar.readonlyHint : undefined"
                 @select="openBatchDeleteFor(row.sessionId, ctxPrefix())"
               >
-                批量删除…
+                {{ t.sidebar.menu.bulkDelete }}
               </MenuItem>
             </template>
             <div class="menu-sep" />
             <MenuItem icon="trash" danger @select="emit('deleteKey', row.sessionId, row.row.path)">
-              删除
+              {{ t.common.delete }}
             </MenuItem>
           </template>
 
           <template v-else>
-            <MenuItem icon="plus" :disabled="isReadonly(row.sessionId)" @select="createInPrefix(row.sessionId, ctxPrefix())">在此前缀下新建 Key…</MenuItem>
+            <MenuItem icon="plus" :disabled="isReadonly(row.sessionId)" @select="createInPrefix(row.sessionId, ctxPrefix())">{{ t.sidebar.menu.newKeyInPrefix }}</MenuItem>
             <!-- doc/frontend/key-tree.md「文件夹内搜索与前缀权威」的两个入口。「在此搜索」走搜索管线，随时可用；
                  「扫描此前缀」是浏览态的叠加层，搜索态下禁用 ——
                  不允许两条管线同时往一个会话灌 key。 -->
             <MenuItem icon="search" @select="searchHere(row.sessionId, ctxPrefix())">
-              在此搜索
+              {{ t.sidebar.menu.searchHere }}
             </MenuItem>
             <MenuItem
               icon="refresh"
@@ -757,15 +758,15 @@ watch(
               :title="scanPrefixHint(row.sessionId, ctxSegment?.path)"
               @select="ctxSegment && sessions.scanPrefix(row.sessionId, ctxSegment.path)"
             >
-              扫描此前缀
+              {{ t.sidebar.menu.scanPrefix }}
             </MenuItem>
             <div class="menu-sep" />
             <MenuItem icon="list-tree" @select="openBrowserFor(row.sessionId, ctxPrefix())">
-              在 Key 浏览器中打开
+              {{ t.sidebar.menu.openInBrowser }}
             </MenuItem>
-            <MenuItem icon="copy" @select="copyText(ctxPrefix())">复制前缀</MenuItem>
+            <MenuItem icon="copy" @select="copyText(ctxPrefix())">{{ t.sidebar.menu.copyPrefix }}</MenuItem>
             <MenuItem icon="download" @select="exportPrefix(row.sessionId, ctxPrefix())">
-              导出…
+              {{ t.sidebar.menu.export }}
             </MenuItem>
             <div class="menu-sep" />
             <!-- v0.1 这里刻意留空：当时没有 batch_ttl 任务类型，
@@ -773,10 +774,10 @@ watch(
             <MenuItem
               icon="clock"
               :disabled="isReadonly(row.sessionId)"
-              :title="isReadonly(row.sessionId) ? '该连接为只读模式' : undefined"
+              :title="isReadonly(row.sessionId) ? t.sidebar.readonlyHint : undefined"
               @select="openBatchTtlFor(row.sessionId, ctxPrefix())"
             >
-              批量设置 TTL…
+              {{ t.sidebar.menu.bulkSetTtl }}
             </MenuItem>
             <!-- 危险项放最后，和连接菜单里「删除连接」的位置一致。
                  省略号表示它开的是对话框而不是当场就删 —— 单 key 那个「删除」
@@ -785,10 +786,10 @@ watch(
               icon="trash"
               danger
               :disabled="isReadonly(row.sessionId)"
-              :title="isReadonly(row.sessionId) ? '该连接为只读模式' : undefined"
+              :title="isReadonly(row.sessionId) ? t.sidebar.readonlyHint : undefined"
               @select="openBatchDeleteFor(row.sessionId, ctxPrefix())"
             >
-              批量删除…
+              {{ t.sidebar.menu.bulkDelete }}
             </MenuItem>
           </template>
         </CtxMenu>
@@ -808,16 +809,16 @@ watch(
           <span class="tw" />
           <TypeDot :type="row.keyType" />
           <span class="tname"><span class="tseg">{{ keyLabel(row.key) }}</span></span>
-          <span v-if="isBinaryKey(row.key)" class="key-bin">二进制</span>
-          <span class="texact">精确命中</span>
+          <span v-if="isBinaryKey(row.key)" class="key-bin">{{ t.common.binary }}</span>
+          <span class="texact">{{ t.sidebar.exactMatch }}</span>
         </div>
           </template>
-          <MenuItem icon="key" @select="openKey(row.sessionId, row.key, row.keyType, false)">打开</MenuItem>
-          <MenuItem icon="copy" @select="copyText(keyLabel(row.key))">复制 Key 名</MenuItem>
+          <MenuItem icon="key" @select="openKey(row.sessionId, row.key, row.keyType, false)">{{ t.common.open }}</MenuItem>
+          <MenuItem icon="copy" @select="copyText(keyLabel(row.key))">{{ t.sidebar.menu.copyKeyName }}</MenuItem>
           <MenuItem v-if="keyLabelEscaped(row.key)" icon="copy" @select="copyText(keyIdBase64(row.key))">
-            复制为 base64
+            {{ t.sidebar.menu.copyBase64 }}
           </MenuItem>
-          <MenuItem icon="copy" @select="ui.openCloneKey(row.sessionId, row.key)">克隆 Key…</MenuItem>
+          <MenuItem icon="copy" @select="ui.openCloneKey(row.sessionId, row.key)">{{ t.sidebar.menu.cloneKey }}</MenuItem>
         </CtxMenu>
 
         <!-- 加载更多 -->
@@ -829,14 +830,14 @@ watch(
           @click="activate(row)"
         >
           <Icon :name="row.loading ? 'loader' : 'chevron-down'" :size="12" />
-          <span v-if="row.loading">正在扫描…</span>
+          <span v-if="row.loading">{{ t.sidebar.more.scanning }}</span>
           <span v-else-if="row.truncated">
-            已达树节点上限（{{ loadedRatio(row) }}），继续加载
+            {{ t.sidebar.more.treeLimit(loadedRatio(row)) }}
           </span>
           <!-- 浏览态带 DBSIZE 分母：「已加载 20,000 / 2,140,000」。
                两个数在 store 里早就都有（session.keys 与 dbLists），
                只是从来没并排放过 —— 比值是最诚实的一句话。 -->
-          <span v-else>加载更多（已加载 {{ loadedRatio(row) }}）</span>
+          <span v-else>{{ t.sidebar.more.loadMore(loadedRatio(row)) }}</span>
         </button>
 
         <!-- 搜索态底部行：任务状态替代「加载更多」（doc/frontend/key-tree.md「诚实信号」的文案矩阵）。
@@ -847,36 +848,36 @@ watch(
         <div v-else-if="row.kind === 'search'" class="trow-search" :style="rowStyle(item, row.depth)">
           <template v-if="row.status === 'running'">
             <Icon name="loader" :size="12" />
-            <span>已找到 {{ formatCount(row.found) }} 个 · 扫描中…<template v-if="row.progress !== null"> {{ formatApproxPercent(row.progress) }}</template></span>
+            <span>{{ t.sidebar.searchStatus.running(row.found, row.progress === null ? null : formatApproxPercent(row.progress)) }}</span>
             <!-- 取消不是危险操作：不丢已有结果，蓝色而不是红色 -->
             <button class="tcancel" type="button" @click="sessions.cancelSearch(row.sessionId)">
-              取消
+              {{ t.common.cancel }}
             </button>
           </template>
           <!-- 树在这里放弃，正是最该转去表格的时刻。文案与链接拆成两段：侧栏窄时只截前半句，
                可点的后半句永远露在外面。 -->
           <span v-else-if="row.status === 'limited'" class="tsearch-limited">
-            <span class="t">已达上限（{{ formatCount(row.limit) }}），请细化模式，或</span>
+            <span class="t">{{ t.sidebar.searchStatus.limited.text(row.limit) }}</span>
             <Tip>
               <button class="tsearch-browse" type="button" @click="openSearchInBrowser(row.sessionId)">
-                在 Key 浏览器中查看
+                {{ t.sidebar.searchStatus.limited.link }}
               </button>
               <template #content>
-                在 Key 浏览器中查看
+                {{ t.sidebar.viewInBrowser }}
                 <span class="tip-pattern">{{ sessions.sessions.get(row.sessionId)?.pattern }}</span>
               </template>
             </Tip>
           </span>
           <span v-else-if="row.status === 'cancelled'">
-            已找到 {{ formatCount(row.found) }} 个 · 已取消
+            {{ t.sidebar.searchStatus.cancelled(row.found) }}
           </span>
-          <span v-else>已找到 {{ formatCount(row.found) }} 个 · 扫描失败</span>
+          <span v-else>{{ t.sidebar.searchStatus.failed(row.found) }}</span>
         </div>
 
         <!-- 提示 -->
         <div v-else class="trow muted" :style="rowStyle(item, row.depth)">
           <span class="tw" />
-          <span class="tname">{{ row.text }}</span>
+          <span class="tname">{{ t.sidebar.hints[row.hint] }}</span>
         </div>
       </template>
     </div>

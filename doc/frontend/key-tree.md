@@ -291,7 +291,7 @@ SCAN 是对整个 keyspace 的无序采样：每个文件夹的内容随全库�
 | 搜索 · 已取消 | 已找到 N 个 · 已取消 |
 | 搜索 · 失败 | 已找到 N 个 · 扫描失败 |
 
-文案以 `KeyTree.vue` 与 `sidebarRows.ts` 为准。几条约束：
+文案以 `src/i18n/zh/sidebar.ts` 的 `more`、`searchStatus`、`hints` 为准。几条约束：
 
 - **「已找到 0 个 · 扫描中…」绝不能长得像「没有结果」。** 「没有匹配的 Key」只在扫完时出现：
   搜索态下就是任务 `completed`，那时才置 `scanComplete`。

@@ -9,7 +9,7 @@ import MenuItem from '@/components/ui/MenuItem.vue'
 import VirtualTable, { type Column } from '@/components/ui/VirtualTable.vue'
 import { useKeyAnalysis } from './useKeyAnalysis'
 import { scanKeys } from '@/api/redis'
-import { formatBytes, formatCount, formatTtl } from '@/lib/format'
+import { formatBytes, formatTtl } from '@/lib/format'
 import { keyTypeMeta } from '@/lib/keyTypes'
 import type { LoadedKey } from '@/lib/keyTree'
 import { isBinaryKey, keyId, keyLabel, type KeyId } from '@/lib/redisKey'
@@ -17,6 +17,7 @@ import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
 import { useTabsStore, type Tab } from '@/stores/tabs'
 import { useUiStore } from '@/stores/ui'
+import { t } from '@/i18n'
 
 /**
  * Key 浏览器：可排序的分析表，放在主区而不是侧栏 —— 268px 塞不下
@@ -52,14 +53,14 @@ const session = computed(() => sessions.sessions.get(props.tab.sessionId))
 const columns = computed<Column[]>(() => {
   const base: Column[] = [
     { key: 'key', label: 'Key', grow: true, sortable: true },
-    { key: 'type', label: '类型', width: 110, sortable: true },
+    { key: 'type', label: t.browser.columns.type, width: 110, sortable: true },
   ]
   if (!settings.state.analysisMode) return base
   return [
     ...base,
     { key: 'ttl', label: 'TTL', width: 130, align: 'right', sortable: true },
-    { key: 'memory', label: '内存', width: 110, align: 'right', sortable: true },
-    { key: 'encoding', label: '编码', width: 130 },
+    { key: 'memory', label: t.browser.columns.memory, width: 110, align: 'right', sortable: true },
+    { key: 'encoding', label: t.browser.columns.encoding, width: 130 },
   ]
 })
 
@@ -139,7 +140,7 @@ async function scanMore() {
     complete.value = result.completed
     if (settings.state.analysisMode) void analysis.run(keyNames())
   } catch (error) {
-    ui.notifyError(error, '扫描失败')
+    ui.notifyError(error, t.browser.scanFailed)
     complete.value = true
   } finally {
     scanning.value = false
@@ -241,6 +242,14 @@ function openBatchDelete() {
  * 导出勾选的 key。导出是读操作，只读会话照常可用；模式框预填浏览器当前的筛选模式，
  * 想导「全部匹配」而不只是已加载的行，在对话框里切到模式。见 doc/frontend/import-export.md「入口」。
  */
+/**
+ * 把词典整句按 `{b}…{/b}` / `{code}…{/code}` 切开，奇数下标是被括起的一段，由模板决定怎么排版
+ * （见 src/i18n/zh/browser.ts 顶部）。
+ */
+function markedParts(text: string): string[] {
+  return text.split(/\{\/?(?:b|code)\}/)
+}
+
 function openExport() {
   ui.openExport({
     sessionId: props.tab.sessionId,
@@ -253,27 +262,27 @@ function openExport() {
 
 <template>
   <div class="toolbar">
-    <Btn size="sm" icon="plus" :disabled="!session || readonly" @click="ui.openCreateKey(tab.sessionId)">新建 Key</Btn>
+    <Btn size="sm" icon="plus" :disabled="!session || readonly" @click="ui.openCreateKey(tab.sessionId)">{{ t.browser.newKey }}</Btn>
     <div class="input-wrap" style="max-width: 320px">
       <span class="lead"><Icon name="search" :size="12" /></span>
       <input
         v-model="pattern"
         class="input mono"
-        placeholder="MATCH 模式，例如 cache:page:*"
+        :placeholder="t.browser.patternPlaceholder"
         @keydown.enter="rescan"
       />
     </div>
-    <Btn size="sm" icon="refresh" @click="rescan">扫描</Btn>
+    <Btn size="sm" icon="refresh" @click="rescan">{{ t.browser.scan }}</Btn>
 
     <span class="vsep" />
     <!-- 成本必须显式化：这不是免费默认项 -->
     <Sw v-model="settings.state.analysisMode" size="sm" />
-    <span style="font-size: var(--fs-12)">分析模式</span>
-    <span class="muted" style="font-size: var(--fs-10)">每 key 额外一次查询</span>
+    <span style="font-size: var(--fs-12)">{{ t.browser.analysisMode }}</span>
+    <span class="muted" style="font-size: var(--fs-10)">{{ t.browser.analysisCost }}</span>
 
     <span class="spacer" />
     <span class="muted num" style="font-size: var(--fs-11)">
-      {{ formatCount(keys.length) }}{{ complete ? '' : '+' }} 个 Key
+      {{ t.browser.keyCount(keys.length, complete) }}
     </span>
     <Btn
       v-if="!complete"
@@ -282,34 +291,35 @@ function openExport() {
       :disabled="scanning"
       @click="scanMore"
     >
-      {{ scanning ? '扫描中…' : '加载更多' }}
+      {{ scanning ? t.browser.scanning : t.common.loadMore }}
     </Btn>
   </div>
 
   <div v-if="analysis.running.value" class="toolbar" style="background: var(--accent-weak)">
     <Icon name="loader" :size="12" />
     <span style="font-size: var(--fs-11)">
-      正在分析 {{ formatCount(analysis.done.value) }} / {{ formatCount(analysis.total.value) }}
+      {{ t.browser.analyzing(analysis.done.value, analysis.total.value) }}
     </span>
     <div class="pbar grow">
       <i :style="{ width: `${(analysis.done.value / Math.max(1, analysis.total.value)) * 100}%` }" />
     </div>
-    <Btn size="sm" icon="ban" @click="analysis.cancel()">停止</Btn>
+    <Btn size="sm" icon="ban" @click="analysis.cancel()">{{ t.common.stop }}</Btn>
   </div>
 
   <div v-if="memoryUnavailable" class="banner banner-warn" style="margin: 10px 14px 0">
     <Icon name="lock" :size="16" />
     <span>
-      这个服务端没有返回 <code>MEMORY USAGE</code>，内存列因此为空 ——
-      常见原因是 ACL 限制或 <code>rename-command</code>。
-      需要内存数据请用标签栏的「内存分析」，它走的是后端任务管线。
+      <template v-for="(part, index) in markedParts(t.browser.memoryUnavailable)" :key="index">
+        <code v-if="index % 2">{{ part }}</code>
+        <template v-else>{{ part }}</template>
+      </template>
     </span>
   </div>
 
   <!-- 扫完了一个都没有：与内存分析 / 订阅页同一种容器内空态，表头也不画 -->
   <div v-if="complete && !keys.length" class="emptyline">
-    <span>当前筛选下没有 Key</span>
-    <Btn size="sm" icon="plus" :disabled="!session || readonly" @click="ui.openCreateKey(tab.sessionId)">新建 Key</Btn>
+    <span>{{ t.browser.empty }}</span>
+    <Btn size="sm" icon="plus" :disabled="!session || readonly" @click="ui.openCreateKey(tab.sessionId)">{{ t.browser.newKey }}</Btn>
   </div>
   <CtxMenu v-else>
     <template #trigger>
@@ -329,7 +339,7 @@ function openExport() {
     @row-context-menu="contextRow = $event"
   >
     <template #key="{ row }">
-      <span v-if="isBinaryKey(row.key)" class="key-bin-pair"><span class="k">{{ row.label }}</span><span class="key-bin">二进制</span></span>
+      <span v-if="isBinaryKey(row.key)" class="key-bin-pair"><span class="k">{{ row.label }}</span><span class="key-bin">{{ t.common.binary }}</span></span>
       <span v-else class="k">{{ row.label }}</span>
     </template>
     <template #type="{ row }">
@@ -350,49 +360,50 @@ function openExport() {
   </VirtualTable>
     </template>
     <template v-if="contextRow">
-      <MenuItem icon="key" @select="openKey(contextRow, false)">打开</MenuItem>
-      <MenuItem icon="copy" @select="ui.openCloneKey(tab.sessionId, contextRow.key)">克隆 Key…</MenuItem>
+      <MenuItem icon="key" @select="openKey(contextRow, false)">{{ t.common.open }}</MenuItem>
+      <MenuItem icon="copy" @select="ui.openCloneKey(tab.sessionId, contextRow.key)">{{ t.browser.menu.cloneKey }}</MenuItem>
       <div class="menu-sep" />
     </template>
-    <MenuItem icon="plus" :disabled="!session || readonly" @select="ui.openCreateKey(tab.sessionId)">新建 Key…</MenuItem>
+    <MenuItem icon="plus" :disabled="!session || readonly" @select="ui.openCreateKey(tab.sessionId)">{{ t.browser.menu.newKey }}</MenuItem>
   </CtxMenu>
 
   <!-- 勾选后浮出。只读连接下勾选照常可用（选中不是写操作），只有写操作的按钮置灰；导出是读，照常可用。 -->
   <div v-if="selected.size" class="dt-bulkbar">
-    <span class="count">已选 <b>{{ formatCount(selected.size) }}</b> 个 Key</span>
+    <span class="count"><template v-for="(part, index) in markedParts(t.browser.selection.count(selected.size))" :key="index"><b v-if="index % 2">{{ part }}</b><template v-else>{{ part }}</template></template></span>
     <!-- 勾的只可能是已加载的行。想对"全部匹配"动手要用模式作用范围 —— 说出来。 -->
-    <span class="scope">仅限已加载的 {{ formatCount(rows.length) }} 行</span>
+    <span class="scope">{{ t.browser.selection.scope(rows.length) }}</span>
 
     <span class="spacer" />
-    <Btn size="sm" icon="download" @click="openExport">导出…</Btn>
+    <Btn size="sm" icon="download" @click="openExport">{{ t.browser.selection.export }}</Btn>
     <Btn
       size="sm"
       icon="clock"
       :disabled="readonly"
-      :title="readonly ? '该连接为只读模式' : undefined"
+      :title="readonly ? t.browser.readonlyHint : undefined"
       @click="openBatchTtl"
     >
-      设置 TTL…
+      {{ t.browser.selection.setTtl }}
     </Btn>
     <Btn
       size="sm"
       variant="danger"
       icon="trash"
       :disabled="readonly"
-      :title="readonly ? '该连接为只读模式' : undefined"
+      :title="readonly ? t.browser.readonlyHint : undefined"
       @click="openBatchDelete"
     >
-      删除…
+      {{ t.browser.selection.delete }}
     </Btn>
-    <Btn size="sm" variant="ghost" @click="selected = new Set()">取消选择</Btn>
+    <Btn size="sm" variant="ghost" @click="selected = new Set()">{{ t.common.clearSelection }}</Btn>
   </div>
 
   <!-- 对百万级 keyspace 做全量排序需要先全量加载，界面不能假装已经排好了 -->
   <div class="statusbar" style="border-top: 1px solid var(--bd)">
     <span class="sb muted">
-      排序只作用于已加载的
-      <b class="num">{{ formatCount(keys.length) }}</b>
-      个 Key<template v-if="!complete">，扫描尚未完成</template>
+      <template v-for="(part, index) in markedParts(t.browser.sortScope(keys.length, complete))" :key="index">
+        <b v-if="index % 2" class="num">{{ part }}</b>
+        <template v-else>{{ part }}</template>
+      </template>
     </span>
     <span class="spacer" />
     <span class="sb muted mono">{{ session ? `${session.name} / db${session.db}` : '' }}</span>

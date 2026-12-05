@@ -37,10 +37,6 @@ const PENDING = new Set([
   'src/App.vue',
 
   // sidebar 与 Key 浏览器
-  'src/components/sidebar/KeyTree.vue',
-  'src/components/sidebar/Sidebar.vue',
-  'src/components/sidebar/sidebarRows.ts',
-  'src/components/browser/KeyBrowserTab.vue',
 
   // 连接、新建 / 克隆、批量、TTL 对话框
   'src/components/dialogs/ConnectionDialog.vue',

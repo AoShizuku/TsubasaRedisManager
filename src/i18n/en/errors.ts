@@ -215,6 +215,13 @@ const errors: Messages['errors'] = {
   'redis.stream_field_mismatch':
     'The field at this position has a different name: this ID now holds different content (the key may have been deleted and recreated with explicit IDs)',
 
+  'redis.json_key_changed': 'This key no longer exists or is no longer JSON',
+  'redis.json_path_missing': 'This node no longer exists; it may have just been deleted or changed elsewhere',
+  'redis.json_node_changed': 'This node is now a different type; it may have just been changed elsewhere',
+  'redis.json_path_unaddressable': 'The server cannot address this field name by path',
+  'redis.json_keys_too_large': ({ limitMib }) =>
+    `The field list exceeds ${count(limitMib)} MiB and cannot be listed. Open fields by name instead`,
+
   'formatter.command_missing': 'No formatter command is set',
   'formatter.command_not_path': 'Without shell execution, the formatter command must be the path to an executable',
   'formatter.shell_not_found': "The system shell couldn't be found",

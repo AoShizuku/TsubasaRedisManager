@@ -101,7 +101,7 @@
   --h-tab: 34px;     /* 标签栏 */
   --h-bar: 36px;     /* 工具条 */
   --h-status: 26px;  /* 状态栏 */
-  --h-tree: 30px;    /* Key 树行 */
+  --h-tree: 30px;    /* Key 树与 JSON 树的行。两个行高在 src/lib/rowHeight.ts 各有一份 JS 常量，改一处要改两处 */
   --h-row: 34px;     /* 数据表行 */
   --h-thead: 30px;   /* 数据表表头（不含 1px 底边）。消费组页按它算组表的封顶高度 */
   --h-ctl: 28px;     /* 控件默认高 */

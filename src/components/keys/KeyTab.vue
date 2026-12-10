@@ -15,6 +15,7 @@ import ListViewer from './viewers/ListViewer.vue'
 import SetViewer from './viewers/SetViewer.vue'
 import ZSetViewer from './viewers/ZSetViewer.vue'
 import StreamViewer from './viewers/StreamViewer.vue'
+import JsonViewer from './viewers/JsonViewer.vue'
 import { useKeyMeta } from './useKeyMeta'
 import { deleteKeys, renameKey } from '@/api/redis'
 import { formatBytes } from '@/lib/format'
@@ -387,6 +388,15 @@ async function remove() {
       :readonly="readonly"
       @changed="onChanged"
       @changed-in-place="onChangedInPlace"
+      @vanished="refreshMeta()"
+    />
+    <!-- JSON 现在只读：没有写入口，所以也没有 changed。key 没了或不再是 JSON 时同 Stream 发 vanished -->
+    <JsonViewer
+      v-else-if="meta.type.value === 'json'"
+      :key="`json-${revision}`"
+      :session-id="tab.sessionId"
+      :key-name="keyName"
+      :readonly="readonly"
       @vanished="refreshMeta()"
     />
     <div v-else class="emptyline">

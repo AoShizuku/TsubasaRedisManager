@@ -7,7 +7,7 @@ use crate::models::{
 };
 use crate::services::credential_store::{connection_store_error, KeyringCredentialStore};
 use crate::services::redis_values::{decode_key, decode_keys};
-use crate::services::values;
+use crate::services::{json, values};
 use crate::state::AppState;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -437,6 +437,68 @@ pub async fn redis_get_full_value(
     target: values::ValueRef,
 ) -> AppResult<RedisText> {
     values::get_full_value(state.inner(), &connection_id, &target).await
+}
+
+/* ── JSON ─────────────────────────────────────────────
+定位符是路径段数组，JSONPath 只在 `services/json.rs` 拼。读路径不用 MULTI、不用脚本：
+只读 ACL 用户两样都没有。见 doc/backend/json.md。 */
+
+/// 单个节点（`path` 为空是根）。
+#[tauri::command]
+pub async fn redis_json_node(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key_base64: String,
+    path: Vec<json::JsonSegment>,
+) -> AppResult<json::JsonEntry> {
+    let key = decode_key(&key_base64)?;
+    json::get_node(state.inner(), &connection_id, &key, &path).await
+}
+
+/// 对象的字段名单。超过默认门槛回 `tooWide`、不发 `OBJKEYS`；`force` 是「仍然列出」。
+#[tauri::command]
+pub async fn redis_json_object_keys(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key_base64: String,
+    path: Vec<json::JsonSegment>,
+    force: bool,
+) -> AppResult<json::JsonObjectKeys> {
+    let key = decode_key(&key_base64)?;
+    json::get_object_keys(state.inner(), &connection_id, &key, &path, force).await
+}
+
+/// 对象里一窗字段的明细，按名字取，与 `names_base64` 一一对齐。
+#[tauri::command]
+pub async fn redis_json_object_window(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key_base64: String,
+    path: Vec<json::JsonSegment>,
+    names_base64: Vec<String>,
+) -> AppResult<Vec<json::JsonEntry>> {
+    let key = decode_key(&key_base64)?;
+    json::get_object_window(state.inner(), &connection_id, &key, &path, &names_base64).await
+}
+
+/// 数组从 `start` 起 `count` 项的明细。
+#[tauri::command]
+pub async fn redis_json_array_window(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key_base64: String,
+    path: Vec<json::JsonSegment>,
+    start: u64,
+    count: u64,
+) -> AppResult<json::JsonArrayWindow> {
+    let key = decode_key(&key_base64)?;
+    json::get_array_window(state.inner(), &connection_id, &key, &path, start, count).await
+}
+
+/// 面包屑与「复制路径」的路径文本。不连服务端。
+#[tauri::command]
+pub fn redis_json_display_path(path: Vec<json::JsonSegment>) -> AppResult<String> {
+    json::display_path(&path)
 }
 
 /* ── 写入命令 ─────────────────────────────────────────

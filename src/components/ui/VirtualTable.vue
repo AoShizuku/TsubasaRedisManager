@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import Icon from './Icon.vue'
+import { tableRowHeight } from '@/lib/rowHeight'
 import { useSettingsStore } from '@/stores/settings'
 import { t } from '@/i18n'
 
@@ -54,9 +55,8 @@ const emit = defineEmits<{
 const settings = useSettingsStore()
 const scroller = ref<HTMLElement | null>(null)
 
-/* 与 tokens.css 的 --h-row 保持一致（紧凑 30 / 标准 34 / 宽松 40） */
-const ROW_HEIGHT: Record<string, number> = { compact: 30, standard: 34, cozy: 40 }
-const rowHeight = computed(() => ROW_HEIGHT[settings.state.density] ?? 34)
+/* 行高对 tokens.css 的 --h-row，JS 这一份在 lib/rowHeight.ts */
+const rowHeight = computed(() => tableRowHeight(settings.state.density))
 
 const virtualizer = useVirtualizer(
   computed(() => ({

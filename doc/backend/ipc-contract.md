@@ -197,6 +197,7 @@ pipeline 不是事务，两条命令之间值可能被并发写大。窗口取�
 | Hash | key + field | `HGET`。field 名在分页里不截断（`values::short_text`），按原始字节发 |
 | List | key + 下标 | `LINDEX` |
 | Stream | key + entry ID + entry 内字段下标，附字段名 | `XRANGE key <id> <id> COUNT 1` 后取第 `index` 对，见下文 |
+| JSON 字符串节点 | key + 路径段（`json`：`{ keyBase64, path }`，段同 `json::JsonSegment`） | 先 `JSON.TYPE` 确认还是字符串，再 `JSON.GET` 取回后截断；目标已不是字符串报 `redis.json_node_changed`，不回空值。见 [json](json.md)「大字符串」 |
 | Set / ZSet | 成员本身就是值 | **不能** |
 
 Stream 字段（`streamField`）的三条规矩，都在 `values::stream_field_value`：

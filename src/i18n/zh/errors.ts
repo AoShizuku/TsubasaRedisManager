@@ -212,6 +212,13 @@ export default {
   'redis.stream_field_mismatch':
     '该位置的字段名与所选字段不符：同一个 ID 现在是另一条内容（key 可能被删掉后用显式 ID 重建过）',
 
+  /* JSON */
+  'redis.json_key_changed': '这个 Key 已不存在，或已不是 JSON',
+  'redis.json_path_missing': '这个节点已不存在，可能刚被别处删除或改过',
+  'redis.json_node_changed': '这个节点已变成别的类型，可能刚被别处改过',
+  'redis.json_path_unaddressable': '服务端无法按路径访问这个字段名',
+  'redis.json_keys_too_large': ({ limitMib }) => `字段名单超过 ${count(limitMib)} MiB，无法列出，请按名称打开字段`,
+
   /* 格式化器 */
   'formatter.command_missing': '没有填写格式化命令',
   'formatter.command_not_path': '未开启 shell 执行时，格式化命令必须是可执行文件的路径',

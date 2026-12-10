@@ -19,6 +19,10 @@ import type {
   HashPage,
   HllInspect,
   ImportKeysTaskOptions,
+  JsonArrayWindow,
+  JsonEntry,
+  JsonObjectKeys,
+  JsonSegment,
   KeyListResult,
   KeyMeta,
   KeyScanTaskOptions,
@@ -337,6 +341,54 @@ export function setBit(
  */
 export function getFullValue(connectionId: string, target: ValueRef): Promise<RedisText> {
   return call('redis_get_full_value', { connectionId, target })
+}
+
+/* ── JSON ─────────────────────────────────────────────
+   定位符是路径段数组（`JsonSegment[]`），JSONPath 只在后端拼。
+   读路径不用 MULTI、不用脚本：只读 ACL 用户两样都没有。见 doc/backend/json.md。 */
+
+/** 单个节点（根是 `path: []`）。 */
+export function getJsonNode(connectionId: string, key: KeyId, path: JsonSegment[]): Promise<JsonEntry> {
+  return call('redis_json_node', { connectionId, keyBase64: keyIdBase64(key), path })
+}
+
+/**
+ * 对象的字段名单。先按 `OBJLEN` 判宽度：超过默认门槛回 `tooWide`，不发 `OBJKEYS`；
+ * `force` 是「仍然列出」，只在 `canForce` 时有用。
+ */
+export function getJsonObjectKeys(
+  connectionId: string,
+  key: KeyId,
+  path: JsonSegment[],
+  force = false,
+): Promise<JsonObjectKeys> {
+  return call('redis_json_object_keys', { connectionId, keyBase64: keyIdBase64(key), path, force })
+}
+
+/** 对象里一窗字段的明细，按名字取（不按位置），与 `namesBase64` 一一对齐。一次最多 500 个名字。 */
+export function getJsonObjectWindow(
+  connectionId: string,
+  key: KeyId,
+  path: JsonSegment[],
+  namesBase64: string[],
+): Promise<JsonEntry[]> {
+  return call('redis_json_object_window', { connectionId, keyBase64: keyIdBase64(key), path, namesBase64 })
+}
+
+/** 数组从 `start` 起 `count` 项的明细（切片），`count` 最多 500。 */
+export function getJsonArrayWindow(
+  connectionId: string,
+  key: KeyId,
+  path: JsonSegment[],
+  start: number,
+  count: number,
+): Promise<JsonArrayWindow> {
+  return call('redis_json_array_window', { connectionId, keyBase64: keyIdBase64(key), path, start, count })
+}
+
+/** 面包屑与「复制路径」的路径文本：名字是 ASCII 标识符写 `.name`，否则写 `['…']`。不连服务端。 */
+export function jsonDisplayPath(path: JsonSegment[]): Promise<string> {
+  return call('redis_json_display_path', { path })
 }
 
 /* ── 写入 ─────────────────────────────────────────────

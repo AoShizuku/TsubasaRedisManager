@@ -20,6 +20,7 @@ import hll from './hll'
 import bitmap from './bitmap'
 import stream from './stream'
 import streamGroups from './streamGroups'
+import json from './json'
 import format from './format'
 import codec from './codec'
 import settings from './settings'
@@ -44,6 +45,7 @@ export default {
   bitmap,
   stream,
   streamGroups,
+  json,
   format,
   codec,
   settings,

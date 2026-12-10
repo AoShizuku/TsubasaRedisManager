@@ -154,6 +154,14 @@ export interface ErrorArgsByCode {
   'redis.stream_entry_missing': NoArgs
   'redis.stream_field_missing': NoArgs
   'redis.stream_field_mismatch': NoArgs
+  /* JSON（`json.rs`）。见 doc/backend/json.md「错误」 */
+  /** key 已不存在或已不是 JSON。查看器据此发 `vanished` */
+  'redis.json_key_changed': NoArgs
+  'redis.json_path_missing': NoArgs
+  /** 路径还在，但节点已不是要求的种类（展开的对象变成了数组、完整值的目标不再是字符串……） */
+  'redis.json_node_changed': NoArgs
+  'redis.json_path_unaddressable': NoArgs
+  'redis.json_keys_too_large': { limitMib: number }
 
   /* 格式化器：detail 是系统调用的原文或出问题的命令、路径 */
   'formatter.command_missing': NoArgs
@@ -579,6 +587,60 @@ export interface JsonMeta {
  */
 export type JsonKind = 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null'
 
+/* ── JSON 查看器 ──────────────────────────────────────
+   镜像 services/json.rs。见 doc/backend/json.md。 */
+
+/**
+ * 路径的一段：对象的字段名（字节，base64）或数组下标（非负）。路径是段数组，`[]` 是根。
+ * **JSONPath 只在后端拼**，前端从不拼：名字的转义规则只有一份，在 Rust 里。
+ * 名字用字节传，和 key 名同一个理由：valkey-json 接受非 UTF-8 的字符串。
+ */
+export type JsonSegment = { name: string } | { index: number }
+
+/** 一个节点的值摘要。 */
+export type JsonValue =
+  | { kind: 'object'; len: number }
+  | { kind: 'array'; len: number }
+  /**
+   * `bytes` 是 `JSON.STRLEN`（UTF-8 字节数）。`value` 为 null：超过成员值上限，没有取，
+   * 由「加载完整值」走 `getFullValue({ kind: 'json' })`。解不成 UTF-8 时是 base64，只读。
+   */
+  | { kind: 'string'; bytes: number; value: RedisText | null }
+  /** 服务端回的数字字面量原文（大整数、`1.0`、`-0.0` 原样），不经过任何数值转换 */
+  | { kind: 'number'; literal: string }
+  | { kind: 'boolean'; value: boolean }
+  | { kind: 'null' }
+
+/** 窗口里的一格。 */
+export type JsonEntry =
+  | { state: 'ok'; value: JsonValue }
+  /** 名字 / 下标已经不在了（展开之后被别处删掉） */
+  | { state: 'missing' }
+  /** 两批读取之间被改过，值和第一批对不上：不显示错配的值，给刷新 */
+  | { state: 'stale' }
+  /**
+   * 这个名字没法按路径访问：服务端以错误拒绝了由它拼出的路径（Dragonfly 的 `@type`、valkey-json 含 NUL 的名字……），
+   * 或者名字首尾是空白（RedisJSON 与 Dragonfly 会静默修剪，读写落到另一个字段上，所以后端不发）。
+   * 见 doc/backend/json.md。
+   */
+  | { state: 'unaddressable' }
+
+export type JsonObjectKeys =
+  /** `names` 是 `JSON.OBJKEYS` 的完整名单。名字是定位符，**绝不截断** */
+  | { status: 'listed'; len: number; names: RedisText[] }
+  /**
+   * 字段数超过默认门槛，没有发 `OBJKEYS`。`canForce`：没超过硬门槛，可以带 `force` 再请求一次（「仍然列出」）。
+   * 两个门槛是后端常量，前端只按这里出入口。
+   */
+  | { status: 'tooWide'; len: number; canForce: boolean }
+
+export interface JsonArrayWindow {
+  /** 当前的 `ARRLEN`：和展开时可能不同（别处增删过） */
+  len: number
+  /** 从 `start` 起的条目；数组变短时少于请求的 `count` */
+  entries: JsonEntry[]
+}
+
 /* ── HyperLogLog 结构查看器 ───────────────────────────
    镜像 services/hll.rs。所有字段按"能解析到哪一层"降级：
    伪魔数 → header 为 null；sparse 损坏 → registersBase64 为 null；
@@ -836,6 +898,8 @@ export type ValueRef =
    * `fieldBase64` 只用来校验该位置的字段名，对不上报错；条目已不存在也报错，不回空值。
    */
   | { kind: 'streamField'; keyBase64: string; id: string; index: number; fieldBase64: string }
+  /** JSON 字符串节点。目标已不是字符串报 `redis.json_node_changed`，不回空值 */
+  | { kind: 'json'; keyBase64: string; path: JsonSegment[] }
 
 /** 三种模式对应 PERSIST / EXPIRE / EXPIREAT，见 doc/frontend/ttl.md「三个模式直接对应三条命令」。 */
 export type TtlMode = 'persist' | 'relative' | 'absolute'

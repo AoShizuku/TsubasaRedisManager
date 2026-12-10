@@ -129,6 +129,7 @@ const viewer: Messages['viewer'] = {
     collapse: 'Collapse',
     selectRow: 'Select a row to see the full value',
     truncated: (shown, total) => `This value is too large; only the first ${shown} of ${total} was fetched.`,
+    omitted: (total) => `This value is ${total}, over the limit for values read with the list, so it wasn't fetched.`,
     needFullBytes: 'Compressed and serialized formats need the full bytes to decode.',
     noTarget: 'This value has no locator to re-fetch it with.',
     loadFull: 'Load full value',

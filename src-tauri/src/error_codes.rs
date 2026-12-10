@@ -176,6 +176,19 @@ error_codes! {
     StreamFieldMissing = "redis.stream_field_missing" => "The entry no longer has a field at this position",
     StreamFieldMismatch = "redis.stream_field_mismatch" => "The field at this position has a different name",
 
+    /* ── JSON（`json.rs`）─────────────────────────────── */
+    /// key 已不存在或已不是 JSON（每一批第一格的 `TYPE key`）。查看器据此发 `vanished`。
+    JsonKeyChanged = "redis.json_key_changed" => "The key no longer exists or is no longer JSON",
+    /// 目标路径或窗口的父路径已不存在。
+    JsonPathMissing = "redis.json_path_missing" => "The JSON path no longer exists",
+    /// 路径还在，但节点已不是要求的种类（展开的对象变成了数组、完整值的目标不再是字符串……）。
+    JsonNodeChanged = "redis.json_node_changed" => "The JSON node is now a different type",
+    /// 以单个路径为目标的请求（单个节点、字段名单、窗口的父节点、完整值），路径被服务端拒绝（复核过 key 还是 JSON），
+    /// 或路径上有首尾是空白的名字（`json::trimmed_by_parsers`）。
+    JsonPathUnaddressable = "redis.json_path_unaddressable" => "The server cannot address this JSON path",
+    /// 字段名单过 IPC 的载荷（序列化后的字节数）超过 `json::OBJECT_KEYS_PAYLOAD_LIMIT`。args: `limitMib`。
+    JsonKeysTooLarge = "redis.json_keys_too_large" => "The field list is too large to list",
+
     /* ── 格式化器 ─────────────────────────────────────── */
     FormatterCommandMissing = "formatter.command_missing" => "Formatter command is missing",
     FormatterCommandNotPath = "formatter.command_not_path" => "Formatter command must be an executable path",

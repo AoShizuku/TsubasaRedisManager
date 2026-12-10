@@ -38,7 +38,7 @@ use super::key_write::{MAX_INITIAL_BYTES, MAX_ROWS};
 /// 一页就是 50 MB。真要看完整值就点开那一行的详情，在抽屉里重取 ——
 /// 那条路径是 `get_full_value`；Set / ZSet 成员没有定位符，重取不了。
 /// 见 `doc/backend/ipc-contract.md`「完整值重取」。
-const MEMBER_VALUE_LIMIT: usize = 64 * 1024;
+pub(crate) const MEMBER_VALUE_LIMIT: usize = 64 * 1024;
 
 /// 按定位符重取单个完整值时的截断上限。
 ///
@@ -48,7 +48,7 @@ const MEMBER_VALUE_LIMIT: usize = 64 * 1024;
 ///
 /// **它只服务显式请求**（用户点了抽屉横幅上的「加载完整值」），
 /// 绝不是把 `MEMBER_VALUE_LIMIT` 直接放大 —— 每打开一个 key 就搬 8 MB 是灾难。
-const FULL_VALUE_LIMIT: usize = 8 * 1024 * 1024;
+pub(crate) const FULL_VALUE_LIMIT: usize = 8 * 1024 * 1024;
 
 /* ── 返回形状 ─────────────────────────────────────────── */
 
@@ -3379,6 +3379,12 @@ pub enum ValueRef {
         index: usize,
         field_base64: String,
     },
+    /// JSON 字符串节点：key + 路径段。目标已不是字符串报 `redis.json_node_changed`，不回空值。
+    /// 读法在 `json::get_full_string`，见 doc/backend/json.md「大字符串」。
+    Json {
+        key_base64: String,
+        path: Vec<super::json::JsonSegment>,
+    },
 }
 
 /// 成员定位符 → 一条只读命令。
@@ -3392,6 +3398,10 @@ fn full_value_command(target: &ValueRef) -> AppResult<redis::Cmd> {
         // 这一臂只防直接调用 —— 谁想加回 GET，先看 `string_window_probe`。
         ValueRef::String { .. } => Err(AppError::InvalidCommand(
             "string locators take the windowed pipeline path".into(),
+        )),
+        // 两批读取（先确认还是字符串再 GET），在 `json::get_full_string`
+        ValueRef::Json { .. } => Err(AppError::InvalidCommand(
+            "json locators take the json read path".into(),
         )),
         ValueRef::HashField {
             key_base64,
@@ -3481,6 +3491,9 @@ pub async fn get_full_value(
         let runtime = session_runtime(state, connection_id).await?;
         let mut executor = runtime.executor.lock().await;
         return windowed_string_value(&mut executor, &key, FULL_VALUE_LIMIT).await;
+    }
+    if let ValueRef::Json { key_base64, path } = target {
+        return super::json::get_full_string(state, connection_id, key_base64, path).await;
     }
     // 命令先拼好：base64 是坏的就该在借到连接之前失败
     let command = full_value_command(target)?;
@@ -4373,6 +4386,20 @@ mod tests {
             target,
             ValueRef::StreamField { id, index: 2, field_base64, .. } if id == "5-1" && field_base64 == "YQ=="
         ));
+
+        let target: ValueRef = serde_json::from_str(
+            r#"{"kind":"json","keyBase64":"aw==","path":[{"name":"YQ=="},{"index":3}]}"#,
+        )
+        .expect("json should deserialize");
+        assert!(matches!(
+            &target,
+            ValueRef::Json { key_base64, path } if key_base64 == "aw==" && path == &[
+                crate::services::json::JsonSegment::Name { name: "YQ==".into() },
+                crate::services::json::JsonSegment::Index { index: 3 },
+            ]
+        ));
+        // JSON 的完整值不走单条命令
+        assert!(full_value_command(&target).is_err());
     }
 
     /// 区间端点必须是同一个完整 ID：`XRANGE k - +` 会取到别的条目。

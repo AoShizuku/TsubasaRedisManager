@@ -9,6 +9,7 @@ import Tip from '@/components/ui/Tip.vue'
 import { collapseRow, expandRow, matchPatternFor } from '@/lib/keyTree'
 import { isBinaryKey, keyIdBase64, keyIdText, keyLabel, keyLabelEscaped, type KeyId } from '@/lib/redisKey'
 import { formatApproxPercent, formatCount, formatPartialCount, formatTtl } from '@/lib/format'
+import { treeRowHeight } from '@/lib/rowHeight'
 import { useConnectionsStore } from '@/stores/connections'
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
@@ -53,10 +54,8 @@ watch(cursor, (index) => {
   if (index >= 0) lastCursor = index
 })
 
-/* 行高来自 tokens.css 的 --h-tree（紧凑 26 / 标准 30 / 宽松 34）。
-   虚拟化必须在 JS 里知道它，改 tokens 时这里要一起改。 */
-const ROW_HEIGHT: Record<string, number> = { compact: 26, standard: 30, cozy: 34 }
-const rowHeight = computed(() => ROW_HEIGHT[settings.state.density] ?? 30)
+/* 行高对 tokens.css 的 --h-tree，JS 这一份在 lib/rowHeight.ts（与 JSON 树共用），改 tokens 时一起改 */
+const rowHeight = computed(() => treeRowHeight(settings.state.density))
 
 const virtualizer = useVirtualizer(
   computed(() => ({

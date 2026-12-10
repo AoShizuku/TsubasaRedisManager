@@ -1,0 +1,65 @@
+/* ============================================================
+   JSON 查看器（doc/frontend/json-viewer.md）
+   树的行复用 tree.css 的 .trow / .tw：行高（--h-tree）、缩进单位与参考线都和 Key 树是同一套，
+   这里只加 JSON 自己的列。前缀 j。
+   节点种类用弱化的文字标注，不上类型色（visual-language「类型色只出现在三处」）。
+   ============================================================ */
+
+/* 虚拟化：外层撑出总高度，行绝对定位（位置由 lib/virtualScroll.ts 算），不加内边距 —— 行号与滚动位置一一对应 */
+.jtree-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.jtree { flex: 1; min-height: 0; overflow: auto; position: relative; background: var(--bg-app); }
+.jtree-inner { position: relative; width: 100%; }
+
+/* ── 节点行：箭头 · 名字 · 值预览 …… 种类 · 大小 ─────────── */
+/* 字段名、下标、值都是数据：等宽，比同层界面字体小半号（--fs-data） */
+.jname, .jidx, .jval { font-family: var(--ff-mono-user); font-size: var(--fs-data); letter-spacing: -.1px;
+                       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* 名字最多占一半：长名字截断，值预览总还看得到一截 */
+.jname { flex: 0 1 auto; max-width: 45%; color: var(--fg); }
+/* 空字符串的字段名：占位说明是标注，不是数据 */
+.jname.is-blank { font-family: var(--ff-ui-user); font-size: var(--fs-11); color: var(--fg-4); }
+/* 下标是位置不是名字：比字段名弱一档；会随滚动成列出现，tabular-nums 对齐 */
+.jidx { flex: none; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.jroot { flex: none; font-size: var(--fs-12); font-weight: 500; color: var(--fg-2); }
+.jval { flex: 1 1 0; color: var(--fg-2); }
+.jval.is-container, .jval.is-pending { color: var(--fg-4); }
+
+/* 行状态与「未取回」：说明文字，界面字体。已过时用琥珀色（醒目但不危险），不用红 */
+.jnote { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+         font-size: var(--fs-11); color: var(--fg-3); }
+.jnote.is-stale { color: var(--warn); flex: 0 1 auto; }
+.jrow.is-gone .jname, .jrow.is-gone .jidx { color: var(--fg-3); }
+
+/* 种类与大小是元数据：右侧、弱化；大小先让位，名字与值优先（同 .tcount） */
+.jkind { flex: none; padding-left: 6px; font-size: var(--fs-10); color: var(--fg-4); }
+.jsize { flex: 0 100 auto; min-width: 0; overflow: hidden; white-space: nowrap;
+         font-size: var(--fs-10); color: var(--fg-4); font-variant-numeric: tabular-nums; }
+
+/* ── 容器头部的辅助行 ─────────────────────────────────── */
+.jrow-aux { gap: 8px; font-size: var(--fs-11); color: var(--fg-3); }
+.jrow-aux:hover { background: transparent; }
+.jaux-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 读取失败是错误信息：Redis 红只用在这里 */
+.jaux-text.is-error, .jrow-aux > svg.jaux-err { color: var(--danger); }
+.jfilter { flex: 0 1 280px; }
+.jfilter .input { height: var(--h-ctl-sm); font-size: var(--fs-11); }
+
+/* ── 面包屑 ─────────────────────────────────────────── */
+.jbar { gap: 6px; }
+/* 放得下时靠左；放不下时 nav 收窄、内容靠右溢出 —— 截掉的是靠根的一端，当前节点总看得见 */
+.jcrumbs { display: flex; align-items: center; justify-content: flex-end; gap: 1px; min-width: 0;
+           flex: 0 1 auto; overflow: hidden; }
+.jcrumbs > svg { flex: none; color: var(--fg-4); }
+.jcrumb { display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 18px; max-width: 220px;
+          height: var(--h-ctl-sm); padding: 0 4px; border-radius: var(--r-4);
+          font-size: var(--fs-12); color: var(--fg-3); }
+.jcrumb:hover { background: var(--bg-hover); color: var(--fg); }
+/* 当前节点不收缩：放不下时让靠根的段先变省略号、再被截掉，当前节点总看得见（长名字仍按 max-width 截） */
+.jcrumb.is-current { flex-shrink: 0; color: var(--fg); font-weight: 500; }
+.jcrumb.is-data { font-family: var(--ff-mono-user); font-size: var(--fs-data); }
+.jcrumb.is-index { font-variant-numeric: tabular-nums; }
+.jcrumb.is-index::before { content: "["; color: var(--fg-4); }
+.jcrumb.is-index::after { content: "]"; color: var(--fg-4); }
+
+/* 根节点读不出来时的原因：外部原文可能很长 */
+.json-load-error { max-width: 520px; text-align: center; overflow-wrap: anywhere; }

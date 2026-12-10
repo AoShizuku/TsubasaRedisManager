@@ -35,6 +35,11 @@ const props = defineProps<{
    */
   target?: ValueRef | null
   noTargetReason?: string | null
+  /**
+   * 没有值时那一行说明，缺省是「选中一行查看完整值」。JSON 树选中的是对象、数组，
+   * 或者节点还没读到时，要说的不是「去选一行」。
+   */
+  emptyText?: string | null
 }>()
 
 defineSlots<{
@@ -210,14 +215,19 @@ async function copy() {
       <slot name="above-value" />
       <div v-if="!shown" class="emptyline">
         <Icon name="eye" :size="16" />
-        <span>{{ t.viewer.drawer.selectRow }}</span>
+        <span>{{ emptyText ?? t.viewer.drawer.selectRow }}</span>
       </div>
       <template v-else>
         <!-- 截断必须显式说出来，并且要给得出下一步；给不出就要说清为什么 -->
         <div v-if="truncated" class="banner banner-warn" style="margin: 10px 12px 0">
           <Icon name="alert-triangle" :size="16" />
           <span>
-            {{ t.viewer.drawer.truncated(formatBytes(bytes), formatBytes(totalBytes)) }}
+            <!-- 取回 0 字节：值太大，随列表根本没取（JSON 树里超过成员值上限的字符串） -->
+            {{
+              bytes === 0
+                ? t.viewer.drawer.omitted(formatBytes(totalBytes))
+                : t.viewer.drawer.truncated(formatBytes(bytes), formatBytes(totalBytes))
+            }}
             <template v-if="canReload">{{ t.viewer.drawer.needFullBytes }}</template>
             <template v-else>
               {{ noTargetReason ?? t.viewer.drawer.noTarget }}

@@ -1,6 +1,6 @@
 # 架构
 
-覆盖：`src/`、`src-tauri/src/` 的目录划分与跨层边界；性能敏感区：`src/components/sidebar/KeyTree.vue`、`src/components/sidebar/sidebarRows.ts`、`src/components/ui/VirtualTable.vue`、`src/lib/monaco.ts`、`src/lib/monacoLoader.ts`、`src/components/stream/useTaskStream.ts`
+覆盖：`src/`、`src-tauri/src/` 的目录划分与跨层边界；性能敏感区：`src/components/sidebar/KeyTree.vue`、`src/components/sidebar/sidebarRows.ts`、`src/components/ui/VirtualTable.vue`、`src/lib/rowHeight.ts`、`src/components/keys/viewers/JsonTree.vue`、`src/lib/jsonTree.ts`（布局与取数计划）、`src/lib/virtualScroll.ts`、`src/lib/monaco.ts`、`src/lib/monacoLoader.ts`、`src/components/stream/useTaskStream.ts`
 
 Vue 3 + Tauri v2 的桌面 Redis 客户端。前端只通过 Tauri 命令与 Rust 后端交互；
 Redis 连接、协议细节与长耗时任务都在后端。
@@ -47,8 +47,9 @@ Redis 连接、协议细节与长耗时任务都在后端。
 
 ## 性能敏感区
 
-四处：Key 树（`.tree`）、数据表（`.dt`）、Monaco、任务事件流。
-`doc/fe_ref/` 原型里的 DOM 结构只是视觉目标，前两处必须虚拟化（`@tanstack/vue-virtual`）。
+五处：Key 树（`.tree`）、数据表（`.dt`）、JSON 树（`.jtree`）、Monaco、任务事件流。
+`doc/fe_ref/` 原型里的 DOM 结构只是视觉目标，前三处必须虚拟化：Key 树与数据表用 `@tanstack/vue-virtual`，
+JSON 树用自己的定高窗口（`lib/virtualScroll.ts`），理由见下面「JSON 树」。
 
 ### Key 树
 
@@ -70,11 +71,24 @@ Redis 连接、协议细节与长耗时任务都在后端。
 把 table 换成 grid / flex，**列宽由组件统一下发到 th 与 td**——消费方只给单元格内容、
 不碰宽度，否则表头和行迟早对不齐。
 
+### JSON 树
+
+`components/keys/viewers/JsonTree.vue`，细节见 [frontend/json-viewer](frontend/json-viewer.md)。
+
+- **不摊平。** 一个展开的数组可能有 100 万项。`lib/jsonTree.ts` 的 `buildLayout` 只为展开的容器记一段区间，
+  `rowAt` 按行号现算那一行；建一次布局的开销只和展开的容器数有关。
+- 所以不用 TanStack：它每次行数变化都为每一行建一份测量记录、逐行取身份，等于又摊平了一次。行等高，
+  `lib/virtualScroll.ts` 按除法算视口区间；行数超出浏览器的元素高度上限时按比例压缩滚动区。
+  压缩时滚动位置以锚点行为准、由它反推 scrollTop，否则行数一变视口就按压缩比漂移。
+- 节点数据在一个 `shallowRef` 装的可变对象里，改完 `triggerRef`；明细按视口节流地取，在途去重、并发有上限，
+  每个容器的明细缓存按条数与字节数封顶。
+
 ### 行高有两份
 
 树与数据表的行高在 `tokens.css`（`--h-tree`、`--h-row`，随密度切换）和虚拟化的 JS 常量
-（`KeyTree.vue`、`VirtualTable.vue` 里的 `ROW_HEIGHT`）里各有一份。虚拟化必须在 JS 里
-知道行高，**改一处要改两处**。位图网格同理：`--bm-row-4` / `--bm-row-8` 对 `lib/bitmap.ts` 的 `BITMAP_ROW_HEIGHT`
+（`lib/rowHeight.ts` 的 `TREE_ROW_HEIGHT`、`TABLE_ROW_HEIGHT`）里各有一份。虚拟化必须在 JS 里
+知道行高，**改一处要改两处**。JS 那一份只在这一个模块里：Key 树与 JSON 树共用 `TREE_ROW_HEIGHT`，
+`VirtualTable.vue` 用 `TABLE_ROW_HEIGHT`。位图网格同理：`--bm-row-4` / `--bm-row-8` 对 `lib/bitmap.ts` 的 `BITMAP_ROW_HEIGHT`
 （[frontend/bitmap-mode](frontend/bitmap-mode.md)「网格」）。
 
 ### Monaco
@@ -100,4 +114,4 @@ Redis 连接、协议细节与长耗时任务都在后端。
 
 装递归类型的 ref（codec 的 `Node` / `CodecChain`、CLI 的 `RedisValue`）一律 `shallowRef`：
 `ref` 会让 Vue 的 `UnwrapRef` 把 TypeScript 的类型实例化撑爆（TS2589）。
-集合成员列表同理用 `shallowRef`，给几万个成员逐个做响应式代理毫无必要。
+集合成员列表同理用 `shallowRef`，给几万个成员逐个做响应式代理毫无必要；JSON 树的整份状态也是。

@@ -141,6 +141,8 @@ export default {
     collapse: '收起',
     selectRow: '选中一行查看完整值',
     truncated: (shown: string, total: string) => `这个值太大，只取回了前 ${shown}（共 ${total}）。`,
+    /** 截断到 0 字节：随列表一个字节都没取（JSON 树里超过成员值上限的字符串） */
+    omitted: (total: string) => `这个值有 ${total}，超过了随列表读取的上限，没有取回。`,
     needFullBytes: '压缩与序列化格式都要完整字节才解得开。',
     noTarget: '这个值没有可以用来重取的定位符。',
     loadFull: '加载完整值',

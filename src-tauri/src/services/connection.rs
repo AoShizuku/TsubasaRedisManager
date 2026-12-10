@@ -693,9 +693,10 @@ fn size_command(key_type: &str) -> Option<&'static str> {
 ///
 /// 只取与根种类对应的那一格：对象是字段数、数组是项数、字符串是字节数，其他标量没有大小。
 /// pipeline 不是事务，两条命令之间根被换成别的种类时，对应那一格是 `[nil]`，大小如实为空。
+/// `JsonMeta` 要等同一批后面的 `MEMORY USAGE` 读到才能组装（`JsonMeta::new`）。
 fn read_json_meta<'a>(
     cells: &mut impl Iterator<Item = &'a redis::Value>,
-) -> (Option<JsonMeta>, Option<u64>) {
+) -> (Option<JsonKind>, Option<u64>) {
     let root = JsonKind::from_type_reply(cells.next());
     let mut length =
         || redis_values::optional_value::<u64>(redis_values::single_path_match(cells.next()));
@@ -706,7 +707,7 @@ fn read_json_meta<'a>(
         Some(JsonKind::String) => strlen,
         _ => None,
     };
-    (root.map(|root| JsonMeta { root }), size)
+    (root, size)
 }
 
 pub async fn get_key_meta(
@@ -790,10 +791,10 @@ pub async fn get_key_meta(
     } else {
         None
     };
-    let json = if probe_json {
-        let (json, json_size) = read_json_meta(&mut cells);
+    let json_root = if probe_json {
+        let (root, json_size) = read_json_meta(&mut cells);
         size = json_size;
-        json
+        root
     } else {
         None
     };
@@ -803,6 +804,8 @@ pub async fn get_key_meta(
         None
     };
     let memory = redis_values::optional_value::<u64>(cells.next());
+    // 默认视图与文本预检用已经取到的 MEMORY USAGE 算，不多发命令
+    let json = json_root.map(|root| JsonMeta::new(root, memory));
     let slot = if cluster {
         redis_values::optional_value::<u16>(cells.next())
     } else {
@@ -1234,7 +1237,7 @@ mod tests {
             let cells = json_cells(kind, lengths);
             let mut iter = cells.iter();
             let (json, got) = read_json_meta(&mut iter);
-            assert_eq!(json.map(|json| json.root), Some(root), "{kind}");
+            assert_eq!(json, Some(root), "{kind}");
             assert_eq!(got, size, "{kind}");
             assert_eq!(iter.next(), Some(&redis::Value::Int(4096)), "{kind}");
         }
@@ -1245,7 +1248,7 @@ mod tests {
         // 两条命令之间根从对象换成了数组：TYPE 说 object，OBJLEN 已是 [nil]
         let cells = json_cells("object", [None, Some(5), None]);
         let (json, size) = read_json_meta(&mut cells.iter());
-        assert_eq!(json.map(|json| json.root), Some(JsonKind::Object));
+        assert_eq!(json, Some(JsonKind::Object));
         assert_eq!(size, None);
 
         // JSON.TYPE 被 ACL 挡掉（错误格）：没有根，也就不取大小

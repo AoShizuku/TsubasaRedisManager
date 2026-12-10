@@ -3,13 +3,32 @@
  * 条目与 `src/types/ipc.ts` 的 `ErrorArgsByCode` 一一对应：少一个 code、参数对不上都编译不过。
  * `detail`（服务端与库的原文）不在这里，由 `AppFault.text` 接在句子后面。
  */
-import type { CliRejectionRule, ErrorArgsByCode, ErrorCode, StreamBatchOperation } from '@/types/ipc'
+import type { CliRejectionRule, ErrorArgsByCode, ErrorCode, JsonInvalidReason, StreamBatchOperation } from '@/types/ipc'
 import { count } from '../helpers'
 import capabilities from './capabilities'
 
 /** 没有参数的 code 是一句话，有参数的是函数。 */
 export type ErrorEntries = {
   readonly [C in ErrorCode]: ErrorArgsByCode[C] extends null ? string : (args: ErrorArgsByCode[C]) => string
+}
+
+/** 错误句子里的键名：控制字符写成 `\uXXXX`，免得换行、制表符把句子撑断。 */
+function visibleName(name: string): string {
+  return name.replace(/[\u0000-\u001f\u007f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+}
+
+/** 写入的 JSON 文本没通过校验。位置从 1 起，缺了就不写。 */
+function jsonInvalid(reason: JsonInvalidReason, line?: number, column?: number, name?: string): string {
+  const at = line !== undefined && column !== undefined ? `（第 ${count(line)} 行第 ${count(column)} 列）` : ''
+  switch (reason) {
+    case 'duplicateKey':
+      return `键「${visibleName(name ?? '')}」重复${at}：各服务端保留的是不同的那一个，请先去掉重复`
+    case 'notUtf8':
+      return '字符串内容不是有效的 UTF-8，JSON 字符串存不下'
+    case 'syntax':
+    default:
+      return `不是单个有效的 JSON 值${at}`
+  }
 }
 
 /** CLI 拦下一条命令的理由：会波及同一会话上的其他流量。见 doc/backend/sessions.md「CLI 不能改会话的连接状态」。 */
@@ -218,6 +237,10 @@ export default {
   'redis.json_node_changed': '这个节点已变成别的类型，可能刚被别处改过',
   'redis.json_path_unaddressable': '服务端无法按路径访问这个字段名',
   'redis.json_keys_too_large': ({ limitMib }) => `字段名单超过 ${count(limitMib)} MiB，无法列出，请按名称打开字段`,
+  'redis.json_text_too_large': ({ limitMib }) => `文本超过 ${count(limitMib)} MiB，无法以文本打开，请在树里查看`,
+  'redis.json_invalid': ({ reason, line, column, name }) => jsonInvalid(reason, line, column, name),
+  'redis.json_not_written': '服务端没有写入，无法判断原因',
+  'redis.json_root_write_unavailable': 'Lua 脚本不可用，无法在保留过期时间的前提下整份写回；可以在树上按节点修改',
 
   /* 格式化器 */
   'formatter.command_missing': '没有填写格式化命令',

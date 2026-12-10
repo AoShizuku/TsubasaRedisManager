@@ -9,8 +9,10 @@ import {
   isExpandable,
   jsonNameLabel,
   jsonPreview,
+  refOfContainer,
   refOfRow,
   type JsonAuxRow,
+  type JsonEditTarget,
   type JsonNodeRef,
   type JsonNodeRow,
   type JsonPreview,
@@ -29,7 +31,11 @@ import type { JsonTreeModel } from './useJsonTree'
  *
  * 行复用 Key 树的 `.trow` / `.tw`：行高（`--h-tree`）、缩进单位与参考线是同一套。
  */
-const props = defineProps<{ tree: JsonTreeModel }>()
+const props = defineProps<{ tree: JsonTreeModel; readonly: boolean }>()
+const emit = defineEmits<{
+  /** 「以文本编辑 / 查看」：根由 JsonViewer 切到文本视图，其余开对话框 */
+  editText: [target: JsonEditTarget]
+}>()
 
 const settings = useSettingsStore()
 
@@ -279,8 +285,7 @@ function onKeydown(event: KeyboardEvent) {
         props.tree.collapse(refOfRow(node))
       } else if (node?.parent) {
         event.preventDefault()
-        const { key, parentKey, childId, path, trail } = node.parent
-        props.tree.selectAndReveal({ key, parentKey, childId, path, trail })
+        props.tree.selectAndReveal(refOfContainer(node.parent))
       }
       break
     case 'Enter':
@@ -300,6 +305,30 @@ function onKeydown(event: KeyboardEvent) {
 
 const ctxRow = shallowRef<JsonNodeRow | null>(null)
 const ctxRef = computed<JsonNodeRef | null>(() => (ctxRow.value ? refOfRow(ctxRow.value) : null))
+
+const ctxEditLabel = computed(() => {
+  const inParent = ctxRow.value?.entry?.state === 'unaddressable'
+  if (props.readonly) return inParent ? t.json.edit.inParentReadonly : t.json.edit.menuReadonly
+  return inParent ? t.json.edit.inParent : t.json.edit.menu
+})
+
+/**
+ * 这一行「以文本编辑」打开的是谁。无法按路径访问的字段打不开它自己，打开父节点的文本、定位到它的键：
+ * 父节点能展开，说明它按路径访问得到，所以最近的可寻址祖先就是父节点。
+ */
+function editTargetOf(row: JsonNodeRow): JsonEditTarget | null {
+  if (row.entry?.state === 'missing') return null
+  if (row.entry?.state === 'unaddressable') {
+    if (!row.parent || !row.step || !('name' in row.step)) return null
+    return { ref: refOfContainer(row.parent), focusName: row.step.name }
+  }
+  return { ref: refOfRow(row), focusName: null }
+}
+
+function editText(row: JsonNodeRow) {
+  const target = editTargetOf(row)
+  if (target) emit('editText', target)
+}
 
 function captureRow(event: MouseEvent) {
   const target = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-row]')
@@ -381,10 +410,13 @@ function captureRow(event: MouseEvent) {
                     @click.stop="tree.refreshNode(refOfRow(row))"
                   />
                 </template>
-                <!-- 无法按路径访问：只显示名字。「对最近可寻址祖先以文本编辑」随文本视图一起加在这一行 -->
-                <span v-else class="jnote" :title="t.json.state.unaddressableTitle">
-                  {{ t.json.state.unaddressable }}
-                </span>
+                <!-- 无法按路径访问：只显示名字，值要到父节点的文本里看 -->
+                <template v-else>
+                  <span class="jnote" :title="t.json.state.unaddressableTitle">{{ t.json.state.unaddressable }}</span>
+                  <Btn variant="ghost" size="sm" icon="file-text" @click.stop="editText(row)">
+                    {{ readonly ? t.json.edit.inParentReadonly : t.json.edit.inParent }}
+                  </Btn>
+                </template>
               </div>
 
               <!-- 容器头部的辅助行：与子节点同一缩进，箭头槽留空占位 -->
@@ -447,6 +479,10 @@ function captureRow(event: MouseEvent) {
     </MenuItem>
     <MenuItem icon="refresh" :disabled="!ctxRef" @select="ctxRef && tree.refreshNode(ctxRef)">
       {{ t.json.refreshNode }}
+    </MenuItem>
+    <!-- 只读会话下同一个入口叫「以文本查看」，编辑器只读 -->
+    <MenuItem icon="file-text" :disabled="!ctxRow || !editTargetOf(ctxRow)" @select="ctxRow && editText(ctxRow)">
+      {{ ctxEditLabel }}
     </MenuItem>
   </CtxMenu>
 </template>

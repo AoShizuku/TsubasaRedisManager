@@ -1,7 +1,26 @@
 import type { Messages } from '../types'
-import type { CliRejectionRule, StreamBatchOperation } from '@/types/ipc'
+import type { CliRejectionRule, JsonInvalidReason, StreamBatchOperation } from '@/types/ipc'
 import { count, plural } from '../helpers'
 import capabilities from './capabilities'
+
+/** A key name inside an error sentence: control characters become `\uXXXX` so newlines and tabs don't break the sentence. */
+function visibleName(name: string): string {
+  return name.replace(/[\u0000-\u001f\u007f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+}
+
+/** The JSON text to write failed validation. Positions are 1-based and omitted when unknown. */
+function jsonInvalid(reason: JsonInvalidReason, line?: number, column?: number, name?: string): string {
+  const at = line !== undefined && column !== undefined ? ` (line ${count(line)}, column ${count(column)})` : ''
+  switch (reason) {
+    case 'duplicateKey':
+      return `Duplicate key "${visibleName(name ?? '')}"${at}; servers keep different copies of it, so remove the duplicate first`
+    case 'notUtf8':
+      return "The string isn't valid UTF-8, so a JSON string can't hold it"
+    case 'syntax':
+    default:
+      return `Not a single valid JSON value${at}`
+  }
+}
 
 function seconds(n: number): string {
   return `${count(n)} ${plural(n, 'second', 'seconds')}`
@@ -221,6 +240,12 @@ const errors: Messages['errors'] = {
   'redis.json_path_unaddressable': 'The server cannot address this field name by path',
   'redis.json_keys_too_large': ({ limitMib }) =>
     `The field list exceeds ${count(limitMib)} MiB and cannot be listed. Open fields by name instead`,
+  'redis.json_text_too_large': ({ limitMib }) =>
+    `The text exceeds ${count(limitMib)} MiB and can't be opened as text; browse it in the tree instead`,
+  'redis.json_invalid': ({ reason, line, column, name }) => jsonInvalid(reason, line, column, name),
+  'redis.json_not_written': "The server didn't write the value, and the reason couldn't be determined",
+  'redis.json_root_write_unavailable':
+    "Lua scripts aren't available, so the whole document can't be written back without clearing the TTL; edit individual nodes in the tree instead",
 
   'formatter.command_missing': 'No formatter command is set',
   'formatter.command_not_path': 'Without shell execution, the formatter command must be the path to an executable',

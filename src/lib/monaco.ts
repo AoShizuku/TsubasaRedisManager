@@ -80,7 +80,14 @@ export interface EditorHandle {
   layout(): void
   dispose(): void
   onChange(handler: () => void): void
+  /** 选中一段（行列从 1 起，列按 UTF-16 码元），滚到视口中间并聚焦。起止相同就是放光标 */
+  select(range: { startLine: number; startColumn: number; endLine: number; endColumn: number }): void
+  /** 在一处标一个错误（波浪线 + 悬停说明）；null 清掉。与语言服务自己的标记分开，互不覆盖 */
+  setMarker(marker: { line: number; column: number; message: string } | null): void
 }
+
+/** 我们自己的标记的 owner：JSON 语言服务的标记用的是语言 id，两边互不清掉对方的 */
+const MARKER_OWNER = 'tsubasa'
 
 export function createEditor(
   host: HTMLElement,
@@ -127,6 +134,33 @@ export function createEditor(
     },
     onChange: (handler) => {
       editor.onDidChangeModelContent(() => handler())
+    },
+    select: (range) => {
+      const selection = new monaco.Selection(range.startLine, range.startColumn, range.endLine, range.endColumn)
+      editor.setSelection(selection)
+      editor.revealRangeInCenterIfOutsideViewport(selection)
+      editor.focus()
+    },
+    setMarker: (marker) => {
+      const model = editor.getModel()
+      if (!model) return
+      monaco.editor.setModelMarkers(
+        model,
+        MARKER_OWNER,
+        marker
+          ? [
+              {
+                severity: monaco.MarkerSeverity.Error,
+                message: marker.message,
+                startLineNumber: marker.line,
+                startColumn: marker.column,
+                endLineNumber: marker.line,
+                // 标到这个位置所在的词，至少一个字符
+                endColumn: marker.column + 1,
+              },
+            ]
+          : [],
+      )
     },
   }
 }

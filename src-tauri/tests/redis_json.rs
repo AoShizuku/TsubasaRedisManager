@@ -13,13 +13,15 @@ use std::fmt::Write as _;
 use base64::{engine::general_purpose, Engine as _};
 use serial_test::serial;
 use tsubasa_redis_manager_lib::error::AppError;
-use tsubasa_redis_manager_lib::models::{ConnectionConfig, JsonKind, RedisText, RedisValue};
+use tsubasa_redis_manager_lib::models::{
+    ConnectionConfig, JsonKind, JsonView, RedisText, RedisValue,
+};
 use tsubasa_redis_manager_lib::services::connection::{
     close_connection, execute_cli, get_key_meta, open_connection, scan_keys,
 };
 use tsubasa_redis_manager_lib::services::json::{
-    get_array_window, get_node, get_object_keys, get_object_window, JsonArrayWindow, JsonEntry,
-    JsonObjectKeys, JsonSegment, JsonValue,
+    get_array_window, get_node, get_object_keys, get_object_window, get_text, get_text_budget,
+    set_value, JsonArrayWindow, JsonEntry, JsonInput, JsonObjectKeys, JsonSegment, JsonValue,
 };
 use tsubasa_redis_manager_lib::services::task::scan_and_annotate_one_page;
 use tsubasa_redis_manager_lib::services::values::{
@@ -527,10 +529,24 @@ fn name_matrix() -> Vec<(String, String, JsonValue)> {
         .enumerate()
         .map(|(i, name)| (name.to_string(), i.to_string(), number(&i.to_string())))
         .collect();
-    // Stack 7.2：名字带 ' 时长度命令回 []，字符串与容器读不出大小
+    // 带单引号的名字，配上「转义写法」的同名诱饵，诱饵的种类与大小都不同：Stack 7.2 的 JSON.SET、长度命令、
+    // OBJKEYS 不解单引号里的转义，拿 `$['sq\'']` 去找就会落到 `sq\'` 身上
     for (name, json, value) in [
         ("sq-str'", "\"text\"", string("text")),
+        ("sq-str\\'", "\"longer text\"", string("longer text")),
         ("sq-obj'", "{\"a\":1}", JsonValue::Object { len: 1 }),
+        (
+            "sq-obj\\'",
+            "{\"a\":1,\"b\":2,\"c\":3}",
+            JsonValue::Object { len: 3 },
+        ),
+        ("it's", "[1]", JsonValue::Array { len: 1 }),
+        ("it\\'s", "[1,2,3,4]", JsonValue::Array { len: 4 }),
+        ("bs2\\", "\"one\"", string("one")),
+        ("bs2\\\\", "\"two\"", string("two")),
+        // 两种引号都有、单引号加控制字符：拼不得
+        ("q'\"", "1", number("1")),
+        ("c'\u{1}", "2", number("2")),
         ("plain-str", "\"text\"", string("text")),
         ("plain-obj", "{\"a\":1}", JsonValue::Object { len: 1 }),
     ] {
@@ -539,19 +555,23 @@ fn name_matrix() -> Vec<(String, String, JsonValue)> {
     matrix
 }
 
-/// 这一家上这个名字必须可读（`Some(true)`）、必须是 unaddressable（`Some(false)`），还是两可（`None`）。
-/// 两可之外的约束只有一条：绝不读到别的值。
-fn must_read(flavor: Flavor, name: &str, value: &JsonValue) -> Option<bool> {
-    if edge_whitespace(name) {
+/// 后端不拿它拼路径的名字（`json::name_quote`）：首尾空白、有 `\`、`'` 与 `"` 都有、`'` 加控制字符。
+fn not_built(name: &str) -> bool {
+    edge_whitespace(name)
+        || name.contains('\\')
+        || (name.contains('\'') && (name.contains('"') || name.chars().any(|ch| ch < ' ')))
+}
+
+/// 这一家上这个名字必须可读写（`Some(true)`）、必须是 unaddressable（`Some(false)`），还是两可（`None`）。
+/// 两可之外的约束只有一条：绝不读到、写到别的字段。读和写用同一份拼法，所以是同一张表。
+fn must_read(flavor: Flavor, name: &str) -> Option<bool> {
+    if not_built(name) {
         return Some(false);
     }
     match flavor {
-        Flavor::Redis8 => Some(true),
-        Flavor::Stack72 => {
-            Some(!(name.contains('\'') && !matches!(value, JsonValue::Number { .. })))
-        }
-        // 含 NUL、以反斜杠结尾的名字被拒；反斜杠在中间可以
-        Flavor::ValkeyBundle => Some(!(name.contains('\0') || name.ends_with('\\'))),
+        Flavor::Redis8 | Flavor::Stack72 => Some(true),
+        // 单引号里的 NUL 被拒
+        Flavor::ValkeyBundle => Some(!name.contains('\0')),
         Flavor::Dragonfly => match name {
             "plain" | "123" | "中文" | "a.b" | "a-b" | "lead" | "trail" | "tab" | "nl2" | "nb"
             | "cjk" | "plain-str" | "plain-obj" | "bom" | "zw" | "mvs" | "wj" | "nel" | "ls" => {
@@ -559,7 +579,7 @@ fn must_read(flavor: Flavor, name: &str, value: &JsonValue) -> Option<bool> {
             }
             "@type" | "$ref" | "sp ace" | "a.b@c" | "" | "😀" | "nul\0" | "\u{feff}bom"
             | "bom\u{feff}" | "\u{200b}zw" | "zw\u{200b}" | "\u{180e}mvs" | "mvs\u{180e}"
-            | "\u{2060}wj" | "wj\u{2060}" => Some(false),
+            | "\u{2060}wj" | "wj\u{2060}" | "sq'" | "sq-str'" | "sq-obj'" | "it's" => Some(false),
             _ => None,
         },
     }
@@ -608,7 +628,7 @@ async fn field_name_matrix(server: &Server, key: &str) -> Result<(), String> {
             failures.push(format!("{field:?} silently read as {entry:?}"));
             continue;
         };
-        if let Some(expected) = must_read(server.flavor, field, value) {
+        if let Some(expected) = must_read(server.flavor, field) {
             if read != expected {
                 failures.push(format!("{field:?}: readable {read}, expected {expected}"));
             }
@@ -745,8 +765,13 @@ fn wide_doc(fields: u64) -> String {
     doc
 }
 
-/// 服务端 `INFO commandstats` 里 `JSON.OBJKEYS` 的调用次数。valkey 写成大写，别家小写。
+/// 服务端 `INFO commandstats` 里 `JSON.OBJKEYS` 的调用次数。
 async fn objkeys_calls(server: &Server) -> Result<u64, String> {
+    command_calls(server, "json.objkeys").await
+}
+
+/// 服务端 `INFO commandstats` 里一条命令的调用次数。valkey 把 JSON 命令写成大写，别家小写。
+async fn command_calls(server: &Server, name: &str) -> Result<u64, String> {
     let mut info = redis::cmd("INFO");
     info.arg("commandstats");
     let text = match server.raw(info).await? {
@@ -761,7 +786,7 @@ async fn objkeys_calls(server: &Server) -> Result<u64, String> {
         else {
             continue;
         };
-        if command.eq_ignore_ascii_case("json.objkeys") {
+        if command.eq_ignore_ascii_case(name) {
             return stats
                 .split(',')
                 .find_map(|stat| stat.strip_prefix("calls="))
@@ -989,6 +1014,29 @@ async fn reader_reads_the_tree(admin: &Server, reader: &Server, key: &str) -> Re
             "full value: {} bytes",
             full.text.unwrap_or_default().len()
         ));
+    }
+
+    // 文本视图：原文与预检。Stack 7.2 与 Dragonfly 上这个用户没有 JSON.DEBUG：内存读成空，请求不失败
+    let text = get_text(state, id, key, &[name("obj")])
+        .await
+        .map_err(|err| format!("text: {err:?}"))?;
+    if text.text.as_deref() != Some(r#"{"a":1,"b":"x"}"#) {
+        return Err(format!("text: {text:?}"));
+    }
+    for path in [vec![], vec![name("obj")]] {
+        get_text_budget(state, id, key, &path)
+            .await
+            .map_err(|err| format!("budget of {path:?}: {err:?}"))?;
+    }
+    // 只读会话的写入在后端就被拦下
+    let before = admin.cli(&format!("JSON.GET {key} $.obj")).await?;
+    match set_value(state, id, key, &[name("obj")], &json_input("{}")).await {
+        Err(AppError::ReadonlyWriteRejected(_)) => {}
+        other => return Err(format!("a read-only set: {other:?}")),
+    }
+    let after = admin.cli(&format!("JSON.GET {key} $.obj")).await?;
+    if format!("{before:?}") != format!("{after:?}") {
+        return Err(format!("the read-only set reached the server: {after:?}"));
     }
     Ok(())
 }
@@ -1365,6 +1413,700 @@ async fn large_strings_load_on_demand_and_binary_strings_stay_bytes() {
         let result = large_and_binary_strings(&server, &prefix).await;
         let doomed = [format!("{prefix}big"), format!("{prefix}binary")];
         let cleanup = delete_keys(&server.state, &server.id, &doomed).await;
+        let flavor = server.flavor;
+        server.close().await;
+        if let Err(err) = result {
+            failures.push(format!("{flavor:?}: {err}"));
+        }
+        if let Err(err) = cleanup {
+            failures.push(format!("{flavor:?}: cleanup failed: {err:?}"));
+        }
+    }
+    report(failures);
+}
+
+/* ── 文本视图与写回（doc/backend/json.md「文本」「写」）── */
+
+fn json_input(text: &str) -> JsonInput {
+    JsonInput::Json { base64: b64(text) }
+}
+
+fn string_input(bytes: &[u8]) -> JsonInput {
+    JsonInput::String { base64: b64(bytes) }
+}
+
+/// 服务端 `JSON.GET key <path>` 的原始回复字节。
+async fn raw_get(server: &Server, key: &str, path: &str) -> Result<Vec<u8>, String> {
+    let mut command = redis::cmd("JSON.GET");
+    command.arg(key).arg(path);
+    match server.raw(command).await? {
+        redis::Value::BulkString(bytes) => Ok(bytes),
+        other => Err(format!("JSON.GET {key} {path}: {other:?}")),
+    }
+}
+
+async fn pttl(server: &Server, key: &str) -> Result<i64, String> {
+    match server.cli(&format!("PTTL {key}")).await? {
+        RedisValue::Integer(ttl) => Ok(ttl),
+        other => Err(format!("PTTL: {other:?}")),
+    }
+}
+
+/// TTL 在 `PEXPIRE key 600000` 之后还在（留出测试本身的耗时）。
+async fn expect_ttl_kept(server: &Server, key: &str, what: &str) -> Result<(), String> {
+    let ttl = pttl(server, key).await?;
+    if (590_000..=600_000).contains(&ttl) {
+        Ok(())
+    } else {
+        Err(format!("{what}: PTTL is {ttl}"))
+    }
+}
+
+/// `redis.json_invalid` 的 (reason, line, column, name)。
+fn invalid_args(error: &AppError) -> (String, Option<i64>, Option<i64>, Option<String>) {
+    use tsubasa_redis_manager_lib::error::ErrorArg;
+    let payload = error.payload();
+    let int = |name: &str| match payload.args.get(name) {
+        Some(ErrorArg::Int(value)) => Some(*value),
+        _ => None,
+    };
+    let text = |name: &str| match payload.args.get(name) {
+        Some(ErrorArg::Text(value)) => Some(value.clone()),
+        _ => None,
+    };
+    (
+        text("reason").unwrap_or_default(),
+        int("line"),
+        int("column"),
+        text("name"),
+    )
+}
+
+async fn root_writes(server: &Server, prefix: &str) -> Result<(), String> {
+    let (state, id) = (&server.state, server.id.as_str());
+    let doc = format!("{prefix}doc");
+    let bare = format!("{prefix}bare");
+    let plain = format!("{prefix}plain");
+    let gone = format!("{prefix}gone");
+
+    // 根路径整份写回之后 TTL 还在（valkey-json 与 Dragonfly 的裸 JSON.SET $ 会清掉它）
+    server.json_set(&doc, b"$", br#"{"a":1}"#).await?;
+    server.cli(&format!("PEXPIRE {doc} 600000")).await?;
+    set_value(state, id, &doc, &[], &json_input(r#"{"b":[1,2]}"#))
+        .await
+        .map_err(|err| format!("root write: {err:?}"))?;
+    if raw_get(server, &doc, "$").await? != br#"[{"b":[1,2]}]"# {
+        return Err("the root write did not land".into());
+    }
+    expect_ttl_kept(server, &doc, "after a root write").await?;
+    // 没有 TTL 的不会凭空多出一个
+    server.json_set(&bare, b"$", b"[1]").await?;
+    set_value(state, id, &bare, &[], &json_input("[2]"))
+        .await
+        .map_err(|err| format!("root write without TTL: {err:?}"))?;
+    if pttl(server, &bare).await? != -1 {
+        return Err("a root write gave the key a TTL".into());
+    }
+
+    // key 已被换成 STRING：拒绝，STRING 原样不动（Dragonfly 的裸 JSON.SET $ 会把它覆盖成 JSON）
+    server.cli(&format!("SET {plain} untouched")).await?;
+    expect_code(
+        "root write over a string",
+        set_value(state, id, &plain, &[], &json_input("{}")).await,
+        "redis.json_key_changed",
+    )?;
+    let kind = server.cli(&format!("TYPE {plain}")).await?;
+    let value = server.cli(&format!("GET {plain}")).await?;
+    if !matches!(&kind, RedisValue::String(kind) if kind == "string")
+        || !matches!(&value, RedisValue::String(value) if value == "untouched")
+    {
+        return Err(format!("the string was touched: {kind:?} {value:?}"));
+    }
+    // key 不在了：不会被建出来
+    expect_code(
+        "root write to a missing key",
+        set_value(state, id, &gone, &[], &json_input("{}")).await,
+        "redis.json_key_changed",
+    )?;
+    if !matches!(
+        server.cli(&format!("EXISTS {gone}")).await?,
+        RedisValue::Integer(0)
+    ) {
+        return Err("a root write created a missing key".into());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn root_write_back_keeps_the_ttl_and_refuses_a_key_that_is_no_longer_json() {
+    let mut failures = Vec::new();
+    for server in open_servers().await {
+        let prefix = format!("json:e2e:root:{}:", uuid::Uuid::new_v4());
+        let result = root_writes(&server, &prefix).await;
+        let doomed: Vec<String> = ["doc", "bare", "plain", "gone"]
+            .iter()
+            .map(|suffix| format!("{prefix}{suffix}"))
+            .collect();
+        let cleanup = delete_keys(&server.state, &server.id, &doomed).await;
+        let flavor = server.flavor;
+        server.close().await;
+        if let Err(err) = result {
+            failures.push(format!("{flavor:?}: {err}"));
+        }
+        if let Err(err) = cleanup {
+            failures.push(format!("{flavor:?}: cleanup failed: {err:?}"));
+        }
+    }
+    report(failures);
+}
+
+async fn path_writes(server: &Server, key: &str) -> Result<(), String> {
+    let (state, id) = (&server.state, server.id.as_str());
+    let doc = r#"{"a":1,"o":{"s":"x"},"sq'":1,"@type":"t","nul\u0000":1,"bs\\":1}"#;
+    server.json_set(key, b"$", doc.as_bytes()).await?;
+    server.cli(&format!("PEXPIRE {key} 600000")).await?;
+
+    set_value(state, id, key, &[name("a")], &json_input("5"))
+        .await
+        .map_err(|err| format!("XX write: {err:?}"))?;
+    set_value(
+        state,
+        id,
+        key,
+        &[name("o"), name("s")],
+        &string_input("中文\"\n".as_bytes()),
+    )
+    .await
+    .map_err(|err| format!("string write: {err:?}"))?;
+    let a = get_node(state, id, key, &[name("a")])
+        .await
+        .map_err(|err| format!("read a: {err:?}"))?;
+    let s = get_node(state, id, key, &[name("o"), name("s")])
+        .await
+        .map_err(|err| format!("read o.s: {err:?}"))?;
+    if a != ok(number("5")) || s != ok(string("中文\"\n")) {
+        return Err(format!("written values read back as {a:?} {s:?}"));
+    }
+    // 子路径写不用脚本，TTL 照样在
+    expect_ttl_kept(server, key, "after path writes").await?;
+
+    // 没写进去：回读判因
+    let before = raw_get(server, key, "$").await?;
+    for (what, path) in [
+        ("a deleted path", vec![name("nope")]),
+        ("under a deleted path", vec![name("nope"), name("x")]),
+        ("under a number", vec![name("a"), name("b")]),
+    ] {
+        expect_code(
+            what,
+            set_value(state, id, key, &path, &json_input("1")).await,
+            "redis.json_path_missing",
+        )?;
+    }
+    // 首尾空白的名字不拼路径
+    expect_code(
+        "an edge-whitespace name",
+        set_value(state, id, key, &[name(" a")], &json_input("1")).await,
+        "redis.json_path_unaddressable",
+    )?;
+    // 有 `\` 的名字拼不得，什么都不发；服务端认不了的名字由回读的 JSON.TYPE 判出被拒
+    let rejected: &[&str] = match server.flavor {
+        Flavor::Dragonfly => &["@type", "sq'", "nul\0", "bs\\"],
+        Flavor::ValkeyBundle => &["nul\0", "bs\\"],
+        _ => &["bs\\"],
+    };
+    for field in rejected {
+        expect_code(
+            &format!("{field:?}"),
+            set_value(state, id, key, &[name(field)], &json_input("2")).await,
+            "redis.json_path_unaddressable",
+        )?;
+    }
+    if raw_get(server, key, "$").await? != before {
+        return Err("a failed write changed the document".into());
+    }
+    // 带单引号的名字用双引号写，不转义：Stack 7.2 的 JSON.SET 不解单引号里的 `\'`，转义写法会落到别的字段上
+    if server.flavor != Flavor::Dragonfly {
+        set_value(state, id, key, &[name("sq'")], &json_input("2"))
+            .await
+            .map_err(|err| format!("write under a ' name: {err:?}"))?;
+        let node = get_node(state, id, key, &[name("sq'")])
+            .await
+            .map_err(|err| format!("read under a ' name: {err:?}"))?;
+        if node != ok(number("2")) {
+            return Err(format!("the ' name reads back as {node:?}"));
+        }
+    }
+
+    // key 被换成 STRING、被删：json_key_changed，STRING 不动
+    server.cli(&format!("SET {key} plain")).await?;
+    expect_code(
+        "a string key",
+        set_value(state, id, key, &[name("a")], &json_input("1")).await,
+        "redis.json_key_changed",
+    )?;
+    if !matches!(server.cli(&format!("GET {key}")).await?, RedisValue::String(value) if value == "plain")
+    {
+        return Err("the string was touched".into());
+    }
+    server.cli(&format!("DEL {key}")).await?;
+    expect_code(
+        "a deleted key",
+        set_value(state, id, key, &[name("a")], &json_input("1")).await,
+        "redis.json_key_changed",
+    )
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn path_writes_keep_the_ttl_and_explain_what_was_not_written() {
+    let mut failures = Vec::new();
+    for server in open_servers().await {
+        let key = format!("json:e2e:write:{}", uuid::Uuid::new_v4());
+        let result = path_writes(&server, &key).await;
+        let cleanup = delete_keys(&server.state, &server.id, &[&key]).await;
+        let flavor = server.flavor;
+        server.close().await;
+        if let Err(err) = result {
+            failures.push(format!("{flavor:?}: {err}"));
+        }
+        if let Err(err) = cleanup {
+            failures.push(format!("{flavor:?}: cleanup failed: {err:?}"));
+        }
+    }
+    report(failures);
+}
+
+async fn text_round_trips(server: &Server, key: &str) -> Result<(), String> {
+    let (state, id) = (&server.state, server.id.as_str());
+    let doc = r#"{"big":123456789012345678901234567890,"one":1.0,"nz":-0.0,"exp":1E5,"arr":[1.0,-0.0,123456789012345678901234567890],"s":"中\u0001"}"#;
+    server.json_set(key, b"$", doc.as_bytes()).await?;
+    let before = raw_get(server, key, "$").await?;
+
+    // 根：取回的原文就是服务端那份（剥掉外层数组），原样写回后一个字节都不变
+    let text = get_text(state, id, key, &[])
+        .await
+        .map_err(|err| format!("root text: {err:?}"))?;
+    let text = text.text.ok_or("the root text is not UTF-8")?;
+    if format!("[{text}]").as_bytes() != before.as_slice() {
+        return Err(format!("root text {text} differs from JSON.GET"));
+    }
+    set_value(state, id, key, &[], &json_input(&text))
+        .await
+        .map_err(|err| format!("root write back: {err:?}"))?;
+    let after = raw_get(server, key, "$").await?;
+    if after != before {
+        return Err(format!(
+            "root round trip changed the text: {}",
+            String::from_utf8_lossy(&after)
+        ));
+    }
+    // 子树同理
+    let array = get_text(state, id, key, &[name("arr")])
+        .await
+        .map_err(|err| format!("subtree text: {err:?}"))?
+        .text
+        .ok_or("the subtree text is not UTF-8")?;
+    set_value(state, id, key, &[name("arr")], &json_input(&array))
+        .await
+        .map_err(|err| format!("subtree write back: {err:?}"))?;
+    if raw_get(server, key, "$").await? != before {
+        return Err("subtree round trip changed the text".into());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn text_round_trips_keep_number_literals() {
+    let mut failures = Vec::new();
+    for server in open_servers().await {
+        let key = format!("json:e2e:roundtrip:{}", uuid::Uuid::new_v4());
+        let result = text_round_trips(&server, &key).await;
+        let cleanup = delete_keys(&server.state, &server.id, &[&key]).await;
+        let flavor = server.flavor;
+        server.close().await;
+        if let Err(err) = result {
+            failures.push(format!("{flavor:?}: {err}"));
+        }
+        if let Err(err) = cleanup {
+            failures.push(format!("{flavor:?}: cleanup failed: {err:?}"));
+        }
+    }
+    report(failures);
+}
+
+async fn edits_through_the_parent(server: &Server, key: &str) -> Result<(), String> {
+    let (state, id) = (&server.state, server.id.as_str());
+    let doc = r#"{"meta":{"@type":"Person","a\u0000b":"x","ok":1}}"#;
+    server.json_set(key, b"$", doc.as_bytes()).await?;
+    server.cli(&format!("PEXPIRE {key} 600000")).await?;
+    // 这一家上按路径够不到的那个字段
+    let unreachable = match server.flavor {
+        Flavor::Dragonfly => Some("@type"),
+        Flavor::ValkeyBundle => Some("a\0b"),
+        _ => None,
+    };
+    if let Some(field) = unreachable {
+        expect_code(
+            &format!("{field:?} by path"),
+            get_node(state, id, key, &[name("meta"), name(field)]).await,
+            "redis.json_path_unaddressable",
+        )?;
+    }
+
+    // 经父节点的文本：读得到，改完整个父节点写回
+    let text = get_text(state, id, key, &[name("meta")])
+        .await
+        .map_err(|err| format!("parent text: {err:?}"))?
+        .text
+        .ok_or("the parent text is not UTF-8")?;
+    if !text.contains(r#""@type":"Person""#) || !text.contains(r#""a\u0000b":"x""#) {
+        return Err(format!("parent text: {text}"));
+    }
+    let edited = text
+        .replace(r#""@type":"Person""#, r#""@type":"Robot""#)
+        .replace(r#""a\u0000b":"x""#, r#""a\u0000b":"y""#);
+    set_value(state, id, key, &[name("meta")], &json_input(&edited))
+        .await
+        .map_err(|err| format!("parent write: {err:?}"))?;
+    let read_back = get_text(state, id, key, &[name("meta")])
+        .await
+        .map_err(|err| format!("read back: {err:?}"))?
+        .text;
+    if read_back.as_deref() != Some(edited.as_str()) {
+        return Err(format!("read back {read_back:?}, wrote {edited}"));
+    }
+    expect_ttl_kept(server, key, "after writing the parent").await
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn fields_that_paths_cannot_reach_are_edited_through_the_parent_text() {
+    let mut failures = Vec::new();
+    for server in open_servers().await {
+        let key = format!("json:e2e:parent:{}", uuid::Uuid::new_v4());
+        let result = edits_through_the_parent(&server, &key).await;
+        let cleanup = delete_keys(&server.state, &server.id, &[&key]).await;
+        let flavor = server.flavor;
+        server.close().await;
+        if let Err(err) = result {
+            failures.push(format!("{flavor:?}: {err}"));
+        }
+        if let Err(err) = cleanup {
+            failures.push(format!("{flavor:?}: cleanup failed: {err:?}"));
+        }
+    }
+    report(failures);
+}
+
+async fn invalid_text(server: &Server, key: &str) -> Result<(), String> {
+    let (state, id) = (&server.state, server.id.as_str());
+    server.json_set(key, b"$", br#"{"a":1,"o":{}}"#).await?;
+    let before = raw_get(server, key, "$").await?;
+    let sets = command_calls(server, "json.set").await?;
+    let evals = command_calls(server, "eval").await?;
+
+    type Expected = (&'static str, Option<i64>, Option<i64>, Option<&'static str>);
+    let cases: Vec<(Vec<JsonSegment>, JsonInput, Expected)> = vec![
+        (
+            vec![name("a")],
+            json_input(r#"{"x":1,"x":2}"#),
+            ("duplicateKey", Some(1), Some(8), Some("x")),
+        ),
+        // 嵌套层的重复键，指向第二次出现处
+        (
+            vec![name("o")],
+            json_input("{\"p\": {\n  \"y\": 1,\n  \"y\": 2}}"),
+            ("duplicateKey", Some(3), Some(3), Some("y")),
+        ),
+        // 根路径同样先校验
+        (
+            vec![],
+            json_input(r#"{"a":1,"a":2}"#),
+            ("duplicateKey", Some(1), Some(8), Some("a")),
+        ),
+        // 尾部多余的内容
+        (
+            vec![name("a")],
+            json_input(r#"{"b":1} 2"#),
+            ("syntax", Some(1), Some(9), None),
+        ),
+        // 空串
+        (vec![], json_input(""), ("syntax", Some(1), Some(1), None)),
+        // 字符串内容不是 UTF-8
+        (
+            vec![name("a")],
+            string_input(&[b'a', 0xff]),
+            ("notUtf8", None, None, None),
+        ),
+    ];
+    for (path, input, (reason, line, column, field)) in cases {
+        match set_value(state, id, key, &path, &input).await {
+            Err(err) if code_of(&err) == "redis.json_invalid" => {
+                let got = invalid_args(&err);
+                let want = (reason.to_string(), line, column, field.map(str::to_string));
+                if got != want {
+                    return Err(format!("{input:?}: {got:?}, expected {want:?}"));
+                }
+            }
+            other => return Err(format!("{input:?} was not rejected: {other:?}")),
+        }
+    }
+    // 服务端没收到写入：值没变，JSON.SET 与 EVAL 的调用次数也没变
+    if raw_get(server, key, "$").await? != before {
+        return Err("the document changed".into());
+    }
+    let (sets_after, evals_after) = (
+        command_calls(server, "json.set").await?,
+        command_calls(server, "eval").await?,
+    );
+    if sets_after != sets || evals_after != evals {
+        return Err(format!(
+            "writes reached the server: JSON.SET {sets} -> {sets_after}, EVAL {evals} -> {evals_after}"
+        ));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn invalid_text_is_rejected_before_anything_is_sent() {
+    let mut failures = Vec::new();
+    for server in open_servers().await {
+        let key = format!("json:e2e:invalid:{}", uuid::Uuid::new_v4());
+        let result = invalid_text(&server, &key).await;
+        let cleanup = delete_keys(&server.state, &server.id, &[&key]).await;
+        let flavor = server.flavor;
+        server.close().await;
+        if let Err(err) = result {
+            failures.push(format!("{flavor:?}: {err}"));
+        }
+        if let Err(err) = cleanup {
+            failures.push(format!("{flavor:?}: cleanup failed: {err:?}"));
+        }
+    }
+    report(failures);
+}
+
+async fn budgets_and_text_size(server: &Server, prefix: &str) -> Result<(), String> {
+    let (state, id) = (&server.state, server.id.as_str());
+    let limit = 8 * 1024 * 1024_u64;
+    let big = format!("{prefix}big");
+    let small = format!("{prefix}small");
+
+    // 50 万个负浮点数：文本 9 MB 多，超过上限。Redis 8 把数字数组按 2 的幂容量紧凑存储（每项 8 字节），
+    // 50 万项占 2^19 个槽，MEMORY USAGE 约 4 MB
+    let mut doc = String::from("[");
+    for i in 0..500_000 {
+        if i > 0 {
+            doc.push(',');
+        }
+        let _ = write!(doc, "{}", -(f64::from(i) / 7.0 + 0.1));
+    }
+    doc.push(']');
+    server.json_set(&big, b"$", doc.as_bytes()).await?;
+    let text_bytes = raw_get(server, &big, "$").await?.len() as u64 - 2;
+    if text_bytes <= limit {
+        return Err(format!(
+            "the test document is only {text_bytes} bytes of text"
+        ));
+    }
+
+    let meta = get_key_meta(state, id, &big)
+        .await
+        .map_err(|err| format!("meta: {err:?}"))?;
+    let json = meta.json.ok_or("no json meta")?;
+    let budget = get_text_budget(state, id, &big, &[])
+        .await
+        .map_err(|err| format!("budget: {err:?}"))?;
+    // 根的预检就是元信息里那一份（同一个 MEMORY USAGE）
+    if json.default_view != JsonView::Tree || budget.memory.is_none() || budget.limit != limit {
+        return Err(format!("big document: {json:?} / {budget:?}"));
+    }
+    if budget.blocked != budget.memory.is_some_and(|memory| memory > limit) {
+        return Err(format!("blocked disagrees with memory: {budget:?}"));
+    }
+    // Redis 8 的内存不到文本的一半（Dragonfly 也略小于文本）：预检放行，只有取回之后的复核挡得住
+    if server.flavor == Flavor::Redis8 && budget.blocked {
+        return Err(format!(
+            "Redis 8 should not block on memory: {budget:?}, text {text_bytes}"
+        ));
+    }
+    match get_text(state, id, &big, &[]).await {
+        Err(err) if code_of(&err) == "redis.json_text_too_large" => {}
+        other => {
+            return Err(format!(
+                "text over the limit: {:?}",
+                other.map(|text| text.text.map(|text| text.len()))
+            ))
+        }
+    }
+
+    // 小文档：默认文本视图；子树的预检
+    server
+        .json_set(&small, b"$", br#"{"o":{"a":[1,2,3]},"n":1,"@type":"t"}"#)
+        .await?;
+    let meta = get_key_meta(state, id, &small)
+        .await
+        .map_err(|err| format!("small meta: {err:?}"))?;
+    let json = meta.json.ok_or("no json meta")?;
+    if json.default_view != JsonView::Text || json.text.blocked {
+        return Err(format!("small document: {json:?}"));
+    }
+    let object = get_text_budget(state, id, &small, &[name("o")])
+        .await
+        .map_err(|err| format!("object budget: {err:?}"))?;
+    if !object.memory.is_some_and(|memory| memory > 0) || object.blocked {
+        return Err(format!("object budget: {object:?}"));
+    }
+    // Dragonfly 的 JSON.DEBUG MEMORY 对标量回 0：读成拿不到
+    let scalar = get_text_budget(state, id, &small, &[name("n")])
+        .await
+        .map_err(|err| format!("scalar budget: {err:?}"))?;
+    if scalar.memory.is_none() != (server.flavor == Flavor::Dragonfly) {
+        return Err(format!("scalar budget: {scalar:?}"));
+    }
+    expect_code(
+        "budget of a missing path",
+        get_text_budget(state, id, &small, &[name("nope")]).await,
+        "redis.json_path_missing",
+    )?;
+    let at_type = get_text_budget(state, id, &small, &[name("@type")]).await;
+    if server.flavor == Flavor::Dragonfly {
+        expect_code("@type budget", at_type, "redis.json_path_unaddressable")?;
+    } else if let Err(err) = at_type {
+        return Err(format!("@type budget: {err:?}"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn text_budgets_and_the_text_size_limit() {
+    let mut failures = Vec::new();
+    for server in open_servers().await {
+        let prefix = format!("json:e2e:budget:{}:", uuid::Uuid::new_v4());
+        let result = budgets_and_text_size(&server, &prefix).await;
+        let doomed = [format!("{prefix}big"), format!("{prefix}small")];
+        let cleanup = delete_keys(&server.state, &server.id, &doomed).await;
+        let flavor = server.flavor;
+        server.close().await;
+        if let Err(err) = result {
+            failures.push(format!("{flavor:?}: {err}"));
+        }
+        if let Err(err) = cleanup {
+            failures.push(format!("{flavor:?}: cleanup failed: {err:?}"));
+        }
+    }
+    report(failures);
+}
+
+/// 整份文档：字段名 → 值。
+async fn document(
+    server: &Server,
+    key: &str,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let raw = raw_get(server, key, "$").await?;
+    let mut docs: Vec<serde_json::Map<String, serde_json::Value>> =
+        serde_json::from_slice(&raw).map_err(|err| format!("document: {err}"))?;
+    docs.pop().ok_or_else(|| "no document".to_string())
+}
+
+async fn field_name_writes(server: &Server, key: &str) -> Result<(), String> {
+    let (state, id) = (&server.state, server.id.as_str());
+    let matrix = name_matrix();
+    let mut doc = String::from("{");
+    for (i, (name, json, _)) in matrix.iter().enumerate() {
+        if i > 0 {
+            doc.push(',');
+        }
+        doc.push_str(&serde_json::to_string(name).unwrap());
+        doc.push(':');
+        doc.push_str(json);
+    }
+    doc.push('}');
+    server.json_set(key, b"$", doc.as_bytes()).await?;
+
+    let mut failures = Vec::new();
+    for (i, (field, ..)) in matrix.iter().enumerate() {
+        let before = raw_get(server, key, "$").await?;
+        let sentinel = format!("W{i}");
+        let result = set_value(
+            state,
+            id,
+            key,
+            &[name(field)],
+            &json_input(&format!("\"{sentinel}\"")),
+        )
+        .await;
+        let wrote = match &result {
+            Ok(()) => true,
+            Err(err)
+                if matches!(
+                    code_of(err).as_str(),
+                    "redis.json_path_unaddressable" | "redis.json_not_written"
+                ) =>
+            {
+                false
+            }
+            Err(err) => {
+                failures.push(format!("{field:?}: {err:?}"));
+                continue;
+            }
+        };
+        if wrote {
+            // 只有目标变成了哨兵值，其余每个字段原样
+            let (old, new) = (
+                serde_json::from_slice::<Vec<serde_json::Map<String, serde_json::Value>>>(&before)
+                    .map_err(|err| err.to_string())?
+                    .pop()
+                    .unwrap_or_default(),
+                document(server, key).await?,
+            );
+            let mut changed: Vec<&String> = new
+                .iter()
+                .filter(|(name, value)| old.get(*name) != Some(*value))
+                .map(|(name, _)| name)
+                .collect();
+            changed.extend(old.keys().filter(|name| !new.contains_key(*name)));
+            if changed != [field] || new.get(field) != Some(&serde_json::json!(sentinel)) {
+                failures.push(format!("{field:?} was written as {changed:?}"));
+            }
+        } else if raw_get(server, key, "$").await? != before {
+            failures.push(format!("{field:?}: a refused write changed the document"));
+        }
+        if let Some(expected) = must_read(server.flavor, field) {
+            if wrote != expected {
+                failures.push(format!(
+                    "{field:?}: written {wrote}, expected {expected} ({result:?})"
+                ));
+            }
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n  "))
+    }
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn field_names_are_written_to_the_right_field_or_refused() {
+    let mut failures = Vec::new();
+    for server in open_servers().await {
+        let key = format!("json:e2e:namewrites:{}", uuid::Uuid::new_v4());
+        let result = field_name_writes(&server, &key).await;
+        let cleanup = delete_keys(&server.state, &server.id, &[&key]).await;
         let flavor = server.flavor;
         server.close().await;
         if let Err(err) = result {

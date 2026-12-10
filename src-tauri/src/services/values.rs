@@ -220,7 +220,7 @@ pub struct StreamPendingQuery {
 /// 不是为了好看：Redis 的值是任意字节，而 JSON 字符串装不下非 UTF-8 序列。
 /// 用文本传参会让"把一个 gzip 值原样写回去"这件事从一开始就不可能。
 /// 保留 TTL 的写法都走不通时的拒绝。cause 是 `scripting` 为什么不可用，前端把它接在句子后面。
-fn keep_ttl_refusal(code: ErrorCode, scripting: Capability) -> AppError {
+pub(crate) fn keep_ttl_refusal(code: ErrorCode, scripting: Capability) -> AppError {
     let cause = AppError::CapabilityUnsupported {
         capability: CapabilityId::Scripting,
         reason: Some(scripting.reason),

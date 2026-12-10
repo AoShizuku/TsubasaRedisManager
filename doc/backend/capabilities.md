@@ -1,6 +1,6 @@
 # 服务端能力
 
-覆盖：`src-tauri/src/services/capabilities.rs`、`src-tauri/src/services/connection.rs`（`probe_server`）、`src-tauri/src/state.rs`（`RedisSessionRuntime.capabilities`、`capability_sink`）、`src-tauri/src/error.rs`（`PermissionDenied`、`CapabilityUnsupported`、`AppError::classify`）、`src-tauri/src/services/values.rs`（`set_string_value`、`get_hash_entries`、`set_hash_field`、`set_hash_field_ttl`、`rename_hash_field`、`stream_trim`、`get_stream_pending`、`stream_autoclaim`、`stream_nack`、`stream_ack_delete`、`stream_delete_ex`）、`src/lib/capabilities.ts`、`src/i18n/*/capabilities.ts`、`src/stores/sessions.ts`（`applyCapabilityChange`）、`src/api/events.ts`（`onCapabilityChange`）、`src-tauri/tests/redis_capabilities.rs`、`src-tauri/tests/redis_hash_save.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_stream_groups.rs`
+覆盖：`src-tauri/src/services/capabilities.rs`、`src-tauri/src/services/connection.rs`（`probe_server`）、`src-tauri/src/state.rs`（`RedisSessionRuntime.capabilities`、`capability_sink`）、`src-tauri/src/error.rs`（`PermissionDenied`、`CapabilityUnsupported`、`AppError::classify`）、`src-tauri/src/services/values.rs`（`set_string_value`、`get_hash_entries`、`set_hash_field`、`set_hash_field_ttl`、`rename_hash_field`、`stream_trim`、`get_stream_pending`、`stream_autoclaim`、`stream_nack`、`stream_ack_delete`、`stream_delete_ex`、`keep_ttl_refusal`）、`src-tauri/src/services/json.rs`（`set_value` 的根路径写回）、`src/lib/capabilities.ts`、`src/i18n/*/capabilities.ts`、`src/stores/sessions.ts`（`applyCapabilityChange`）、`src/api/events.ts`（`onCapabilityChange`）、`src-tauri/tests/redis_capabilities.rs`、`src-tauri/tests/redis_hash_save.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_stream_groups.rs`
 
 一条规矩：**能力不足要在界面上说，不要等用户点下去才报错。** 要说得出，就得先知道服务端会什么。
 这里定的是：能力从哪里来、几种状态、未知时怎么办、权限算不算能力。
@@ -95,7 +95,7 @@ unknown 的四种再按 `usable` 接上「照常尝试，服务端不支持时�
 - `expireConditions` 未知时禁用：挡住的代价只是少一个选项。
 - `setKeepTtl` 未知时允许：它是 STRING 保存的基础路径，服务端不认 `KEEPTTL` 时报语法错误，
   不会静默清掉 TTL（并且会触发运行时降级）。
-- `scripting` 未知时允许：新建、克隆、List 按下标删除都靠脚本，被拒时 `EVAL` 会大声报错。
+- `scripting` 未知时允许：新建、克隆、List 按下标删除、JSON 根路径写回都靠脚本，被拒时 `EVAL` 会大声报错。
 - `xtrimMinId` 未知时允许：不认 `MINID` 的服务端对整条 `XTRIM` 报语法错误，不会把阈值当成别的东西静默删错
   （并且会触发运行时降级）。
 - `hashFieldTtl` 未知时禁用：`usable` 只决定字段 TTL 的操作给不给用（TTL 列、设置与移除、新增字段带过期时间），
@@ -142,6 +142,7 @@ unknown 的四种再按 `usable` 接上「照常尝试，服务端不支持时�
 |---|---|---|
 | `expireConditions` | `start_batch_ttl_task`（带条件时，试算也拦） | `BatchTtlDialog` 条件区置灰，提示用 `reason` |
 | `scripting` | `create_key`、`delete_list_item`、克隆的 `prepare`（源与目标） | `KeyWriteDialog` 横幅与提交按钮；`ListViewer` 删除按钮，原因写在工具条下面 |
+| `scripting`（JSON 根路径写回） | `json::set_value` 的 `path` 为空时：不可用报 `redis.json_root_write_unavailable`（`cause` 是能力错误，同「STRING 保存」的拒绝口径），脚本的结果包 `guard`。见 [json](json.md)「根路径写回走脚本」 | JSON 文本视图的保存；树上的按路径写不受影响 |
 | `setKeepTtl` | `set_string_value`，见下一节 | `StringViewer` 保存按钮（仅在它与 `scripting` 都不可用时置灰），原因写在工具条下面 |
 | `xtrimMinId` | `stream_trim`（仅 `MinId`） | `StreamTrimDialog`「删除早于」选项置灰，提示用 `reason` |
 | `xautoclaim` | `stream_autoclaim`，每一轮的结果包 `guard`。见 [ipc-contract](ipc-contract.md)「Stream 恢复」 | 组详情头的「认领闲置消息…」，原因写在详情头下面 |
@@ -167,7 +168,8 @@ unknown 的四种再按 `usable` 接上「照常尝试，服务端不支持时�
 `DELETE_LIST_ITEM_SCRIPT` 不拆成 `LSET` + `LREM` 的理由。如果 `scripting` 也不可用，明确拒绝保存并说明原因——
 **绝不退回裸 `SET` 悄悄清掉 TTL。** 拒绝是 `redis.string_keep_ttl_unavailable`，`cause` 是 `scripting` 的能力错误
 （它为什么不可用），前端接在句子后面。Hash 的三种拒绝同理：`redis.hash_keep_ttl_unavailable`（保存）、
-`redis.hash_rename_unavailable`（改名）、`redis.hash_ttl_write_unavailable`（新增字段带过期时间）。
+`redis.hash_rename_unavailable`（改名）、`redis.hash_ttl_write_unavailable`（新增字段带过期时间）；JSON 根路径写回是
+`redis.json_root_write_unavailable`（见 [json](json.md)「根路径写回走脚本」）。
 
 ## Hash 保存
 

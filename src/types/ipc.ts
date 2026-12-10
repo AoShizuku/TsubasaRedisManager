@@ -162,6 +162,16 @@ export interface ErrorArgsByCode {
   'redis.json_node_changed': NoArgs
   'redis.json_path_unaddressable': NoArgs
   'redis.json_keys_too_large': { limitMib: number }
+  'redis.json_text_too_large': { limitMib: number }
+  /**
+   * `line` 从 1 起（按 `\n` 分行）；`column` 是行内的 UTF-8 **字节**序号，从 1 起（serde_json 的口径），
+   * 前端换算成编辑器的列。`duplicateKey` 时 `name` 是重复的键，位置指向它第二次出现处
+   */
+  'redis.json_invalid': { reason: JsonInvalidReason; line?: number; column?: number; name?: string }
+  /** 写入没有生效（回 nil、或回了不是语法拒绝的错误），回读也判不出原因。detail 是服务端的原始回复 */
+  'redis.json_not_written': NoArgs
+  /** `scripting` 不可用，不能整份写回根路径。cause 是能力错误 */
+  'redis.json_root_write_unavailable': NoArgs
 
   /* 格式化器：detail 是系统调用的原文或出问题的命令、路径 */
   'formatter.command_missing': NoArgs
@@ -579,6 +589,26 @@ export interface HllMeta {
 export interface JsonMeta {
   /** 根节点的种类 */
   root: JsonKind
+  /**
+   * 打开时默认用哪种视图：`memory` 拿得到且不超过 STRING 自动打开时的搬运预算 → `text`；
+   * 否则（含 `MEMORY` 被挡、改名）→ `tree`。宁可多点一下，也不在大文档上整份 `GET`。
+   */
+  defaultView: 'text' | 'tree'
+  /** 根节点「以文本打开」的预检，用元信息已经取到的 `MEMORY USAGE` 算，不多发命令 */
+  text: JsonTextBudget
+}
+
+/**
+ * 「以文本打开 / 编辑」的预检。`memory` 是估计值（根是 `MEMORY USAGE`，子树是 `JSON.DEBUG MEMORY`），
+ * 拿不到为 null（被 ACL 挡掉、改名；回 0 也视同拿不到——Dragonfly 对标量节点的 `JSON.DEBUG MEMORY` 回 0）。
+ * 这一道偏保守，只用来不白搬一次大文档；权威的是取回之后按文本字节的复核（`redis.json_text_too_large`）。
+ */
+export interface JsonTextBudget {
+  memory: number | null
+  /** 文本的上限字节数 */
+  limit: number
+  /** `memory` 非空且超过 `limit`：入口置灰并写明原因，不发 `GET` */
+  blocked: boolean
 }
 
 /**
@@ -633,6 +663,15 @@ export type JsonObjectKeys =
    * 两个门槛是后端常量，前端只按这里出入口。
    */
   | { status: 'tooWide'; len: number; canForce: boolean }
+
+/**
+ * 写入的值。`json`：用户的 JSON 文本（UTF-8 字节的 base64），后端校验后**原样发送**，不重新序列化；
+ * `string`：字符串内容的字节（base64），后端编码成 JSON 字符串字面量。
+ */
+export type JsonInput = { kind: 'json'; base64: string } | { kind: 'string'; base64: string }
+
+/** `redis.json_invalid` 的原因：不是单个 JSON 值 / 有重复键 / 字符串内容不是 UTF-8。 */
+export type JsonInvalidReason = 'syntax' | 'duplicateKey' | 'notUtf8'
 
 export interface JsonArrayWindow {
   /** 当前的 `ARRLEN`：和展开时可能不同（别处增删过） */

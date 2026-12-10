@@ -495,6 +495,43 @@ pub async fn redis_json_array_window(
     json::get_array_window(state.inner(), &connection_id, &key, &path, start, count).await
 }
 
+/// 节点「以文本打开 / 编辑」的预检。
+#[tauri::command]
+pub async fn redis_json_text_budget(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key_base64: String,
+    path: Vec<json::JsonSegment>,
+) -> AppResult<crate::models::JsonTextBudget> {
+    let key = decode_key(&key_base64)?;
+    json::get_text_budget(state.inner(), &connection_id, &key, &path).await
+}
+
+/// 节点的 JSON 原文，不截断：超过上限报 `redis.json_text_too_large`。
+#[tauri::command]
+pub async fn redis_json_get_text(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key_base64: String,
+    path: Vec<json::JsonSegment>,
+) -> AppResult<RedisText> {
+    let key = decode_key(&key_base64)?;
+    json::get_text(state.inner(), &connection_id, &key, &path).await
+}
+
+/// 写一个节点。`path` 为空是整份写回根路径（脚本，保留 TTL）；其余是 `JSON.SET … XX`。
+#[tauri::command]
+pub async fn redis_json_set(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key_base64: String,
+    path: Vec<json::JsonSegment>,
+    input: json::JsonInput,
+) -> AppResult<()> {
+    let key = decode_key(&key_base64)?;
+    json::set_value(state.inner(), &connection_id, &key, &path, &input).await
+}
+
 /// 面包屑与「复制路径」的路径文本。不连服务端。
 #[tauri::command]
 pub fn redis_json_display_path(path: Vec<json::JsonSegment>) -> AppResult<String> {

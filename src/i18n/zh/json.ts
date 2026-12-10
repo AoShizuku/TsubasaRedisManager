@@ -1,7 +1,7 @@
 import { count } from '../helpers'
 
 /**
- * JSON 查看器：树的行、宽对象、本地筛选、面包屑、值抽屉。
+ * JSON 查看器：两种视图、树的行、宽对象、本地筛选、面包屑、值抽屉、文本视图与「以文本编辑」。
  * 节点种类（object / array / string / number / boolean / null）是 JSON 的词，不翻译，不在这里。
  */
 export default {
@@ -54,6 +54,49 @@ export default {
   filter: {
     placeholder: (n: number) => `在 ${count(n)} 个字段名中筛选`,
     matched: (n: number, total: number) => `匹配 ${count(n)} / ${count(total)}`,
+  },
+
+  /** 「文本 / 树」视图切换 */
+  view: {
+    text: '文本',
+    tree: '树',
+    /** 根的估计大小超过以文本打开的上限：「文本」置灰的原因 */
+    textBlocked: (memory: string, limit: string) => `文档约 ${memory}，超过以文本打开的上限 ${limit}，请在树里查看`,
+    textUnavailable: (reason: string) => `「文本」不可用：${reason}`,
+  },
+
+  /** 文本视图（整份文档）与「以文本编辑」共用 */
+  text: {
+    saveRootTitle: '整份写回：保留 key 原有的过期时间',
+    binaryTitle: '文档里有不是 UTF-8 的字符串，不能照这份文本保存',
+    binaryBanner:
+      '文档里有不是 UTF-8 的字符串，显示时换成了 �。照这份文本保存会把它们改掉，所以只读；要改请在树上按节点改。',
+    staleDraft: '这份文档刚在树上改过，编辑器里的草稿基于改之前的内容：保存会用它整份覆盖。',
+    discardTitle: '放弃未保存的改动？',
+    discardBody: '编辑器里的改动还没有保存，重新读取会丢掉它们。',
+    discard: '放弃改动',
+    keyMissing: (name: string) => `在文本里没有找到字段 ${name}`,
+    /** 保存时 key 已不在：草稿还留在编辑器里 */
+    keyGone: '这个 Key 已不存在，或已不是 JSON：改动没有保存。可以先复制草稿，再重新检查这个 Key。',
+    copyDraft: '复制草稿',
+    draftCopied: '已复制草稿',
+    recheckKey: '重新检查 Key',
+    openTree: '在树里查看',
+  },
+
+  /** 树上的「以文本编辑」：子节点开对话框，无法按路径访问的字段打开父节点 */
+  edit: {
+    menu: '以文本编辑…',
+    menuReadonly: '以文本查看…',
+    inParent: '在父节点的文本中编辑…',
+    inParentReadonly: '在父节点的文本中查看…',
+    title: '以文本编辑',
+    titleReadonly: '以文本查看',
+    checking: '正在检查大小…',
+    blocked: (memory: string, limit: string) => `这个节点约 ${memory}，超过以文本打开的上限 ${limit}，请在树里逐个节点查看`,
+    unreachable: '这个字段的名字不能拼成路径，它的父节点又超过以文本打开的上限：在这个服务端上无法访问它。',
+    note: '只写这一个节点，key 原有的过期时间不变。',
+    discardBody: '编辑器里的改动还没有保存，关掉对话框会丢掉它们。',
   },
 
   /** 值抽屉 */

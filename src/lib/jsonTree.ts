@@ -95,6 +95,21 @@ export interface JsonNodeRef {
 
 export const ROOT_REF: JsonNodeRef = { key: ROOT_KEY, parentKey: null, childId: null, path: [], trail: [] }
 
+/**
+ * 「以文本编辑」的目标：打开哪个节点的文本，打开后把光标放到哪个字段的键上。
+ * 无法按路径访问的字段走它的父节点（`focusName` 是这个字段的名字），见 doc/frontend/json-viewer.md「无法按路径访问的节点」。
+ */
+export interface JsonEditTarget {
+  ref: JsonNodeRef
+  focusName: RedisText | null
+}
+
+/** 一个容器节点自己的引用（容器状态里多出来的字段不带出去）。 */
+export function refOfContainer(container: JsonNodeRef): JsonNodeRef {
+  const { key, parentKey, childId, path, trail } = container
+  return { key, parentKey, childId, path, trail }
+}
+
 export function childRef(parent: JsonNodeRef, step: JsonStep): JsonNodeRef {
   let key: string
   let childId: ChildId | number

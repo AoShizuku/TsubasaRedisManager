@@ -11,17 +11,20 @@ use base64::{engine::general_purpose, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
+use super::json_input;
+pub use super::json_input::JsonInput;
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::models::{JsonKind, RedisText};
-use crate::services::connection::session_runtime;
+use crate::models::{JsonKind, JsonTextBudget, RedisText};
+use crate::services::capabilities::{self, CapabilityId};
+use crate::services::connection::{session_runtime, writable_runtime};
 use crate::services::executor::{PipelineTarget, RedisExecutor};
 use crate::services::key_type;
 use crate::services::redis_values::{
     decode_key, optional_bytes, optional_value, single_path_match, text_from_bytes,
     text_from_bytes_limited,
 };
-use crate::services::values::{FULL_VALUE_LIMIT, MEMBER_VALUE_LIMIT};
-use crate::state::AppState;
+use crate::services::values::{keep_ttl_refusal, FULL_VALUE_LIMIT, MEMBER_VALUE_LIMIT};
+use crate::state::{AppState, RedisSessionRuntime};
 
 /// 对象的字段数不超过它，展开时直接 `JSON.OBJKEYS`。
 ///
@@ -98,7 +101,7 @@ pub enum JsonEntry {
     Missing,
     /// 两批读取之间被改过：不显示错配的值，给刷新。口径见 `classify` 与 `read_fetched`
     Stale,
-    /// 这条路径用不了：服务端拒绝了它，或者名字首尾是空白（`trimmed_by_parsers`）
+    /// 这条路径用不了：服务端拒绝了它，或者名字拼不得（`name_quote`）
     Unaddressable,
 }
 
@@ -150,22 +153,25 @@ fn decode_path(path: &[JsonSegment]) -> AppResult<Vec<Segment>> {
         .collect()
 }
 
-/// 段数组 → JSONPath（字节）。**拼接规则只有这一份。**
-///
-/// 字段名一律写成「括号 + 单引号」，只转义 `\` 和 `'`，其余字节原样放（`$['a.b']`）：
-/// 双引号写法在 valkey-json 上按 JSON 转义解释，原样放的控制字符会静默落空；点号写法 RedisJSON 连中文名都认不了。
-/// 名字按原始字节发，不要求是 UTF-8。下标写成 `[n]`。
-fn json_path(path: &[Segment]) -> Vec<u8> {
+/// 段数组 → JSONPath（字节）。**拼接规则只有这一份**，读写所有命令都用它。路上有拼不得的名字时是 `None`
+/// （`name_quote`），这个节点「无法按路径访问」。名字按原始字节发，不要求是 UTF-8。下标写成 `[n]`。
+fn json_path(path: &[Segment]) -> Option<Vec<u8>> {
     let mut out = vec![b'$'];
     for segment in path {
-        push_segment(&mut out, segment);
+        push_segment(&mut out, segment)?;
     }
-    out
+    Some(out)
 }
 
-fn child_path(parent: &[u8], segment: &Segment) -> Vec<u8> {
+fn child_path(parent: &[u8], name: &[u8]) -> Option<Vec<u8>> {
     let mut out = parent.to_vec();
-    push_segment(&mut out, segment);
+    push_segment(&mut out, &Segment::Name(name.to_vec()))?;
+    Some(out)
+}
+
+fn index_path(parent: &[u8], index: u64) -> Vec<u8> {
+    let mut out = parent.to_vec();
+    out.extend_from_slice(format!("[{index}]").as_bytes());
     out
 }
 
@@ -176,24 +182,51 @@ fn slice_path(parent: &[u8], start: u64, end: u64) -> Vec<u8> {
     out
 }
 
-fn push_segment(out: &mut Vec<u8>, segment: &Segment) {
+fn push_segment(out: &mut Vec<u8>, segment: &Segment) -> Option<()> {
     match segment {
         Segment::Name(name) => {
-            out.extend_from_slice(b"['");
-            for &byte in name {
-                if byte == b'\\' || byte == b'\'' {
-                    out.push(b'\\');
-                }
-                out.push(byte);
-            }
-            out.extend_from_slice(b"']");
+            let quote = name_quote(name)?;
+            out.extend_from_slice(&[b'[', quote]);
+            out.extend_from_slice(name);
+            out.extend_from_slice(&[quote, b']']);
         }
         Segment::Index(index) => out.extend_from_slice(format!("[{index}]").as_bytes()),
     }
+    Some(())
 }
 
-/// 面包屑与「复制路径」的文本：名字是 ASCII 标识符写 `.name`，否则写 `['…']`（转义同 `json_path`），
-/// 下标 `[n]`，根 `$`。只给人看、给人复制，不拿它发命令；非 UTF-8 的字节显示成 U+FFFD。
+/// 字段名在路径里用哪种引号括起来；`None` 是拼不得。**引号里不转义任何字符。**
+///
+/// 不转义，是因为同一个服务端上不同命令对转义的解释不一样：Stack 7.2 的 `JSON.GET` / `JSON.TYPE` 会解掉单引号里的
+/// `\'` 与 `\\`，`JSON.SET`、长度命令、`OBJKEYS`、`JSON.DEBUG` 却按字面找——`$['sq\'']` 读的是 `sq'`，写的却是 `sq\'`，
+/// 有这个字段就静默写到它身上、读到它的长度与名单。没有转义，每条命令看到的就是同一个名字。
+///
+/// | 名字 | 写法 |
+/// |---|---|
+/// | 没有 `'`（也没有 `\`） | `$['…']`，原样 |
+/// | 有 `'`，没有 `"`、`\`、控制字符 | `$["…"]`，原样 |
+/// | 有 `\`；`'` 与 `"` 都有；有 `'` 又有控制字符；首尾是空白（`trimmed_by_parsers`） | 拼不得 |
+///
+/// 有 `'` 的名字放不进单引号（不转义就会提前结束），改用双引号；双引号在 valkey-json 上按 JSON 字符串解释，
+/// 原样放的控制字符（U+0000–U+001F）不合法，读回 `[]`、写报 `SYNTAXERR`，所以不用。`\` 在两种引号里都是转义符，
+/// 不转义就放不进去。实测（全部码点放在名字开头、中间、结尾，配上同名诱饵）：按这张表拼出的路径，读写在四家上
+/// 都不会落到别的字段上，最坏是看得出来的拒绝（Dragonfly 认不了带 `'` 的名字）。拼不得的节点经父节点的文本读写。
+fn name_quote(name: &[u8]) -> Option<u8> {
+    if trimmed_by_parsers(name) || name.contains(&b'\\') {
+        return None;
+    }
+    if !name.contains(&b'\'') {
+        return Some(b'\'');
+    }
+    if name.contains(&b'"') || name.iter().any(|byte| *byte < 0x20) {
+        return None;
+    }
+    Some(b'"')
+}
+
+/// 面包屑与「复制路径」的文本：名字是 ASCII 标识符写 `.name`，否则写 `['…']`（转义 `\` 与 `'`），
+/// 下标 `[n]`，根 `$`。只给人看、给人复制，**不拿它发命令**（发命令的拼法是 `json_path`，不转义）；
+/// 非 UTF-8 的字节显示成 U+FFFD。
 pub fn display_path(path: &[JsonSegment]) -> AppResult<String> {
     Ok(display(&decode_path(path)?))
 }
@@ -234,9 +267,9 @@ fn is_identifier(name: &[u8]) -> bool {
     }
 }
 
-/// 名字首尾是空白字符：**不拿它拼路径**，这一格直接是 `unaddressable`。
+/// 名字首尾是空白字符：**不拿它拼路径**，这一格直接是 `unaddressable`（`name_quote`）。
 ///
-/// 这是唯一一条不等服务端回复的判断，因为服务端的回复在这里不可信：有的实现解析路径时把引号里的首尾空白修剪掉，
+/// 服务端的回复在这里不可信：有的实现解析路径时把引号里的首尾空白修剪掉，
 /// 按修剪后的名字去找 —— 找到的是另一个字段（`$[' ab']` 读到 `ab` 的值），写入也一样落到那个字段上，都不报错。
 ///
 /// 实测范围：U+0000–U+FFFF 全部码点（除代理项），加上 U+E0000–E007F、U+E0100–E01EF、U+1D173–1D17A、U+1BCA0–1BCA3
@@ -268,14 +301,6 @@ fn last_char(bytes: &[u8]) -> Option<char> {
     })
 }
 
-/// 路径上每一段都能拿来拼。
-fn path_is_usable(path: &[Segment]) -> bool {
-    path.iter().all(|segment| match segment {
-        Segment::Name(name) => !trimmed_by_parsers(name),
-        Segment::Index(_) => true,
-    })
-}
-
 /* ── 回复 ─────────────────────────────────────────────── */
 
 fn fault(code: ErrorCode) -> AppError {
@@ -290,7 +315,8 @@ fn unexpected(command: &str, value: &redis::Value) -> AppError {
 /// 这样就不用去解析各家三种「类型不对」的错误文本。
 struct Batch {
     pipe: redis::Pipeline,
-    commands: Vec<&'static str>,
+    /// (命令名, 它的 NOPERM 是不是整个请求的错误)
+    commands: Vec<(&'static str, bool)>,
 }
 
 impl Batch {
@@ -304,11 +330,29 @@ impl Batch {
     }
 
     fn push(&mut self, command: &'static str, key: &[u8], path: Option<&[u8]>) {
-        let pipe = self.pipe.cmd(command).arg(key);
+        self.push_args(command, &[key], path, true);
+    }
+
+    /// 拿不到也无妨的一格（内存估计）：被 ACL 挡掉读成「没有」，不让整个请求失败。
+    fn push_optional(&mut self, command: &'static str, args: &[&[u8]], path: Option<&[u8]>) {
+        self.push_args(command, args, path, false);
+    }
+
+    fn push_args(
+        &mut self,
+        command: &'static str,
+        args: &[&[u8]],
+        path: Option<&[u8]>,
+        required: bool,
+    ) {
+        let pipe = self.pipe.cmd(command);
+        for arg in args {
+            pipe.arg(*arg);
+        }
         if let Some(path) = path {
             pipe.arg(path);
         }
-        self.commands.push(command);
+        self.commands.push((command, required));
     }
 
     /// 第一批对一个节点的四条：`TYPE`、`OBJLEN`、`ARRLEN`、`STRLEN`。
@@ -328,11 +372,11 @@ impl Batch {
 }
 
 /// 一批的回复先过这一关：任何一格 `NOPERM` 都是权限问题，整个请求报 `PermissionDenied`
-/// （不能把它当成「这条路径用不了」）；第一格必须说 key 还是 JSON。
-fn check_reply(commands: &[&str], reply: &[redis::Value]) -> AppResult<()> {
-    for (command, cell) in commands.iter().zip(reply) {
+/// （不能把它当成「这条路径用不了」），可有可无的那几格除外；第一格必须说 key 还是 JSON。
+fn check_reply(commands: &[(&str, bool)], reply: &[redis::Value]) -> AppResult<()> {
+    for ((command, required), cell) in commands.iter().zip(reply) {
         if let redis::Value::ServerError(error) = cell {
-            if error.kind() == Some(redis::ServerErrorKind::NoPerm) {
+            if *required && error.kind() == Some(redis::ServerErrorKind::NoPerm) {
                 return Err(AppError::from_server_error(command, error));
             }
         }
@@ -440,7 +484,7 @@ fn settled(value: JsonValue) -> Probe {
 /// `JSON.TYPE` 只用来分容器与标量：标量的种类等 `GET` 回来的字面量定（Dragonfly 把超出 i64 的整数报成 string，
 /// 它的 `STRLEN` 是数字的位数）。过期（`stale`）在这一批里只有一种：`TYPE` 说的种类，对应的长度命令却回 `[nil]`
 /// （两条命令之间换了种类），或者切片的长度那一位已经没有了（数组变短）。
-/// `TYPE` 说有、长度命令却没有匹配（Stack 7.2 对名字里带 `'` 的路径，长度命令一律回 `[]`），是 `Doubtful`。
+/// `TYPE` 说有、长度命令却没有匹配或被拒（这条命令认不了这条路径，或者 key 在两条命令之间没了），是 `Doubtful`。
 /// 被以错误拒绝也是 `Doubtful`，不直接定成 `unaddressable`：key 在这一批中途被换成别的类型时每一格都报错，
 /// 要让第二批的 `TYPE key` 来分辨。
 fn classify(
@@ -549,7 +593,7 @@ fn literal(raw: &[u8]) -> Option<Literal> {
 /// 解码到字节而不是 `String`：valkey-json 里的字符串可以不是 UTF-8，原始字节原样保留。
 /// `\uXXXX` 按 UTF-8 编码；落单的代理项（服务端理论上不会产出）编成三字节的广义 UTF-8，
 /// 于是整个值不是合法 UTF-8，按 base64 给出。
-fn decode_string(raw: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn decode_string(raw: &[u8]) -> Option<Vec<u8>> {
     let body = raw.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
     let mut out = Vec::with_capacity(body.len());
     let mut bytes = body.iter().copied();
@@ -784,13 +828,11 @@ fn decode_names(names_base64: &[String]) -> AppResult<Vec<Vec<u8>>> {
         .collect()
 }
 
-/// 解码并检查路径：有拼不得的名字（`trimmed_by_parsers`）就是 `redis.json_path_unaddressable`，什么都不发。
-fn usable_path(path: &[JsonSegment]) -> AppResult<Vec<Segment>> {
-    let path = decode_path(path)?;
-    if !path_is_usable(&path) {
-        return Err(fault(ErrorCode::JsonPathUnaddressable));
-    }
-    Ok(path)
+/// 解码并拼出路径：有拼不得的名字（`name_quote`）就是 `redis.json_path_unaddressable`，什么都不发。
+fn target_path(path: &[JsonSegment]) -> AppResult<(Vec<Segment>, Vec<u8>)> {
+    let segments = decode_path(path)?;
+    let target = json_path(&segments).ok_or_else(|| fault(ErrorCode::JsonPathUnaddressable))?;
+    Ok((segments, target))
 }
 
 /// 单个节点（`path` 为空是根）。路径被服务端拒绝是 `redis.json_path_unaddressable`；
@@ -802,7 +844,7 @@ pub async fn get_node(
     path: &[JsonSegment],
 ) -> AppResult<JsonEntry> {
     let key = key.as_ref();
-    let target = json_path(&usable_path(path)?);
+    let (_, target) = target_path(path)?;
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
 
@@ -909,7 +951,7 @@ pub async fn get_object_keys(
     force: bool,
 ) -> AppResult<JsonObjectKeys> {
     let key = key.as_ref();
-    let target = json_path(&usable_path(path)?);
+    let (_, target) = target_path(path)?;
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
 
@@ -965,12 +1007,9 @@ pub async fn get_object_window(
 ) -> AppResult<Vec<JsonEntry>> {
     let key = key.as_ref();
     let names = decode_names(names_base64)?;
-    let parent = json_path(&usable_path(path)?);
-    // 首尾是空白的名字不拼：拿它拼出的路径会读到别的字段
-    let paths: Vec<Option<Vec<u8>>> = names
-        .into_iter()
-        .map(|name| (!trimmed_by_parsers(&name)).then(|| child_path(&parent, &Segment::Name(name))))
-        .collect();
+    let (_, parent) = target_path(path)?;
+    // 拼不得的名字（`name_quote`）不发命令：拿它拼出的路径可能读到别的字段
+    let paths: Vec<Option<Vec<u8>>> = names.iter().map(|name| child_path(&parent, name)).collect();
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
 
@@ -1031,7 +1070,7 @@ pub async fn get_array_window(
     if count > WINDOW_LIMIT as u64 {
         return Err(invalid_window("items", count as usize));
     }
-    let parent = json_path(&usable_path(path)?);
+    let (_, parent) = target_path(path)?;
     let end = start.saturating_add(count);
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
@@ -1080,7 +1119,7 @@ pub async fn get_array_window(
             slice_cell(reply.get(5), offset),
             slice_cell(reply.get(6), offset),
         )?;
-        probes.push((probe, child_path(&parent, &Segment::Index(index))));
+        probes.push((probe, index_path(&parent, index)));
     }
     Ok(JsonArrayWindow {
         len,
@@ -1101,7 +1140,7 @@ pub(crate) async fn get_full_string(
 ) -> AppResult<RedisText> {
     let key = decode_key(key_base64)?;
     let key = key.as_slice();
-    let target = json_path(&usable_path(path)?);
+    let (_, target) = target_path(path)?;
     let runtime = session_runtime(state, connection_id).await?;
     let mut executor = runtime.executor.lock().await;
 
@@ -1145,6 +1184,289 @@ fn read_full_string(cell: Option<&redis::Value>) -> AppResult<Option<Vec<u8>>> {
     }
 }
 
+/* ── 文本 ─────────────────────────────────────────────── */
+
+/// 以单个路径为目标、不管种类的请求（文本）：目标在就行。
+fn check_node(type_cell: Cell<'_>) -> AppResult<Target> {
+    match type_cell {
+        Cell::One(found) if single_path_match(Some(found)) != Some(&redis::Value::Nil) => {
+            Ok(Target::Found(None))
+        }
+        Cell::NoMatch | Cell::Gone => Err(fault(ErrorCode::JsonPathMissing)),
+        Cell::Many => Err(fault(ErrorCode::JsonPathUnaddressable)),
+        // 被拒、nil、RESP3 的 [nil]：路径用不了，或 key 中途没了，要复核
+        _ => Ok(Target::Doubtful),
+    }
+}
+
+/// 节点「以文本打开 / 编辑」的预检。打开 key 时根的预检在 `KeyMeta.json.text`，口径相同（`JsonTextBudget::from_memory`）。
+///
+/// 根用 `MEMORY USAGE`，与元信息是同一个数；子树用 `JSON.DEBUG MEMORY key P`。两者都只是估计，拿不到读成空：
+/// 被 ACL 挡掉（这一格的 NOPERM 不让请求失败）、改名、出错、回 0（Dragonfly 对标量回 0）。
+/// 路径不在、被拒、key 变了的口径同读路径。
+pub async fn get_text_budget(
+    state: &AppState,
+    connection_id: &str,
+    key: impl AsRef<[u8]>,
+    path: &[JsonSegment],
+) -> AppResult<JsonTextBudget> {
+    let key = key.as_ref();
+    let (segments, target) = target_path(path)?;
+    let runtime = session_runtime(state, connection_id).await?;
+    let mut executor = runtime.executor.lock().await;
+
+    let mut batch = Batch::new(key);
+    batch.push("JSON.TYPE", key, Some(&target));
+    if segments.is_empty() {
+        batch.push_optional("MEMORY", &[b"USAGE", key], None);
+    } else {
+        batch.push_optional("JSON.DEBUG", &[b"MEMORY", key], Some(&target));
+    }
+    let reply = batch.send(&mut executor, key).await?;
+    if check_node(path_cell(reply.get(1)))? == Target::Doubtful {
+        return Err(unaddressable_or_gone(&mut executor, key).await);
+    }
+    // MEMORY USAGE 是裸整数，JSON.DEBUG MEMORY 是 `[n]`
+    let memory = optional_value::<u64>(single_path_match(reply.get(2)));
+    Ok(JsonTextBudget::from_memory(memory))
+}
+
+fn text_too_large() -> AppError {
+    AppError::coded(ErrorCode::JsonTextTooLarge)
+        .arg("limitMib", FULL_VALUE_LIMIT / 1024 / 1024)
+        .into()
+}
+
+/// 节点的 JSON 原文：`JSON.GET key P` 回的 `[…]` 里唯一那一项，服务端的紧凑形式，不经任何转换。
+///
+/// **不截断**：截断的 JSON 不是 JSON，没有「显示前 N」的意义。超过 `FULL_VALUE_LIMIT` 报 `redis.json_text_too_large`，
+/// 不发给前端——这是权威的一道，预检（`get_text_budget`）的内存估计和文本大小只是近似关系。
+/// 含非 UTF-8 的字符串（valkey-json）时给 base64。
+pub async fn get_text(
+    state: &AppState,
+    connection_id: &str,
+    key: impl AsRef<[u8]>,
+    path: &[JsonSegment],
+) -> AppResult<RedisText> {
+    let key = key.as_ref();
+    let (_, target) = target_path(path)?;
+    let runtime = session_runtime(state, connection_id).await?;
+    let mut executor = runtime.executor.lock().await;
+
+    let mut batch = Batch::new(key);
+    batch.push("JSON.GET", key, Some(&target));
+    let reply = batch.send(&mut executor, key).await?;
+    match read_text(reply.get(1))? {
+        Some(text) => Ok(text_from_bytes(&text)),
+        None => Err(unaddressable_or_gone(&mut executor, key).await),
+    }
+}
+
+/// `JSON.GET key P` 的回复 → 唯一匹配的原文。被拒、nil 是 `None`（路径用不了或 key 没了，交给调用方复核）。
+fn read_text(cell: Option<&redis::Value>) -> AppResult<Option<Vec<u8>>> {
+    let reply = match cell {
+        None | Some(redis::Value::ServerError(_)) | Some(redis::Value::Nil) => return Ok(None),
+        Some(reply) => reply,
+    };
+    let bytes = optional_bytes(Some(reply)).ok_or_else(|| unexpected("JSON.GET", reply))?;
+    let matches = split_matches(&bytes).ok_or_else(|| unexpected("JSON.GET", reply))?;
+    match matches.as_slice() {
+        [] => Err(fault(ErrorCode::JsonPathMissing)),
+        [only] if only.len() > FULL_VALUE_LIMIT => Err(text_too_large()),
+        [only] => Ok(Some(only.to_vec())),
+        _ => Err(fault(ErrorCode::JsonPathUnaddressable)),
+    }
+}
+
+/* ── 写 ───────────────────────────────────────────────── */
+
+/// 根路径整份写回。**一律走这段脚本，不按实现区分**：valkey-json 与 Dragonfly 的根路径 `JSON.SET` 会清掉 key 的 TTL，
+/// Dragonfly 还会把一个 STRING 直接覆盖成 JSON；脚本在四家上都对，按实现判断只会多一份要维护的登记。
+///
+/// `TYPE` 必须是 `ReJSON-RL`（key 不在了是 `none`），否则回 0、什么都不写；再 `PTTL` → `JSON.SET $` → 原来有 TTL
+/// 就 `PEXPIRE` 写回。脚本里 `TYPE` 回的是状态回复（Lua 里是 `{ok = …}` 表），两种形状都接住。
+///
+/// 写回的条件是 `ttl >= 0` 而不是 `> 0`：`PTTL` 回 0 是「还没过期，剩不到 1 毫秒」，这时不写回，清掉 TTL 的实现上
+/// key 就变成永不过期了；`PEXPIRE key 0` 等于按时过期。`-1`（没有 TTL）不写。
+const ROOT_WRITE_SCRIPT: &str = r#"
+local kind = redis.call('TYPE', KEYS[1])
+if type(kind) == 'table' then kind = kind.ok end
+if kind ~= 'ReJSON-RL' then return 0 end
+local ttl = redis.call('PTTL', KEYS[1])
+redis.call('JSON.SET', KEYS[1], '$', ARGV[1])
+if ttl >= 0 then redis.call('PEXPIRE', KEYS[1], ttl) end
+return 1
+"#;
+
+/// 写一个节点。`path` 为空是整份写回根路径（`ROOT_WRITE_SCRIPT`）；其余是 `JSON.SET key P v XX`——
+/// 子路径写四家都保留 key 的 TTL（实测），直接发，不用脚本。
+///
+/// 值先过 `json_input::encode`：JSON 文本校验后原样发送，不重新序列化。没写进去（nil、错误）时回读判因，
+/// 见 `explain_write_failure`。只读会话由 `writable_runtime` 拦。
+pub async fn set_value(
+    state: &AppState,
+    connection_id: &str,
+    key: impl AsRef<[u8]>,
+    path: &[JsonSegment],
+    input: &JsonInput,
+) -> AppResult<()> {
+    let key = key.as_ref();
+    let (segments, target) = target_path(path)?;
+    let value = json_input::encode(input)?;
+    let runtime = writable_runtime(state, connection_id, "JSON.SET").await?;
+    let Some((_, ancestors)) = segments.split_last() else {
+        return write_root(state, connection_id, &runtime, key, &value).await;
+    };
+    // 目标拼得出来，它的每一级祖先也拼得出来
+    let parent = json_path(ancestors).ok_or_else(|| fault(ErrorCode::JsonPathUnaddressable))?;
+    let mut executor = runtime.executor.lock().await;
+    let mut write = redis::pipe();
+    write
+        .cmd("JSON.SET")
+        .arg(key)
+        .arg(&target)
+        .arg(&value)
+        .arg("XX");
+    // 走 pipeline（开了 ignore_errors）：服务端的错误回复是一格，与断线、超时分得开——后者不能当成「没写进去」
+    let reply = executor
+        .query_pipeline_raw(write, PipelineTarget::Key(key))
+        .await?;
+    match set_outcome(reply.first())? {
+        None => Ok(()),
+        Some(detail) => {
+            Err(explain_write_failure(&mut executor, key, &[&parent, &target], detail).await)
+        }
+    }
+}
+
+/// `JSON.SET` 那一格：`OK` 是写进去了（`None`）；nil 与错误是没有，带回原始回复（`Some`）。
+/// `NOPERM` 直接是权限错误，不回读。
+fn set_outcome(cell: Option<&redis::Value>) -> AppResult<Option<String>> {
+    match cell {
+        Some(redis::Value::Okay) => Ok(None),
+        Some(redis::Value::SimpleString(reply)) if reply == "OK" => Ok(None),
+        Some(redis::Value::ServerError(error))
+            if error.kind() == Some(redis::ServerErrorKind::NoPerm) =>
+        {
+            Err(AppError::from_server_error("JSON.SET", error))
+        }
+        Some(redis::Value::ServerError(error)) => Ok(Some(error.to_string())),
+        Some(redis::Value::Nil) => Ok(Some("(nil)".into())),
+        Some(other) => Ok(Some(format!("{other:?}"))),
+        None => Ok(Some("(no reply)".into())),
+    }
+}
+
+async fn write_root(
+    state: &AppState,
+    connection_id: &str,
+    runtime: &RedisSessionRuntime,
+    key: &[u8],
+    value: &[u8],
+) -> AppResult<()> {
+    // 脚本不可用就拒绝，口径同 redis.string_keep_ttl_unavailable：绝不退回裸的根路径 JSON.SET
+    let scripting = runtime.capability(CapabilityId::Scripting);
+    if !scripting.usable {
+        return Err(keep_ttl_refusal(
+            ErrorCode::JsonRootWriteUnavailable,
+            scripting,
+        ));
+    }
+    let mut executor = runtime.executor.lock().await;
+    let mut write = redis::pipe();
+    write
+        .cmd("EVAL")
+        .arg(ROOT_WRITE_SCRIPT)
+        .arg(1)
+        .arg(key)
+        .arg(value);
+    let reply = executor
+        .query_pipeline_raw(write, PipelineTarget::Key(key))
+        .await?;
+    let result = match reply.first() {
+        Some(redis::Value::ServerError(error)) => Err(AppError::from_server_error("EVAL", error)),
+        Some(reply) => Ok(reply.clone()),
+        None => Err(AppError::RedisCommandFailed(
+            "EVAL returned no reply".into(),
+        )),
+    };
+    root_write_outcome(capabilities::guard(
+        state,
+        connection_id,
+        runtime,
+        CapabilityId::Scripting,
+        result,
+    ))
+}
+
+/// 根路径写回脚本的结果 → 结论。
+fn root_write_outcome(result: AppResult<redis::Value>) -> AppResult<()> {
+    match result {
+        Ok(redis::Value::Int(1)) => Ok(()),
+        // key 不在了或已不是 JSON：什么都没写
+        Ok(redis::Value::Int(0)) => Err(fault(ErrorCode::JsonKeyChanged)),
+        Ok(other) => Err(unexpected("EVAL", &other)),
+        // 服务端的错误回复（不是断线：那会在 pipeline 层就失败）：脚本已经确认过 key，是 JSON.SET 拒绝了这个值
+        // （各家的嵌套深度等限制），原样带上服务端的话
+        Err(AppError::RedisCommandFailed(detail)) => Err(not_written(detail)),
+        Err(other) => Err(other),
+    }
+}
+
+fn not_written(detail: String) -> AppError {
+    AppError::coded(ErrorCode::JsonNotWritten)
+        .detail(detail)
+        .into()
+}
+
+/// 写入没有生效（nil、0、不是权限的错误）之后回读判因。**只用来措辞**：不重试，也不解析各家的错误文本——
+/// 同一种原因各家的回复五花八门（valkey-json 对不存在的 key 回 `SYNTAXERR A new Valkey key's path must be root`）。
+///
+/// 一批：`TYPE key`，加上 `must_exist` 每条路径的 `JSON.TYPE`，结论见 `write_failure`。判据不认识具体的写命令：
+/// 调用方把这次写入要求还在的路径传进来（按路径修改时是父节点与目标）。
+pub(crate) async fn explain_write_failure(
+    executor: &mut RedisExecutor,
+    key: &[u8],
+    must_exist: &[&[u8]],
+    detail: String,
+) -> AppError {
+    let mut batch = Batch::new(key);
+    for path in must_exist {
+        batch.push("JSON.TYPE", key, Some(path));
+    }
+    match batch.send(executor, key).await {
+        // key 不在了或不是 JSON：json_key_changed
+        Err(error) => error,
+        Ok(reply) => {
+            let cells: Vec<Cell<'_>> = reply
+                .iter()
+                .skip(1)
+                .map(|cell| path_cell(Some(cell)))
+                .collect();
+            write_failure(&cells, detail)
+        }
+    }
+}
+
+/// 回读的 `JSON.TYPE` 各格（`TYPE key` 已由 `Batch::send` 判过）→ 没写进去的原因：
+/// 路径被拒 → `json_path_unaddressable`；路径不在 → `json_path_missing`；都正常 → `json_not_written`，
+/// `detail` 是写命令的原始回复（例如子路径写进去的值超过了服务端的嵌套深度限制）。
+fn write_failure(cells: &[Cell<'_>], detail: String) -> AppError {
+    if cells
+        .iter()
+        .any(|cell| matches!(cell, Cell::Rejected | Cell::Nil | Cell::Many))
+    {
+        return fault(ErrorCode::JsonPathUnaddressable);
+    }
+    if cells
+        .iter()
+        .any(|cell| matches!(cell, Cell::NoMatch | Cell::Gone))
+    {
+        return fault(ErrorCode::JsonPathMissing);
+    }
+    not_written(detail)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1154,7 +1476,7 @@ mod tests {
         Segment::Name(text.as_bytes().to_vec())
     }
 
-    fn path_text(path: &[Segment]) -> Vec<u8> {
+    fn path_text(path: &[Segment]) -> Option<Vec<u8>> {
         json_path(path)
     }
 
@@ -1177,15 +1499,13 @@ mod tests {
     /* 路径拼接 */
 
     #[test]
-    fn names_are_quoted_and_only_backslash_and_quote_are_escaped() {
+    fn names_are_quoted_without_any_escaping() {
         let cases: &[(&str, &str)] = &[
             ("plain", "$['plain']"),
             ("sp ace", "$['sp ace']"),
-            ("tab\t", "$['tab\t']"),
-            ("nl\n", "$['nl\n']"),
+            ("tab\tin", "$['tab\tin']"),
+            ("nl\nin", "$['nl\nin']"),
             ("dq\"", "$['dq\"']"),
-            ("sq'", r"$['sq\'']"),
-            ("bs\\", r"$['bs\\']"),
             ("br[]", "$['br[]']"),
             (", : $ * @ / ( ) ?", "$[', : $ * @ / ( ) ?']"),
             ("", "$['']"),
@@ -1195,28 +1515,68 @@ mod tests {
             ("nul\0", "$['nul\0']"),
             ("del\x7f", "$['del\x7f']"),
             ("a.b", "$['a.b']"),
-            ("\\'", r"$['\\\'']"),
+            // 有单引号：换成双引号，照样不转义
+            ("sq'", "$[\"sq'\"]"),
+            ("it's 中文", "$[\"it's 中文\"]"),
+            ("'", "$[\"'\"]"),
+            ("a'\x7fb", "$[\"a'\x7fb\"]"),
         ];
         for (input, expected) in cases {
-            assert_eq!(path_text(&[name(input)]), expected.as_bytes(), "{input:?}");
+            assert_eq!(
+                path_text(&[name(input)]).as_deref(),
+                Some(expected.as_bytes()),
+                "{input:?}"
+            );
         }
+    }
+
+    /// 拼不得的名字：转义符本身（两种引号里都是），两种引号都有，单引号加控制字符（valkey-json 把双引号串按 JSON 解释）。
+    #[test]
+    fn names_that_need_escaping_are_not_built() {
+        for input in [
+            "bs\\", "a\\b", "\\'", "\\", "sq'\"dq", "'\"", "a'\x01b", "a'\nb", "'\0", "a'\x1fb",
+            " lead", "trail ",
+        ] {
+            assert_eq!(path_text(&[name(input)]), None, "{input:?}");
+            // 祖先拼不得，整条路径都拼不得
+            assert_eq!(path_text(&[name(input), name("ok")]), None, "{input:?}");
+            assert_eq!(path_text(&[name("ok"), name(input)]), None, "{input:?}");
+        }
+        assert_eq!(
+            code(target_path(&[JsonSegment::Name {
+                name: general_purpose::STANDARD.encode("bs\\")
+            }])),
+            "redis.json_path_unaddressable"
+        );
     }
 
     #[test]
     fn non_utf8_names_are_sent_as_raw_bytes() {
-        let path = path_text(&[Segment::Name(vec![b'k', 0xff, b'\'', 0xfe])]);
-        assert_eq!(path, b"$['k\xff\\'\xfe']");
+        assert_eq!(
+            path_text(&[Segment::Name(vec![b'k', 0xff, 0xfe])]).as_deref(),
+            Some(&b"$['k\xff\xfe']"[..])
+        );
+        // valkey-json 上实测：双引号里的非 UTF-8 字节读写都对
+        assert_eq!(
+            path_text(&[Segment::Name(vec![b'k', 0xff, b'\'', 0xfe])]).as_deref(),
+            Some(&b"$[\"k\xff'\xfe\"]"[..])
+        );
     }
 
     #[test]
     fn indexes_slices_and_the_root() {
-        assert_eq!(path_text(&[]), b"$");
+        assert_eq!(path_text(&[]).as_deref(), Some(&b"$"[..]));
         assert_eq!(
-            path_text(&[name("a"), Segment::Index(0), name("b"), Segment::Index(12)]),
-            b"$['a'][0]['b'][12]"
+            path_text(&[name("a"), Segment::Index(0), name("b'"), Segment::Index(12)]).as_deref(),
+            Some(&b"$['a'][0][\"b'\"][12]"[..])
         );
         assert_eq!(slice_path(b"$['a']", 10, 20), b"$['a'][10:20]");
-        assert_eq!(child_path(b"$", &Segment::Index(7)), b"$[7]");
+        assert_eq!(index_path(b"$", 7), b"$[7]");
+        assert_eq!(
+            child_path(b"$[1]", b"x").as_deref(),
+            Some(&b"$[1]['x']"[..])
+        );
+        assert_eq!(child_path(b"$", b"x\\"), None);
     }
 
     #[test]
@@ -1300,10 +1660,10 @@ mod tests {
         // 非 UTF-8 的名字照样看首尾那个字符
         assert!(trimmed_by_parsers(&[0xff, b'a', b' ']));
         assert!(!trimmed_by_parsers(&[0xff, b'a', 0xfe]));
-        assert!(!path_is_usable(&[name("ok"), name(" lead")]));
-        assert!(path_is_usable(&[name("ok"), Segment::Index(0)]));
+        assert_eq!(path_text(&[name("ok"), name(" lead")]), None);
+        assert!(path_text(&[name("ok"), Segment::Index(0)]).is_some());
         assert_eq!(
-            code(usable_path(&[JsonSegment::Name {
+            code(target_path(&[JsonSegment::Name {
                 name: general_purpose::STANDARD.encode(" lead")
             }])),
             "redis.json_path_unaddressable"
@@ -1650,7 +2010,7 @@ mod tests {
             probe([Value::Nil, syntax.clone(), syntax.clone(), syntax]),
             Probe::Doubtful
         );
-        // Stack 7.2：名字带 ' 时 TYPE 正常、长度命令回 []
+        // TYPE 说有、长度命令没有匹配：这条命令认不了这条路径，或两条命令之间没了
         assert_eq!(
             probe([
                 one(bulk("object")),
@@ -1864,7 +2224,7 @@ mod tests {
         // 第一批：TYPE key（还是 ReJSON-RL）、父节点的 JSON.TYPE、两个名字各四格
         let mut reply = vec![Value::SimpleString("ReJSON-RL".into()), wrongtype.clone()];
         reply.extend(std::iter::repeat_n(wrongtype.clone(), 8));
-        assert!(check_reply(&["TYPE", "JSON.TYPE"], &reply).is_ok());
+        assert!(check_reply(&[("TYPE", true), ("JSON.TYPE", true)], &reply).is_ok());
         // 父节点待定（窗口请求据此补发 TYPE key），而不是直接报 unaddressable
         assert_eq!(
             check_target(path_cell(reply.get(1)), None, JsonKind::Object).unwrap(),
@@ -1882,7 +2242,7 @@ mod tests {
         assert!(needs_second_batch(&probes));
         // 第二批的 TYPE key 说 key 不是 JSON 了：整个请求是 json_key_changed
         assert_eq!(
-            check_reply(&["TYPE"], &[Value::SimpleString("string".into())])
+            check_reply(&[("TYPE", true)], &[Value::SimpleString("string".into())])
                 .unwrap_err()
                 .payload()
                 .code,
@@ -1967,26 +2327,213 @@ mod tests {
     #[test]
     fn every_batch_is_checked_for_permissions_and_the_key_type() {
         let json = Value::SimpleString("ReJSON-RL".into());
-        assert!(check_reply(&["TYPE", "JSON.GET"], &[json.clone(), bulk("[1]")]).is_ok());
+        assert!(check_reply(
+            &[("TYPE", true), ("JSON.GET", true)],
+            &[json.clone(), bulk("[1]")]
+        )
+        .is_ok());
         // 任何一格 NOPERM：整个请求是权限问题，不是「这条路径用不了」
         let denied = check_reply(
-            &["TYPE", "JSON.OBJKEYS"],
-            &[json, error("NOPERM probe-ro has no ACL permissions")],
+            &[("TYPE", true), ("JSON.OBJKEYS", true)],
+            &[
+                json.clone(),
+                error("NOPERM probe-ro has no ACL permissions"),
+            ],
         )
         .unwrap_err();
         assert!(matches!(
             &denied,
             AppError::PermissionDenied { command: Some(command), .. } if command == "JSON.OBJKEYS"
         ));
+        // 可有可无的一格（内存估计）被挡：读成「没有」，不让请求失败
+        assert!(check_reply(
+            &[("TYPE", true), ("JSON.DEBUG", false)],
+            &[json, error("NOPERM probe-ro has no ACL permissions")],
+        )
+        .is_ok());
         for gone in [
             Value::SimpleString("none".into()),
             Value::SimpleString("string".into()),
         ] {
             assert_eq!(
-                check_reply(&["TYPE"], &[gone]).unwrap_err().payload().code,
+                check_reply(&[("TYPE", true)], &[gone])
+                    .unwrap_err()
+                    .payload()
+                    .code,
                 "redis.json_key_changed"
             );
         }
+    }
+
+    /* 文本 */
+
+    #[test]
+    fn text_targets_only_need_to_exist() {
+        for kind in ["object", "integer", "string"] {
+            assert_eq!(
+                check_node(path_cell(Some(&one(bulk(kind))))).unwrap(),
+                Target::Found(None)
+            );
+        }
+        assert_eq!(
+            code(check_node(path_cell(Some(&Value::Array(vec![]))))),
+            "redis.json_path_missing"
+        );
+        // 被拒、nil：可能是 key 中途没了，复核
+        for doubtful in [Value::Nil, error("ERR syntax error"), nil1()] {
+            assert_eq!(
+                check_node(path_cell(Some(&doubtful))).unwrap(),
+                Target::Doubtful
+            );
+        }
+    }
+
+    #[test]
+    fn text_is_the_single_match_verbatim_and_never_truncated() {
+        let text = r#"{"big":123456789012345678901234567890,"z":-0.0,"s":"a\"]"}"#;
+        assert_eq!(
+            read_text(Some(&bulk(&format!("[{text}]")))).unwrap(),
+            Some(text.as_bytes().to_vec())
+        );
+        // 非 UTF-8 的字符串原样保留，交给 text_from_bytes 出 base64
+        let reply = Value::BulkString(b"[\"a\xffb\"]".to_vec());
+        assert_eq!(
+            read_text(Some(&reply)).unwrap(),
+            Some(b"\"a\xffb\"".to_vec())
+        );
+        assert_eq!(
+            code(read_text(Some(&bulk("[]")))),
+            "redis.json_path_missing"
+        );
+        assert_eq!(
+            code(read_text(Some(&bulk("[1,2]")))),
+            "redis.json_path_unaddressable"
+        );
+        assert_eq!(read_text(Some(&error("ERR syntax error"))).unwrap(), None);
+        assert_eq!(read_text(Some(&Value::Nil)).unwrap(), None);
+        // 正好到上限可以；多一个字节整份拒绝
+        let at_limit = format!("[\"{}\"]", "x".repeat(FULL_VALUE_LIMIT - 2));
+        assert_eq!(
+            read_text(Some(&bulk(&at_limit)))
+                .unwrap()
+                .map(|text| text.len()),
+            Some(FULL_VALUE_LIMIT)
+        );
+        let over = format!("[\"{}\"]", "x".repeat(FULL_VALUE_LIMIT - 1));
+        let payload = read_text(Some(&bulk(&over))).unwrap_err().payload();
+        assert_eq!(payload.code, "redis.json_text_too_large");
+        assert_eq!(
+            payload.args.get("limitMib"),
+            Some(&crate::error::ErrorArg::Int(8))
+        );
+    }
+
+    /* 写 */
+
+    #[test]
+    fn set_replies_other_than_ok_are_not_written() {
+        assert_eq!(set_outcome(Some(&Value::Okay)).unwrap(), None);
+        assert_eq!(
+            set_outcome(Some(&Value::SimpleString("OK".into()))).unwrap(),
+            None
+        );
+        // XX 不满足：nil
+        assert_eq!(
+            set_outcome(Some(&Value::Nil)).unwrap(),
+            Some("(nil)".to_string())
+        );
+        // 各家的错误：原文带回去，判因靠回读
+        let detail = set_outcome(Some(&error("NONEXISTENT JSON path does not exist")))
+            .unwrap()
+            .unwrap();
+        assert!(detail.contains("JSON path does not exist"), "{detail}");
+        // 权限：直接报，不回读
+        let denied = set_outcome(Some(&error(
+            "NOPERM User reader has no permissions to run the 'json.set' command",
+        )))
+        .unwrap_err();
+        assert!(matches!(denied, AppError::PermissionDenied { .. }));
+    }
+
+    #[test]
+    fn write_failures_are_explained_by_reading_back() {
+        let exists = one(bulk("integer"));
+        let missing = Value::Array(vec![]);
+        let detail = || "(nil)".to_string();
+        // 目标或父路径不在
+        assert_eq!(
+            write_failure(
+                &[path_cell(Some(&exists)), path_cell(Some(&missing))],
+                detail()
+            )
+            .payload()
+            .code,
+            "redis.json_path_missing"
+        );
+        assert_eq!(
+            write_failure(
+                &[path_cell(Some(&missing)), path_cell(Some(&missing))],
+                detail()
+            )
+            .payload()
+            .code,
+            "redis.json_path_missing"
+        );
+        // 路径被拒：Dragonfly 的 ERR syntax error、valkey-json 的 nil
+        for rejected in [error("ERR syntax error"), Value::Nil] {
+            assert_eq!(
+                write_failure(
+                    &[path_cell(Some(&exists)), path_cell(Some(&rejected))],
+                    detail()
+                )
+                .payload()
+                .code,
+                "redis.json_path_unaddressable"
+            );
+        }
+        // 都在：判不出原因，带上服务端的原话（Stack 7.2 写名字带 ' 的路径回 nil）
+        let payload = write_failure(
+            &[path_cell(Some(&exists)), path_cell(Some(&exists))],
+            "(nil)".into(),
+        )
+        .payload();
+        assert_eq!(payload.code, "redis.json_not_written");
+        assert_eq!(payload.detail.as_deref(), Some("(nil)"));
+    }
+
+    #[test]
+    fn root_write_script_results() {
+        assert!(root_write_outcome(Ok(Value::Int(1))).is_ok());
+        // TYPE 不是 ReJSON-RL（STRING、key 不在了）：什么都没写
+        assert_eq!(
+            code(root_write_outcome(Ok(Value::Int(0)))),
+            "redis.json_key_changed"
+        );
+        // 脚本里的 JSON.SET 拒绝了这个值
+        let payload = root_write_outcome(Err(AppError::RedisCommandFailed(
+            "LIMIT Document path nesting limit is exceeded script: on @user_script:6.".into(),
+        )))
+        .unwrap_err()
+        .payload();
+        assert_eq!(payload.code, "redis.json_not_written");
+        assert!(payload.detail.unwrap().contains("nesting limit"));
+        // 能力与权限错误原样
+        let unsupported = root_write_outcome(Err(AppError::CapabilityUnsupported {
+            capability: CapabilityId::Scripting,
+            reason: None,
+            detail: Some("unknown command 'EVAL'".into()),
+        }));
+        assert_eq!(code(unsupported), "redis.capability_unsupported");
+    }
+
+    #[test]
+    fn the_root_script_checks_the_type_before_touching_anything() {
+        let check = ROOT_WRITE_SCRIPT.find("'ReJSON-RL'").unwrap();
+        let ttl = ROOT_WRITE_SCRIPT.find("PTTL").unwrap();
+        let set = ROOT_WRITE_SCRIPT.find("JSON.SET").unwrap();
+        let expire = ROOT_WRITE_SCRIPT.find("PEXPIRE").unwrap();
+        assert!(check < ttl && ttl < set && set < expire);
+        assert!(ROOT_WRITE_SCRIPT.contains("KEYS[1], '$', ARGV[1]"));
     }
 
     /* IPC 形状 */

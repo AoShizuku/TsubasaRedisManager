@@ -184,10 +184,20 @@ error_codes! {
     /// 路径还在，但节点已不是要求的种类（展开的对象变成了数组、完整值的目标不再是字符串……）。
     JsonNodeChanged = "redis.json_node_changed" => "The JSON node is now a different type",
     /// 以单个路径为目标的请求（单个节点、字段名单、窗口的父节点、完整值），路径被服务端拒绝（复核过 key 还是 JSON），
-    /// 或路径上有首尾是空白的名字（`json::trimmed_by_parsers`）。
+    /// 或路径上有拼不得的名字（`json::name_quote`：带 `\`、两种引号都有、首尾是空白……）。
     JsonPathUnaddressable = "redis.json_path_unaddressable" => "The server cannot address this JSON path",
     /// 字段名单过 IPC 的载荷（序列化后的字节数）超过 `json::OBJECT_KEYS_PAYLOAD_LIMIT`。args: `limitMib`。
     JsonKeysTooLarge = "redis.json_keys_too_large" => "The field list is too large to list",
+    /// 节点的 JSON 文本超过 `FULL_VALUE_LIMIT`，不发给前端（截断的 JSON 不是 JSON）。args: `limitMib`。
+    JsonTextTooLarge = "redis.json_text_too_large" => "The JSON text is too large to open",
+    /// 要写入的值校验不过（`json_input::validate`）。args: `reason`（`syntax` / `duplicateKey` / `notUtf8`），
+    /// `line`（从 1 起，按 `\n` 分行）/ `column`（行内的 UTF-8 字节序号，从 1 起；`notUtf8` 时都没有），
+    /// `name`（`duplicateKey` 时是重复的键，位置指向它第二次出现的开引号）。
+    JsonInvalid = "redis.json_invalid" => "The value is not a single valid JSON value",
+    /// 服务端回 nil 或错误，回读也判不出原因（`json::write_failure`）。detail 是写命令的原始回复。
+    JsonNotWritten = "redis.json_not_written" => "The server did not write the value",
+    /// `scripting` 不可用，不能整份写回根路径。cause 是 `scripting` 的能力错误，口径同 `StringKeepTtlUnavailable`。
+    JsonRootWriteUnavailable = "redis.json_root_write_unavailable" => "Cannot write the whole document without clearing the TTL",
 
     /* ── 格式化器 ─────────────────────────────────────── */
     FormatterCommandMissing = "formatter.command_missing" => "Formatter command is missing",

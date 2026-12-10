@@ -390,13 +390,16 @@ async function remove() {
       @changed-in-place="onChangedInPlace"
       @vanished="refreshMeta()"
     />
-    <!-- JSON 现在只读：没有写入口，所以也没有 changed。key 没了或不再是 JSON 时同 Stream 发 vanished -->
+    <!-- JSON 的写都是就地更新（changedInPlace）：重挂会把视图退回默认、把树的展开丢掉。
+         key 没了或不再是 JSON 时同 Stream 发 vanished -->
     <JsonViewer
       v-else-if="meta.type.value === 'json'"
       :key="`json-${revision}`"
       :session-id="tab.sessionId"
       :key-name="keyName"
       :readonly="readonly"
+      :meta="meta.json.value"
+      @changed-in-place="onChangedInPlace"
       @vanished="refreshMeta()"
     />
     <div v-else class="emptyline">

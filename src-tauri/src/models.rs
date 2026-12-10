@@ -263,6 +263,67 @@ pub struct KeyMeta {
 pub struct JsonMeta {
     /// 根节点的种类。
     pub root: JsonKind,
+    /// 打开时默认用哪种视图，见 `JsonMeta::new`。
+    pub default_view: JsonView,
+    /// 根节点「以文本打开」的预检。
+    pub text: JsonTextBudget,
+}
+
+impl JsonMeta {
+    /// 用元信息已经取到的 `MEMORY USAGE` 算默认视图与文本预检，不多发命令。
+    ///
+    /// `memory` 拿得到且不超过 `DEFAULT_VALUE_LIMIT`（STRING 自动打开时搬运的预算）才默认用文本；
+    /// 拿不到（`MEMORY` 被挡或改名）就用树：宁可多点一下，也不在一份大文档上整份 `GET`。
+    /// 默认视图每打开一次 key 就执行一次，所以不拿「加载完整值」的上限当门槛。
+    pub(crate) fn new(root: JsonKind, memory: Option<u64>) -> Self {
+        let text = JsonTextBudget::from_memory(memory);
+        let default_view = match text.memory {
+            Some(memory) if memory <= crate::services::redis_values::DEFAULT_VALUE_LIMIT as u64 => {
+                JsonView::Text
+            }
+            _ => JsonView::Tree,
+        };
+        JsonMeta {
+            root,
+            default_view,
+            text,
+        }
+    }
+}
+
+/// JSON 查看器的两种视图。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JsonView {
+    Text,
+    Tree,
+}
+
+/// 「以文本打开 / 编辑」的预检。见 doc/backend/json.md「文本」。
+///
+/// `memory` 是服务端的内存估计（根是 `MEMORY USAGE`，子树是 `JSON.DEBUG MEMORY`），和文本大小只是近似关系，
+/// 所以这一道只用来不白搬一次大文档；权威的是取回之后按文本字节的复核（`redis.json_text_too_large`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JsonTextBudget {
+    /// 拿不到为 `None`：被挡、改名、出错，或者回 0（Dragonfly 对标量的 `JSON.DEBUG MEMORY` 回 0）。
+    pub memory: Option<u64>,
+    /// 文本的上限字节数（`FULL_VALUE_LIMIT`）。
+    pub limit: u64,
+    /// `memory` 拿得到且超过 `limit`：入口置灰，不发 `GET`。
+    pub blocked: bool,
+}
+
+impl JsonTextBudget {
+    pub(crate) fn from_memory(memory: Option<u64>) -> Self {
+        let memory = memory.filter(|memory| *memory > 0);
+        let limit = crate::services::values::FULL_VALUE_LIMIT as u64;
+        JsonTextBudget {
+            memory,
+            limit,
+            blocked: memory.is_some_and(|memory| memory > limit),
+        }
+    }
 }
 
 /// JSON 节点的种类。
@@ -937,16 +998,49 @@ mod tests {
     #[test]
     fn json_kinds_serialize_lowercase_for_ipc_ts() {
         assert_eq!(
-            serde_json::to_value(JsonMeta {
-                root: JsonKind::Object
+            serde_json::to_value(JsonMeta::new(JsonKind::Object, Some(1024))).unwrap(),
+            serde_json::json!({
+                "root": "object",
+                "defaultView": "text",
+                "text": { "memory": 1024, "limit": 8 * 1024 * 1024, "blocked": false }
             })
-            .unwrap(),
-            serde_json::json!({ "root": "object" })
         );
         assert_eq!(
             serde_json::to_value(JsonKind::Boolean).unwrap(),
             serde_json::json!("boolean")
         );
+    }
+
+    #[test]
+    fn json_default_view_and_text_budget_follow_memory_usage() {
+        let small = 256 * 1024;
+        let full = 8 * 1024 * 1024;
+        for (memory, view, blocked, kept) in [
+            // 不超过 STRING 自动打开的预算：文本
+            (Some(1), JsonView::Text, false, Some(1)),
+            (Some(small), JsonView::Text, false, Some(small)),
+            // 超过它：树；文本入口还开着
+            (Some(small + 1), JsonView::Tree, false, Some(small + 1)),
+            (Some(full), JsonView::Tree, false, Some(full)),
+            // 超过完整值上限：文本入口置灰
+            (Some(full + 1), JsonView::Tree, true, Some(full + 1)),
+            // 拿不到：树，文本入口不置灰（只靠取回之后的复核）
+            (None, JsonView::Tree, false, None),
+            // 0 视同拿不到
+            (Some(0), JsonView::Tree, false, None),
+        ] {
+            let meta = JsonMeta::new(JsonKind::Array, memory);
+            assert_eq!(meta.default_view, view, "{memory:?}");
+            assert_eq!(
+                meta.text,
+                JsonTextBudget {
+                    memory: kept,
+                    limit: full,
+                    blocked
+                },
+                "{memory:?}"
+            );
+        }
     }
 
     #[test]

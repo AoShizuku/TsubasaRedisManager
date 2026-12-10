@@ -1,13 +1,13 @@
 # JSON
 
-覆盖：`src-tauri/src/services/json.rs`、`src-tauri/src/services/values.rs`（`ValueRef::Json`）、`src-tauri/src/commands/redis.rs`（`redis_json_*`）、`src-tauri/tests/redis_json.rs`（只读的树）
+覆盖：`src-tauri/src/services/json.rs`、`src-tauri/src/services/json_input.rs`、`src-tauri/src/services/values.rs`（`ValueRef::Json`）、`src-tauri/src/models.rs`（`JsonMeta::new`、`JsonTextBudget`）、`src-tauri/src/commands/redis.rs`（`redis_json_*`）、`src-tauri/tests/redis_json.rs`（树、文本视图与写回）
 
 JSON key 的 `TYPE` 是 `ReJSON-RL`，类型 id 是 `json`；类型识别与元信息头见 [ipc-contract](ipc-contract.md)「类型识别」。
-这里是查看器的读路径：只读的树。它有自己的分页语义——定位符是**路径**，对象按字段名、数组按下标——
+这里是查看器的读写路径：树、文本视图与写回。它有自己的分页语义——定位符是**路径**，对象按字段名、数组按下标——
 和别的五种类型都不一样（[ipc-contract](ipc-contract.md)「参数形状按分页语义」）。
 
 四种服务端的路径方言、回复形状、对 ACL 的归类都不一样。下面每一条都是对着真服务端测出来的，
-读路径上的那些在 `tests/redis_json.rs` 里有断言。
+读写路径上用到的那些在 `tests/redis_json.rs` 里有断言。
 
 ## 实测
 
@@ -24,7 +24,8 @@ Valkey 9 + valkey-json（`valkey/valkey-bundle`）；Dragonfly。e2e 矩阵就�
 | 子路径写之后的 key TTL（`SET`、`DEL`、`ARRAPPEND`、`ARRINSERT`、`NUMINCRBY`、`STRAPPEND`、`TOGGLE`、`CLEAR`、`MERGE $`） | 保留 | 保留 | 保留 | 保留 |
 | 对象键的顺序 | 插入序 | 插入序 | 插入序 | **字典序** |
 | 输入里的重复键 | 后一个生效 | 后一个生效 | 后一个生效 | **前一个生效** |
-| `NX` / `XX` 不满足 | nil | nil | nil | nil |
+| `NX` / `XX` 不满足 | nil | nil | nil，或 `NONEXISTENT …`（父路径不在）、`OUTOFBOUNDARIES …`（下标越界）、`ERROR Cannot insert …`（父节点不是对象） | nil |
+| key 不存在时 `JSON.SET key P v XX` | nil | nil | `SYNTAXERR A new Valkey key's path must be root` | `ERR no such key` |
 | 父路径不存在时 `JSON.SET` | nil | nil | `NONEXISTENT …` | `ERR syntax error` |
 | 下标越界时写入 | `ERR array index out of range` | 同左 | `OUTOFBOUNDARIES …` | `ERR syntax error` |
 | key 是别的类型时 `JSON.GET` | `Existing key has wrong Redis type` | 同左 | `WRONGTYPE Not a JSON document key` | `WRONGTYPE …` |
@@ -37,10 +38,26 @@ Valkey 9 + valkey-json（`valkey/valkey-bundle`）；Dragonfly。e2e 矩阵就�
 | `JSON.STRLEN` 的单位 | UTF-8 字节（`"中文ab"` 是 8） | 同左 | 字节 | UTF-8 字节 |
 | 只有 `+@read` 的 ACL 用户执行 JSON 读命令 | 可以 | **不行**（JSON 命令不在 `@read` 里，要逐条授权） | 可以 | **不行**（同左） |
 | 同上，`MULTI` / `EVAL` | 不行 | 不行 | 不行 | 不行 |
+| `JSON.DEBUG MEMORY key P` | `[n]`，路径不在 `[]` | 同左 | 同左；key 不在是 nil | 容器 `[n]`，**标量 `[0]`**；key 不在、路径被拒报错 |
+| 根路径写回脚本（`json::ROOT_WRITE_SCRIPT`） | TTL 保留；STRING、不存在的 key 回 0，不动 | 同左 | 同左 | 同左 |
 | 跨实现 `DUMP` / `RESTORE` | 拒绝 | 拒绝 | 拒绝 | 拒绝 |
 
 `JSON.GET` 回的文本就是服务端自己存的值：只要后续不经过 JavaScript 数值，大整数、`1.0`、`-0.0` 都不会变
 （各家存成什么见上表）。只读 ACL 用户要连得上还得有 `PING`（建连要发，它在 `@connection` 里，不在 `@read` 里）。
+
+### 内存与文本
+
+`MEMORY USAGE` 与整份 `JSON.GET` 的文本字节数之比（文本 ÷ 内存），20 万个元素的数组：
+
+| 元素 | Redis 8.12 | Stack 7.2 | valkey-json | Dragonfly |
+|---|---|---|---|---|
+| 个位整数 | 1.53 | 0.19 | 0.11 | 0.12 |
+| 浮点数 | 1.62 | 0.64 | 0.45 | 1.00 |
+| 短字符串 | 0.90 | 0.56 | 0.51 | 0.55 |
+| 小对象 | 0.36 | 0.10 | 0.29 | 0.15 |
+
+Redis 8 把数字数组按 2 的幂容量紧凑存储（每项 8 字节），文本反而比内存大；Dragonfly 的数组也按容量计。
+所以内存只能当「文本大概多大」的估计，见「文本」。
 
 ### 回复形状
 
@@ -58,30 +75,32 @@ RESP3 下 RedisJSON 与 Dragonfly 的 `JSON.TYPE` 多包一层（`[[t]]`），�
 
 ### 路径方言
 
-字段名按「括号 + 单引号，只转义 `\` 和 `'`，其余字节原样放」拼路径（`$['a.b']`）。读取测过：
+路径里的字段名，各家认的写法不一样，而且**同一家的不同命令对转义的解释也不一样**。测法：
 U+0000–U+FFFF 的全部码点（除代理项），加上 U+E0000–E007F、U+E0100–E01EF、U+1D173–1D17A、U+1BCA0–1BCA3 这些格式字符与
-U+1F600、U+10FFFD，每个放在名字的开头、中间、结尾，配上修剪后的同名字段，四家逐个 `GET`，看读到的是不是它自己的值：
+U+1F600、U+10FFFD，每个放在名字的开头、中间、结尾，配上修剪后、去掉转义后的同名诱饵；读是逐个 `GET` 看读到的是不是它自己的值，
+写是逐个 `JSON.SET … XX` 一个独有的哨兵值、再整份比对。
 
-| 服务端 | 读 |
+**单引号写法、转义 `\` 与 `'`**（`$['sq\'']`）：
+
+| 服务端 | 结果 |
 |---|---|
-| Redis 8.12 | 全部可读，**除了以 U+0020 开头的名字**：开头的空格被修剪掉，`$[' ab']` 读到的是 `ab`。别的空白、零宽与格式字符在哪个位置都读对 |
-| Stack 7.2 | 同 Redis 8.12；另外名字里有 `'` 时只有 `JSON.TYPE` 与 `JSON.GET` 正常，**长度命令与 `OBJKEYS` 一律回 `[]`**，路径往下的子节点也一样 |
-| valkey-json | 全部可读，除了含 NUL 与以 `\` 结尾的名字：`JSON.TYPE` 回 nil，其余命令报 `SYNTAXERR Invalid JSON path`。没有修剪 |
-| Dragonfly | ASCII 里只认字母、数字、`-`、`.`、`_`，中文这类非 ASCII 可以、emoji 不行，别的一律 `ERR syntax error`（测过的码点里约 1.45 万个）；**首尾的 U+0009–000D、U+0020、U+00A0、U+1680、U+2000–200A、U+202F、U+205F、U+3000 被修剪掉**，`$['ab\t']` 读到的是 `ab`。U+0085、U+2028、U+2029 与零宽、格式字符（U+FEFF、U+200B、U+180E、U+2060……）不修剪，是拒绝 |
+| Redis 8.12 | 读写都对，**除了以 U+0020 开头的名字**：开头的空格被修剪掉，`$[' ab']` 读写的都是 `ab` |
+| Stack 7.2 | 同 Redis 8.12；另外 **`JSON.GET` / `JSON.TYPE` 会解掉单引号里的转义，`JSON.SET`、长度命令、`OBJKEYS`、`JSON.DEBUG` 不解**：`$['sq\'']` 读的是 `sq'`，写的、量长度的、列名单的却是 `sq\'`。有那个字段就**静默**写到它身上、读到它的长度与名单，没有就回 nil 或 `[]` |
+| valkey-json | 全部读写对，除了含 NUL 与以 `\` 结尾的名字：`JSON.TYPE` 回 nil，其余命令报 `SYNTAXERR Invalid JSON path`。没有修剪 |
+| Dragonfly | ASCII 里只认字母、数字、`-`、`.`、`_`，中文这类非 ASCII 可以、emoji 不行，别的一律 `ERR syntax error`（测过的码点里约 1.45 万个）；**首尾的 U+0009–000D、U+0020、U+00A0、U+1680、U+2000–200A、U+202F、U+205F、U+3000 被修剪掉**，`$['ab\t']` 读写的都是 `ab`。U+0085、U+2028、U+2029 与零宽、格式字符（U+FEFF、U+200B、U+180E、U+2060……）不修剪，是拒绝 |
 
-写入（树上的写还没有实现）：Redis 8.12 全部可写；Stack 7.2 名字里有 `'` 或 `\` 时 `SET XX` 回 nil、`DEL` 回 0；
-valkey-json、Dragonfly 认不了的名字同读。**首尾空白的修剪对写同样成立，而且回 OK**：Redis 8.12、Stack 7.2、Dragonfly 上
-`JSON.SET key $[' ab'] v XX` 改掉的是 `ab`（Dragonfly 对结尾的空白也一样），valkey-json 写对。
+**双引号写法、不转义**（`$["sq'"]`，用在带 `'` 的名字上）：Redis 8.12 与 Stack 7.2 的读写全部对；valkey-json 按 JSON 字符串解释双引号串，
+原样放的控制字符（U+0000–U+001F）不合法，读回 `[]`（**静默**，像是「路径不存在」）、写报 `SYNTAXERR`，别的字符读写对（非 UTF-8 的字节也对）；
+Dragonfly 一律拒绝带 `'` 的名字。
 
-其他写法都不能当公共写法：
+**点号写法**（`$.a`）：RedisJSON 连中文名都认不了，不能当公共写法。
 
-- **双引号**：valkey-json 按 JSON 转义解释双引号串，原样放控制字符会**静默**落空（回 `[]`，像是「路径不存在」）；
-  RedisJSON 反过来，不认 `\t`、`\uXXXX`。
-- **点号**（`$.a`）：RedisJSON 连中文名都认不了。
+结论：
 
-结论：单引号写法下，服务端认不了的名字以错误（或 valkey-json `JSON.TYPE` 的 nil）拒绝，看得出来；
-**唯一的静默读错是首尾空白被修剪**，它不报错，回的是另一个字段的值，所以后端不拿这种名字拼路径，见「路径」。
-修剪的字符全在 `char::is_whitespace` 里；零宽与格式字符四家都不修剪。
+- **路径里不放任何转义。** 有了转义，同一条路径在 Stack 7.2 上读写的是两个字段；没有转义，每条命令看到的是同一个名字。
+- 不转义，`\` 就哪种引号里都放不进去，`'` 与 `"` 都有的名字也放不进去；带 `'` 的名字放进双引号，但不能再带控制字符（valkey-json）。
+- 首尾空白被修剪，回的是另一个字段的值，不报错。
+- 按「路径」里的拼法，读写在四家上都不会落到别的字段上，最坏是看得出来的拒绝。
 
 ### 开销
 
@@ -110,17 +129,29 @@ Redis 8.12，按 `SLOWLOG` 记的服务端执行时间：
 命令以 `commands/redis.rs` 的 `redis_json_*` 为准，前端封装在 `src/api/redis.ts` 的 JSON 一节。
 
 - **路径只在后端拼。** IPC 传的是段数组（`json::JsonSegment`）：`{ name: <base64 字节> }` 或 `{ index: n }`，`[]` 是根。
-  拼接只有 `json::json_path` 一份，就是上面的单引号写法；名字按原始字节发，不要求是 UTF-8（valkey-json 接受非 UTF-8 的字段名）。
-  数组切片 `P[a:b]` 由 `slice_path` 拼。
+  拼接只有 `json::json_path` 一份，读写所有命令都用它；名字按原始字节发，不要求是 UTF-8（valkey-json 接受非 UTF-8 的字段名）。
+  下标 `[n]`，数组切片 `P[a:b]` 由 `slice_path` 拼。
+- **引号里不转义任何字符**，按名字选引号（`json::name_quote`）：
+
+  | 名字 | 写法 |
+  |---|---|
+  | 没有 `'`（也没有 `\`） | `$['…']`，原样 |
+  | 有 `'`，没有 `"`、`\`、控制字符 | `$["…"]`，原样 |
+  | 有 `\`；`'` 与 `"` 都有；有 `'` 又有控制字符；首尾是空白 | 拼不得 |
+
+  拼不得的节点「无法按路径访问」：窗口里这一格直接是 `unaddressable`，以它为（或经过它的）目标的请求报
+  `redis.json_path_unaddressable`，什么都不发；经父节点的文本读写（见「文本」）。理由见「路径方言」：转义在 Stack 7.2 上
+  读写解释不一致，双引号里的控制字符在 valkey-json 上静默读空。
+- **首尾是空白的名字拼不得**（`json::trimmed_by_parsers`，判据 `char::is_whitespace`）：拼出的路径在 RedisJSON 与 Dragonfly 上
+  会被修剪成另一个名字，读到（写到）别的字段，而且不报错。判据以实测为准：「路径方言」里测到的修剪字符全在 `char::is_whitespace` 里，
+  它只多出 U+0085、U+2028、U+2029（Dragonfly 拒绝、别家读对），多挡三个字符，换一条不用逐字维护的规则。零宽与格式字符不在判据里。
+- 拼法之外**由服务端的回复判断**，不预测：路径被以错误拒绝（valkey-json 是 `JSON.TYPE` 回 nil、其余报错），这个节点就是「无法按路径访问」。
+- 这些拼不得的规则有代价：Redis 8 上本来读写都对的「带 `\`」「以制表符结尾」这类名字，也走「无法按路径访问」。
 - **面包屑与「复制路径」的文本也由后端给**（`redis_json_display_path`，纯函数，不连服务端）：名字是 ASCII 标识符写 `.name`，
-  否则写 `['…']`（转义同上），下标 `[n]`，根 `$`。它只给人看、给人复制，不拿它发命令；非 UTF-8 的字节显示成 U+FFFD。
-- **首尾是空白的名字不拿来拼路径**（`json::trimmed_by_parsers`，判据 `char::is_whitespace`）。拼出的路径在 RedisJSON 与 Dragonfly 上
-  会被修剪成另一个名字，读到（写到）别的字段，而且不报错——服务端的回复在这里不能当证据，这是唯一一条不等回复的判断。
-  窗口里这一格直接是 `unaddressable`；以它为（或经过它的）目标的请求报 `redis.json_path_unaddressable`，什么都不发。
-  判据以实测为准：「路径方言」里测到的修剪字符全在 `char::is_whitespace` 里，它只多出 U+0085、U+2028、U+2029
-  （Dragonfly 拒绝、别家读对），多挡三个字符，换一条不用逐字维护的规则。零宽与格式字符不在判据里，四家都不修剪。
-  代价是 Redis 8 上本来读得到的「以制表符结尾」这类名字也走「无法按路径访问」。
-- 别的名字**由服务端的回复判断**，不预测：路径被以错误拒绝（valkey-json 是 `JSON.TYPE` 回 nil、其余报错），这个节点就是「无法按路径访问」。
+  否则写 `['…']`（转义 `\` 与 `'`），下标 `[n]`，根 `$`。它只给人看、给人复制，**不拿它发命令**；非 UTF-8 的字节显示成 U+FFFD。
+
+e2e（`tests/redis_json.rs`）：字段名矩阵（各种字符、首尾空白、零宽字符，带单引号的名字配上转义写法的同名诱饵，诱饵的种类与大小都不同）
+在四家上逐个读一遍、逐个写一个哨兵值再整份比对：读到的就是它自己的值，写只改了它自己，否则就是看得出来的拒绝。
 
 ## 读
 
@@ -174,7 +205,7 @@ Redis 8.12，按 `SLOWLOG` 记的服务端执行时间：
 | 对象 / 数组：对应的长度命令回 `[n]` | `ok`，带长度，不取值 |
 | 字符串：`STRLEN` 超过 `values::MEMBER_VALUE_LIMIT` | `ok`，`value` 为空，不取值 |
 | `JSON.TYPE` 说的种类，对应的长度命令却回 `[nil]`；切片的长度那一位已经没有了 | `stale`：两条命令之间换了种类，或数组变短了 |
-| `JSON.TYPE` 说有，对应的长度命令却没有匹配、被拒（Stack 7.2 对带 `'` 的名字） | 待定，同 nil |
+| `JSON.TYPE` 说有，对应的长度命令却没有匹配、被拒（这条命令认不了这条路径，或两条命令之间没了） | 待定，同 nil |
 | 标量：第二批 `GET` 回的是容器 | `stale`：不把容器的原文当值显示 |
 | 标量：第二批 `GET` 回 `[]` | `missing` |
 | 标量：第二批 `GET` 被以错误拒绝 | `unaddressable`，先补发一批 `TYPE key` 复核 |
@@ -227,17 +258,109 @@ JSON 字符串没有范围读取。第一批已经拿到 `STRLEN`，超过 `valu
   上限只保护 IPC，不保护网络，所以只服务显式请求。
 - 目标已不是字符串报 `redis.json_node_changed`，不回空值（Dragonfly 的大整数第一批说是 string，`GET` 回来是数字，也是这个错误）。
 
+## 文本
+
+「以文本打开 / 编辑」读写的是一个节点（根或子树）的 JSON 原文：预检 `redis_json_text_budget`、读 `redis_json_get_text`、
+写 `redis_json_set`（见「写」）。树上任何节点都能「以文本编辑」，文本视图就是对根节点做这件事；
+按路径够不到的字段（「无法按路径访问」）经它最近的可寻址祖先的文本读写，不另开读写路径。
+
+### 默认视图
+
+`get_key_meta` 用已经取到的 `MEMORY USAGE` 算 `KeyMeta.json` 的 `defaultView` 与 `text`（`models::JsonMeta::new`），
+不多发命令：`memory` 拿得到且不超过 `DEFAULT_VALUE_LIMIT` 用文本，否则（含 `MEMORY` 被挡、改名）用树。
+默认视图每打开一次 key 就执行一次，门槛与 STRING 自动打开时搬运的预算相同，不拿「加载完整值」的上限当默认值；
+大小拿不到时宁可多点一下，也不在一份大文档上整份 `GET`。
+
+### 大小上限：两道检查
+
+上限同「加载完整值」：`FULL_VALUE_LIMIT`。**JSON 文本不截断**：截断后的 JSON 不是 JSON，没有「显示前 N」的意义，超限就拒绝。
+内存和文本大小只是近似关系（见「内存与文本」），所以分两道：
+
+- **发 `GET` 之前**（`JsonTextBudget`，`from_memory`）：根用 `MEMORY USAGE`（与元信息是同一个数），子树用 `JSON.DEBUG MEMORY key P`。
+  内存超过上限就 `blocked`，前端置灰入口、不发 `GET`。拿不到（被挡、改名、出错、回 0）是 `null`，不置灰。
+  这一道偏保守，用处是不白搬一次大文档；内存比文本大的文档可能文本放得下也被挡住，代价只是改用树。
+  预检里内存那一格被 ACL 挡掉不让请求失败（Stack 7.2 与 Dragonfly 上 `JSON.DEBUG` 都要单独授权）；路径不在、被拒、key 变了的口径同读路径。
+- **取回之后**（`get_text`）：按文本字节复核，超过上限报 `redis.json_text_too_large`，不发给前端。这一道才是权威的。
+  e2e：50 万个浮点数的数组，文本约 8.9 MB；Redis 8 的内存约 4.2 MB、Dragonfly 约 8.1 MB，预检放行，靠这一道挡住；
+  Stack 7.2 与 valkey-json 的内存比文本大，预检就挡住了。
+
+`get_text` 发 `JSON.GET key P`，从 `[…]` 里切出唯一一项（`split_matches`）：服务端的紧凑形式，不经任何转换。
+含非 UTF-8 的字符串（valkey-json）时给 base64，前端只读。排版由前端做（只动空白），不依赖服务端格式化。
+
+## 写
+
+`redis_json_set(path, input)`：`path` 为空是整份写回根路径，其余是按路径修改一个节点。只读会话由 `writable_runtime` 拦
+（命令名 `JSON.SET`），见 [sessions](sessions.md)「只读属于会话」。集群下写命令与回读都是 `PipelineTarget::Key`，脚本带 `KEYS[1]`。
+
+### 写入的文本
+
+值先过 `json_input::encode`，没过就什么都不发（e2e 看服务端 `INFO commandstats` 里 `JSON.SET` 与 `EVAL` 的调用次数）：
+
+- **`{ kind: 'json' }`：校验通过后原样发送用户的字节，不重新序列化**——数字字面量、键序、空白都是用户写的那样，
+  大整数、`1.0`、`-0.0` 从读到写原样往返（e2e：`get_text` 取回、原样写回，`JSON.GET` 的原文一个字节不变）。
+  - 必须正好是一个 JSON 值（RFC 8259）：空串、尾部多余的内容、单引号、尾逗号……都是 `syntax`。
+  - 任何层级都不能有重复键（`duplicateKey`）：各家保留的不是同一个，写进去的就不是用户看到的。键解掉转义后比较，
+    `"a"` 与 `"\u0061"` 是同一个键，和服务端一样。
+  - **位置**：`line` 从 1 起，按 `\n` 分行；`column` 是**行内的 UTF-8 字节序号**，从 1 起（与 serde_json 的 column 同一口径），
+    前端换算成编辑器的列；重复键指向它第二次出现的开引号。
+  - 校验自己扫一遍（`json_input::validate`），不借 `serde_json`：要知道重复键第二次出现的位置，而且嵌套不设上限——
+    服务端各有各的深度限制，由它们报；扫描是迭代的，很深的输入也不会撑爆栈。
+- **`{ kind: 'string' }`**：字符串内容由后端编码成 JSON 字符串字面量；内容不是 UTF-8 报 `notUtf8`，JSON 字符串装不下它。
+
+### 根路径写回走脚本
+
+`path` 为空一律走 `json::ROOT_WRITE_SCRIPT`，四家都用：
+
+1. `TYPE` 必须是 `ReJSON-RL`，否则回 0、什么都不写，报 `redis.json_key_changed`（key 不在了也是）；
+2. `PTTL` → `JSON.SET key $ v` → 原来有 TTL 就 `PEXPIRE` 写回。条件是 `PTTL >= 0`：回 0 是「还没过期、剩不到 1 毫秒」，
+   这时不写回，清掉 TTL 的实现上 key 就成了永不过期；`PEXPIRE key 0` 等于按时过期。
+
+valkey-json 与 Dragonfly 的根路径 `JSON.SET` 会清掉 TTL，Dragonfly 还会把一个 STRING 直接覆盖成 JSON；脚本在四家上都对
+（e2e：TTL 保留，没 TTL 的不会多出一个，STRING 与不存在的 key 原样不动）。**不按实现区分**根路径写入保不保留 TTL，见「不做」。
+
+- 按能力 `scripting` 走，同 [capabilities](capabilities.md)「STRING 保存」的口径：不可用时拒绝，报 `redis.json_root_write_unavailable`，
+  `cause` 是 `scripting` 的能力错误；**绝不退回裸的根路径 `JSON.SET`**。脚本被以「不认识」拒绝时运行时降级（`capabilities::guard`）。
+  树上的按路径写不受影响。
+- 脚本里的 `JSON.SET` 拒绝了这个值（各家的嵌套深度限制等）：脚本已经确认过 key，报 `redis.json_not_written`，`detail` 是服务端原话。
+- 整份写回和 STRING 保存一样没有并发保护：两次打开之间别处的修改会被覆盖。
+
+### 按路径修改
+
+`JSON.SET key P v XX`。子路径写四家都保留 key 的 TTL（实测），直接发，不用脚本。路径与读用同一份拼法，拼不得的名字不发（见「路径」）。
+
+写命令走 pipeline（开了 `ignore_errors`）：服务端的错误回复是那一格，与断线、超时分得开——后者结果不明，
+原样报 `redis.command_failed`，不当成「没写进去」。`NOPERM` 直接报权限错误。
+
+### 回读判因
+
+写命令回 nil 或错误时，`json::explain_write_failure` 补发一批：`TYPE key`，加上这次写入要求还在的路径（修改：父节点与目标）的 `JSON.TYPE`。
+
+| 回读 | 结论 |
+|---|---|
+| `TYPE key` 不是 JSON | `redis.json_key_changed` |
+| 某条路径的 `JSON.TYPE` 被拒（Dragonfly 的错误、valkey-json 的 nil） | `redis.json_path_unaddressable` |
+| 某条路径是 `[]` | `redis.json_path_missing` |
+| 都正常 | `redis.json_not_written`，`detail` 是写命令的原始回复 |
+
+**只用来措辞，不重试，也不解析各家的错误文本**：同一个原因各家的回复五花八门（「行为」表里 `XX` 写到不存在的 key：
+nil、`SYNTAXERR A new Valkey key's path must be root`、`ERR no such key`）。判不出原因的落在 `json_not_written`，
+例如子路径写进去的值超过了服务端的嵌套深度限制。判据不认识具体的写命令，调用方传要求还在的路径。
+
 ## 错误
 
 code 在 `error_codes.rs`，`ipc.ts` 的 `ErrorArgsByCode` 镜像：
 
 | code | args | 何时 |
 |---|---|---|
-| `redis.json_key_changed` | — | 任何一批的 `TYPE key` 说 key 已不存在或已不是 JSON。前端据此发 `vanished` |
-| `redis.json_path_missing` | — | 以单个路径为目标的请求，目标或窗口的父路径已不存在 |
+| `redis.json_key_changed` | — | 任何一批的 `TYPE key` 说 key 已不存在或已不是 JSON；根路径写回脚本回 0。前端据此发 `vanished` |
+| `redis.json_path_missing` | — | 以单个路径为目标的请求，目标或窗口的父路径已不存在；写入的回读说要求还在的路径不在了 |
 | `redis.json_node_changed` | — | 路径还在，但节点已不是要求的种类：展开的对象变成了数组、完整值的目标不再是字符串 |
-| `redis.json_path_unaddressable` | — | 以单个路径为目标的请求，路径被服务端拒绝（复核过 key 还是 JSON），或路径上有首尾是空白的名字 |
+| `redis.json_path_unaddressable` | — | 以单个路径为目标的请求，路径被服务端拒绝（复核过 key 还是 JSON），或路径上有拼不得的名字（`name_quote`） |
 | `redis.json_keys_too_large` | `limitMib` | 字段名单过 IPC 的载荷超过 `OBJECT_KEYS_PAYLOAD_LIMIT` |
+| `redis.json_text_too_large` | `limitMib` | 节点的文本超过 `FULL_VALUE_LIMIT`，不发给前端 |
+| `redis.json_invalid` | `reason`（`syntax` / `duplicateKey` / `notUtf8`）、`line`、`column`、`name` | 要写入的值校验不过，口径见「写入的文本」 |
+| `redis.json_not_written` | — | 服务端没写进去，回读也判不出原因；`detail` 是服务端的原始回复 |
+| `redis.json_root_write_unavailable` | — | `scripting` 不可用，不能整份写回根路径；`cause` 是能力错误 |
 
 窗口里的单格不报这些错，用 `JsonEntry` 的 `missing` / `stale` / `unaddressable` 表达。
 
@@ -250,9 +373,17 @@ code 在 `error_codes.rs`，`ipc.ts` 的 `ErrorArgsByCode` 镜像：
 - **依赖服务端格式化（`JSON.GET … INDENT`）排版。** 子树的结果外面包着一层数组，要剥掉再整体减一级缩进；
   改用旧式路径又是另一套方言。
 - **按 Dragonfly 的字符集预测哪些名字认不了。** 那是第二份实现，而且它的规则只测出了个大概（中文可以，emoji 不行）；
-  服务端以错误拒绝的，由回复判断。首尾空白是例外：那里服务端不拒绝，而是读错，回复不能当证据。
-- **用别的引号或转义去「救」首尾空白的名字。** 引号与转义在各家是不同的方言（见「路径方言」：双引号串 valkey-json 按 JSON 转义解释、
-  RedisJSON 不认 `\uXXXX`），按实现选写法就是第二份拼接规则。这类节点走「无法按路径访问」。
+  服务端以错误拒绝的，由回复判断。「路径」里拼不得的名字是例外：那里服务端不拒绝，而是读错写错，回复不能当证据。
+- **在路径里转义**（`\'`、`\\`），或者换引号、换写法去「救」拼不得的名字。转义在 Stack 7.2 上读写解释不一致（「路径方言」），
+  按实现选写法就是第二份拼接规则。这类节点走「无法按路径访问」，经父节点的文本读写。
 - **多路径 `JSON.GET`。** 回复是以路径为键的对象，各家的键序不一样，还多一层解析；分开发 pipeline 就够了。
 - **为不支持切片的服务端准备逐下标的退路。** 四家都支持 `P[a:b]`；不支持的服务端会以错误拒绝切片，
   报 `redis.command_failed`（`detail` 是服务端原文），不会静默读空。没有服务端能验证的退路不写。
+- **按实现判断根路径写回保不保留 TTL**（只在 valkey-json 与 Dragonfly 上走脚本）。脚本在每家上都对，判断只会多一份要维护的登记，
+  而且 Dragonfly 把 STRING 覆盖成 JSON 那一条，不走脚本也挡不住。
+- **用 `JSON.MERGE` 做保存。** 它的 `null` 表示删除字段，语义和「整份替换」不同：用户写进去的 `null` 会把字段删掉。
+- **截断 JSON 文本。** 截断后不是 JSON，超过上限就整份拒绝。
+- **重新序列化用户的文本再发。** 数字会经过一次解析与格式化，精度、`1.0` 与 `-0.0` 的写法都可能变；校验只读不改，发出去的是用户的原字节。
+- **按错误文本判断写入为什么没生效。** 各家的错误文本不一样，同一句话在不同家意思也不同（valkey-json 对不存在的 key 回 `SYNTAXERR`）；
+  回读是同一套判据。
+- **写入失败后重试，或自动换一种写法重做。** 回读只用来措辞；用户点的是保存，换一种方式悄悄执行不是他确认过的东西。

@@ -58,8 +58,21 @@
 .jcrumb.is-current { flex-shrink: 0; color: var(--fg); font-weight: 500; }
 .jcrumb.is-data { font-family: var(--ff-mono-user); font-size: var(--fs-data); }
 .jcrumb.is-index { font-variant-numeric: tabular-nums; }
+/* 对话框里的面包屑只看不点 */
+.jcrumb.is-static:hover { background: transparent; color: var(--fg-3); }
+.jcrumb.is-static.is-current:hover { color: var(--fg); }
 .jcrumb.is-index::before { content: "["; color: var(--fg-4); }
 .jcrumb.is-index::after { content: "]"; color: var(--fg-4); }
+
+/* ── 两种视图 ─────────────────────────────────────────
+   各占满整个主体：切换用 v-show，组件必须是单一根元素 */
+.jview { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* 文本视图与对话框里编辑器上方的横幅 */
+.json-banner { margin: 10px 14px 0; flex: none; }
+
+/* 「以文本编辑」对话框：编辑器要一块定高的地方，对话框本身不滚 */
+.jdlg { height: min(62vh, 600px); display: flex; flex-direction: column; }
+.jdlg .toolbar { gap: 8px; }
 
 /* 根节点读不出来时的原因：外部原文可能很长 */
 .json-load-error { max-width: 520px; text-align: center; overflow-wrap: anywhere; }

@@ -54,6 +54,8 @@
 .dlg { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 41;
        background: #fff; border: 1px solid var(--bd-strong); border-radius: 12px; box-shadow: var(--sh-3);
        display: flex; flex-direction: column; overflow: hidden; max-height: calc(100vh - 56px); }
+/* 里面有 position: fixed 的浮层（Monaco）时改用 inset + margin 居中：transform 会让浮层以对话框为定位参照 */
+.dlg.is-fixed-host { inset: 0; margin: auto; transform: none; height: fit-content; }
 .dlg-hd { flex: none; display: flex; align-items: center; gap: 10px; padding: 15px 16px 13px; border-bottom: 1px solid var(--bd); }
 .dlg-hd h3 { font-size: var(--fs-14); font-weight: 600; letter-spacing: -.15px; }
 .dlg-hd p { font-size: var(--fs-11); color: var(--fg-3); margin-top: 1px; }

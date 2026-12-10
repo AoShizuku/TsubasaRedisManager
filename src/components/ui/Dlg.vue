@@ -14,6 +14,11 @@ withDefaults(
     width?: number
     /** 正在提交时禁止点遮罩关闭，避免半途中断写操作 */
     busy?: boolean
+    /**
+     * 里面有 `position: fixed` 的浮层（Monaco 的悬停、补全、右键菜单）：不用 transform 居中。
+     * transform 会让对话框成为 fixed 元素的定位参照，浮层按视口坐标摆放就偏到对话框外面去了。
+     */
+    fixedLayers?: boolean
   }>(),
   { width: 560 },
 )
@@ -27,6 +32,7 @@ const open = defineModel<boolean>('open', { required: true })
       <DialogOverlay class="scrim" />
       <DialogContent
         class="dlg"
+        :class="{ 'is-fixed-host': fixedLayers }"
         :style="{ width: `${width}px` }"
         @interact-outside="busy && $event.preventDefault()"
         @escape-key-down="busy && $event.preventDefault()"

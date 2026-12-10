@@ -1,27 +1,39 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
-import Btn from '@/components/ui/Btn.vue'
-import Icon from '@/components/ui/Icon.vue'
-import Tip from '@/components/ui/Tip.vue'
-import JsonTree from './JsonTree.vue'
-import ValueDrawer from './ValueDrawer.vue'
+import { computed, ref, shallowRef, watch } from 'vue'
+import Seg from '@/components/ui/Seg.vue'
+import JsonTextDialog from './JsonTextDialog.vue'
+import JsonTextView from './JsonTextView.vue'
+import JsonTreeView from './JsonTreeView.vue'
+import { useJsonTextDoc } from './useJsonTextDoc'
 import { useJsonTree } from './useJsonTree'
-import { childRef, drawerValueOf, jsonNameLabel, ROOT_REF, type JsonStep } from '@/lib/jsonTree'
-import { keyIdBase64, type KeyId } from '@/lib/redisKey'
+import { formatBytes } from '@/lib/format'
+import { jsonNameLabel, type JsonEditTarget, type JsonNodeRef } from '@/lib/jsonTree'
+import type { KeyId } from '@/lib/redisKey'
+import { useUiStore } from '@/stores/ui'
 import { t } from '@/i18n'
-import type { JsonEntry, RedisText, ValueRef } from '@/types/ipc'
+import type { JsonMeta } from '@/types/ipc'
 
 /**
- * JSON 查看器。现在只有树视图，只读。见 doc/frontend/json-viewer.md。
+ * JSON 查看器：文本与树两种视图。见 doc/frontend/json-viewer.md「两种视图」。
  *
- * 定位符是路径段数组，JSONPath 只在后端拼：面包屑每段只显示名字或下标，「复制路径」的文本来自
- * `jsonDisplayPath`。`readonly` 先收着：写入口（行菜单、修改与新增）来了以后按它置灰。
+ * 两个视图各自的状态（树的展开与选中、文本的草稿）都在这里持有，视图第一次打开时才读，之后用 v-show 切换：
+ * 来回切不重读、不丢草稿，所以切换本身不需要确认。
  */
-const props = defineProps<{ sessionId: string; keyName: KeyId; readonly: boolean }>()
-const emit = defineEmits<{
-  /** 后端说 key 已不在或已不是 JSON（`redis.json_key_changed`）：KeyTab 重取元信息，确认后切走 */
-  vanished: []
+const props = defineProps<{
+  sessionId: string
+  keyName: KeyId
+  readonly: boolean
+  /** 元信息里的 JSON 部分：默认视图与根节点的文本预检。拿不到为 null（用树） */
+  meta: JsonMeta | null
 }>()
+const emit = defineEmits<{
+  /** key 已不在或已不是 JSON（`redis.json_key_changed`）：KeyTab 重取元信息，确认后切走 */
+  vanished: []
+  /** 写成功：KeyTab 转正预览页、刷新元信息，不重挂 —— 重挂会把视图退回默认、把树的展开丢掉 */
+  changedInPlace: []
+}>()
+
+const ui = useUiStore()
 
 const tree = useJsonTree({
   sessionId: props.sessionId,
@@ -29,133 +41,159 @@ const tree = useJsonTree({
   onVanished: () => emit('vanished'),
 })
 
-onMounted(() => void tree.load())
-
-const status = computed(() => tree.status.value)
-const selection = computed(() => tree.selection.value)
-
-/* ── 面包屑 ─────────────────────────────────────────── */
-
-function stepLabel(step: JsonStep): string {
-  if ('index' in step) return String(step.index)
-  return jsonNameLabel(step.name) || t.json.emptyName
-}
-
-/** 点面包屑的第 `depth` 段：选中那个祖先，并把它滚进视口。 */
-function selectCrumb(depth: number) {
-  const trail = selection.value?.trail ?? []
-  tree.selectAndReveal(trail.slice(0, depth).reduce(childRef, ROOT_REF))
-}
-
-/* ── 值抽屉 ─────────────────────────────────────────── */
-
-const selectedEntry = computed<JsonEntry | undefined>(() =>
-  selection.value ? tree.entryOf(selection.value) : undefined,
-)
+const textDoc = useJsonTextDoc({
+  sessionId: props.sessionId,
+  keyName: props.keyName,
+  path: [],
+  onVanished: () => emit('vanished'),
+})
 
 /**
- * 按值摘要的对象缓存：抽屉靠值的身份判断「换了一行」（换了就扔掉解码链与已加载的完整值），
- * 数字这类每次现做一个 `RedisText` 的话，任何一格明细到达都会让抽屉以为换了行。
+ * 根的文本为什么打不开：估计大小超过上限，不发 GET。估计拿不到（`memory` 为 null）时不挡，
+ * 只靠取回之后的复核（`redis.json_text_too_large`）。
  */
-const drawerValues = new WeakMap<JsonEntry, RedisText | null>()
-
-const drawerValue = computed<RedisText | null>(() => {
-  const entry = selectedEntry.value
-  if (entry?.state !== 'ok') return null
-  if (!drawerValues.has(entry)) drawerValues.set(entry, drawerValueOf(entry.value))
-  return drawerValues.get(entry) ?? null
+const textBlocked = computed(() => {
+  const budget = props.meta?.text
+  if (!budget?.blocked || budget.memory === null) return null
+  return t.json.view.textBlocked(formatBytes(budget.memory), formatBytes(budget.limit))
 })
 
-/** 只有字符串有完整值可取；数字、布尔、null 随窗口取回的就是全部。 */
-const drawerTarget = computed<ValueRef | null>(() => {
-  const entry = selectedEntry.value
-  const current = selection.value
-  if (!current || entry?.state !== 'ok' || entry.value.kind !== 'string') return null
-  return { kind: 'json', keyBase64: keyIdBase64(props.keyName), path: current.path }
+type View = 'text' | 'tree'
+
+/** 默认视图由元信息决定，只在打开时定一次：元信息之后刷新（写入之后）不把用户切走 */
+const view = ref<View>(props.meta?.defaultView === 'text' && !textBlocked.value ? 'text' : 'tree')
+const treeOpened = ref(false)
+const textOpened = ref(false)
+/** 文本视图整份写回过：树上的结构已经对不上，下次切回树时重读 */
+let treeStale = false
+
+const viewOptions = computed(() => [
+  {
+    value: 'text',
+    label: t.json.view.text,
+    // 已经在文本视图里就不挡：元信息刷新后才超限的，不该把正在看的视图锁住
+    disabled: textBlocked.value !== null && view.value !== 'text',
+    title: textBlocked.value ?? undefined,
+  },
+  { value: 'tree', label: t.json.view.tree },
+])
+
+const viewModel = computed({
+  get: () => view.value,
+  set: (value: string) => {
+    view.value = value === 'text' ? 'text' : 'tree'
+  },
 })
 
-const drawerTitle = computed(() => {
-  const trail = selection.value?.trail
-  if (!trail) return t.viewer.valueDetails
-  const last = trail[trail.length - 1]
-  if (!last) return t.json.drawer.root
-  return 'index' in last ? t.json.drawer.item(last.index) : t.json.drawer.field(stepLabel(last))
-})
+/** 视图第一次打开时读；之后只在过时了才重读（文本有草稿时不重读，由文本视图如实提示） */
+watch(
+  view,
+  (current) => {
+    if (current === 'tree') {
+      if (!treeOpened.value) {
+        treeOpened.value = true
+        void tree.load()
+      } else if (treeStale) {
+        treeStale = false
+        void tree.load()
+      }
+    } else {
+      textOpened.value = true
+      void textDoc.ensureLoaded()
+    }
+  },
+  { immediate: true },
+)
 
-const drawerEmptyText = computed(() => {
-  if (!selection.value) return t.json.drawer.select
-  const entry = selectedEntry.value
-  if (!entry) return t.json.drawer.pending
-  switch (entry.state) {
-    case 'missing':
-      return t.json.drawer.missing
-    case 'stale':
-      return t.json.drawer.stale
-    case 'unaddressable':
-      return t.json.drawer.unaddressable
-    default:
-      return t.json.drawer.container
+/* ── 以文本编辑 ─────────────────────────────────────── */
+
+const editTarget = shallowRef<JsonEditTarget | null>(null)
+
+/**
+ * 树上的「以文本编辑」。根节点的文本就是文本视图，切过去（有草稿就在草稿里定位）；
+ * 其余节点开对话框。根和对话框不会同时编辑同一份文本。
+ */
+async function onEditText(target: JsonEditTarget) {
+  if (target.ref.path.length > 0) {
+    editTarget.value = target
+    return
   }
-})
+  const name = target.focusName
+  if (textBlocked.value) {
+    ui.notify('warn', name ? t.json.edit.unreachable : textBlocked.value)
+    return
+  }
+  view.value = 'text'
+  if (!name) return
+  await textDoc.ensureLoaded()
+  const status = textDoc.status.value
+  if (status.status === 'error' && status.tooLarge) ui.notify('warn', t.json.edit.unreachable)
+  else if (status.status === 'ready' && !textDoc.revealKey(name)) {
+    ui.notify('warn', t.json.text.keyMissing(jsonNameLabel(name) || t.json.emptyName))
+  }
+}
+
+/**
+ * 子节点写成功：刷新树上的这个节点（它在父容器里的那一格与它的子树），整份文本过时，元信息刷新。
+ * 关不关对话框由它自己定：编辑器里还有保存之后的改动时不关。
+ */
+function onSubtreeSaved(ref: JsonNodeRef) {
+  ui.notify('ok', t.common.saved)
+  void tree.refreshNode(ref)
+  textDoc.markStale()
+  emit('changedInPlace')
+}
+
+/** 整份写回成功：树过时，元信息刷新 */
+function onRootSaved() {
+  if (treeOpened.value) treeStale = true
+  emit('changedInPlace')
+}
+
+function onVanished() {
+  editTarget.value = null
+  emit('vanished')
+}
 </script>
 
 <template>
-  <!-- 工具条：「文本 / 树」切换与 JSONPath 查询放在面包屑左侧 -->
-  <div class="toolbar jbar">
-    <nav class="jcrumbs">
-      <button
-        class="jcrumb"
-        :class="{ 'is-current': !selection?.trail.length }"
-        @click="selectCrumb(0)"
-      >
-        <span class="clip">{{ t.json.root }}</span>
-      </button>
-      <template v-for="(step, depth) in selection?.trail ?? []" :key="depth">
-        <Icon name="chevron-right" :size="12" />
-        <!-- 名字与下标是数据：等宽。下标的方括号是 CSS 画的，不是前端拼的路径 -->
-        <button
-          class="jcrumb is-data"
-          :class="{ 'is-index': 'index' in step, 'is-current': depth === selection!.trail.length - 1 }"
-          :title="stepLabel(step)"
-          @click="selectCrumb(depth + 1)"
-        >
-          <span class="clip">{{ stepLabel(step) }}</span>
-        </button>
-      </template>
-    </nav>
-    <Tip :text="t.json.copyPath">
-      <Btn
-        variant="ghost"
-        size="sm"
-        icon="copy"
-        icon-only
-        :disabled="!selection"
-        @click="selection && tree.copyPath(selection)"
-      />
-    </Tip>
-    <span class="spacer" />
-    <Btn size="sm" icon="refresh" @click="tree.load()">{{ t.common.refresh }}</Btn>
-  </div>
-
-  <div v-if="status.status === 'loading'" class="emptyline">
-    <Icon name="loader" :size="16" />
-    <span>{{ t.viewer.reading }}</span>
-  </div>
-  <div v-else-if="status.status !== 'ready'" class="emptyline">
-    <Icon name="alert-circle" :size="16" />
-    <span class="json-load-error selectable">
-      {{ status.status === 'error' ? t.common.withDetail(t.json.loadFailed, status.message) : status.message }}
-    </span>
-    <Btn size="sm" icon="refresh" @click="tree.load()">{{ t.json.reload }}</Btn>
-  </div>
-  <JsonTree v-else :tree="tree" />
-
-  <!-- 只读显示：抽屉本来就没有保存路径。截断契约照旧（totalBytes 非空即截断，抽屉写明并给「加载完整值」） -->
-  <ValueDrawer
-    :title="drawerTitle"
-    :value="drawerValue"
+  <JsonTreeView
+    v-if="treeOpened"
+    v-show="view === 'tree'"
+    :tree="tree"
     :session-id="sessionId"
-    :target="drawerTarget"
-    :empty-text="drawerEmptyText"
+    :key-name="keyName"
+    :readonly="readonly"
+    :text-blocked="textBlocked"
+    @edit-text="onEditText"
+  >
+    <template #lead>
+      <Seg v-model="viewModel" :options="viewOptions" />
+    </template>
+  </JsonTreeView>
+  <JsonTextView
+    v-if="textOpened"
+    v-show="view === 'text'"
+    :doc="textDoc"
+    :session-id="sessionId"
+    :readonly="readonly"
+    @saved="onRootSaved"
+    @open-tree="view = 'tree'"
+  >
+    <template #lead>
+      <Seg v-model="viewModel" :options="viewOptions" />
+    </template>
+  </JsonTextView>
+
+  <JsonTextDialog
+    v-if="editTarget"
+    :key="editTarget.ref.key"
+    :session-id="sessionId"
+    :key-name="keyName"
+    :readonly="readonly"
+    :target="editTarget"
+    @close="editTarget = null"
+    @saved="onSubtreeSaved"
+    @vanished="onVanished"
   />
 </template>

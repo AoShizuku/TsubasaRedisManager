@@ -21,8 +21,10 @@ import type {
   ImportKeysTaskOptions,
   JsonArrayWindow,
   JsonEntry,
+  JsonInput,
   JsonObjectKeys,
   JsonSegment,
+  JsonTextBudget,
   KeyListResult,
   KeyMeta,
   KeyScanTaskOptions,
@@ -384,6 +386,27 @@ export function getJsonArrayWindow(
   count: number,
 ): Promise<JsonArrayWindow> {
   return call('redis_json_array_window', { connectionId, keyBase64: keyIdBase64(key), path, start, count })
+}
+
+/** 子树「以文本编辑」的预检（根用 `KeyMeta.json.text`）。 */
+export function getJsonTextBudget(connectionId: string, key: KeyId, path: JsonSegment[]): Promise<JsonTextBudget> {
+  return call('redis_json_text_budget', { connectionId, keyBase64: keyIdBase64(key), path })
+}
+
+/**
+ * 节点的 JSON 原文（服务端的紧凑形式）。**不截断**：截断的 JSON 不是 JSON，超过上限报 `redis.json_text_too_large`；
+ * 含非 UTF-8 的字符串时是 base64，只读。
+ */
+export function getJsonText(connectionId: string, key: KeyId, path: JsonSegment[]): Promise<RedisText> {
+  return call('redis_json_get_text', { connectionId, keyBase64: keyIdBase64(key), path })
+}
+
+/**
+ * 写一个节点。`path: []` 是整份写回根路径：走脚本保留 TTL，并拒绝已不是 JSON 的 key；
+ * 其余是 `JSON.SET … XX`。服务端回 nil 时后端回读判因（`json_key_changed` / `json_path_missing` / `json_not_written`）。
+ */
+export function setJsonValue(connectionId: string, key: KeyId, path: JsonSegment[], input: JsonInput): Promise<void> {
+  return call('redis_json_set', { connectionId, keyBase64: keyIdBase64(key), path, input })
 }
 
 /** 面包屑与「复制路径」的路径文本：名字是 ASCII 标识符写 `.name`，否则写 `['…']`。不连服务端。 */

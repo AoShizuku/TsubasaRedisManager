@@ -73,6 +73,9 @@
   `JSON.TYPE` 的 `integer` 归并成 `number`，界面不区分两者：Dragonfly 把超出 i64 的整数报成 string，
   valkey-json 把 u64 的最大值报成 number，`JSON.TYPE` 只拿来分容器与标量。`JSON.TYPE` 那一格拿不到（ACL、改名）时
   `json` 与 `size` 都为空，`keyType` 仍是 `json`。
+- **`KeyMeta.json` 还带打开时的默认视图（`defaultView`：`text` / `tree`）与根节点的文本预检（`text`：`JsonTextBudget`）**，
+  都用同一批里已经取到的 `MEMORY USAGE` 算（`models::JsonMeta::new`），不多发命令：内存拿得到且不超过 `DEFAULT_VALUE_LIMIT`
+  才默认用文本，拿不到就用树；内存超过 `FULL_VALUE_LIMIT` 时 `text.blocked`。口径见 [json](json.md)「文本」。
 - **`$` 形式的回复按「恰好一个匹配」读**：`redis_values::single_path_match` 剥掉单元素数组，
   `JsonKind::from_type_reply` 在它之上认类型词。实测形状：RESP2 下四家都是 `[x]`；RESP3 下 RedisJSON 与 Dragonfly 的
   `JSON.TYPE` 多包一层（`[[x]]`），valkey-json 不包；类型词在 valkey-json 上是 simple string，别家是 bulk string。

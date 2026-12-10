@@ -46,6 +46,49 @@ const json: Messages['json'] = {
     matched: (n, total) => `${count(n)} of ${count(total)} match`,
   },
 
+  view: {
+    text: 'Text',
+    tree: 'Tree',
+    textBlocked: (memory, limit) =>
+      `The document is about ${memory}, over the ${limit} limit for opening as text; browse it in the tree instead`,
+    textUnavailable: (reason) => `"Text" is unavailable: ${reason}`,
+  },
+
+  text: {
+    saveRootTitle: "Write back the whole document, keeping the key's TTL",
+    binaryTitle: "The document has strings that aren't UTF-8, so this text can't be saved",
+    binaryBanner:
+      "The document has strings that aren't UTF-8; they're shown as �. Saving this text would change them, so it's read-only. Edit individual nodes in the tree instead.",
+    staleDraft:
+      'This document was just changed in the tree, and the draft in the editor is based on the earlier content: saving overwrites the whole document with it.',
+    discardTitle: 'Discard unsaved changes?',
+    discardBody: "The changes in the editor haven't been saved; loading again discards them.",
+    discard: 'Discard changes',
+    keyMissing: (name) => `Field ${name} wasn't found in the text`,
+    keyGone:
+      "This key no longer exists or is no longer JSON, so the changes weren't saved. Copy the draft first, then check the key again.",
+    copyDraft: 'Copy draft',
+    draftCopied: 'Draft copied',
+    recheckKey: 'Check key again',
+    openTree: 'Browse in tree',
+  },
+
+  edit: {
+    menu: 'Edit as text…',
+    menuReadonly: 'View as text…',
+    inParent: "Edit in parent's text…",
+    inParentReadonly: "View in parent's text…",
+    title: 'Edit as text',
+    titleReadonly: 'View as text',
+    checking: 'Checking the size…',
+    blocked: (memory, limit) =>
+      `This node is about ${memory}, over the ${limit} limit for opening as text; browse it node by node in the tree instead`,
+    unreachable:
+      "This field's name can't be turned into a path, and its parent is over the limit for opening as text: it can't be reached on this server.",
+    note: "Writes only this node; the key's TTL stays as it is.",
+    discardBody: "The changes in the editor haven't been saved; closing the dialog discards them.",
+  },
+
   drawer: {
     root: 'Root',
     field: (name) => `Field ${name}`,

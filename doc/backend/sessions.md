@@ -129,7 +129,9 @@ CLI 与功能路径共用会话的 executor——一条多路复用连接。凡�
 
 - **在现有会话上 `SELECT` 切库。** 功能路径里没有 `SELECT`，CLI 里的也会被拒。一个会话被多个标签页
   与任务共享，在它上面切库会让它们全部悄悄换到别的库，见「CLI 不能改会话的连接状态」。
-- **给 `readonly.rs` 的允许列表加 `MEMORY` / `CONFIG`。** 功能路径本来就不经过它，没有需要；
-  而这两个命令的子命令读写混合，开了洞，CLI 里手输的 `MEMORY PURGE`、`CONFIG SET` 跟着放行，
-  除非再补一层子命令判断——为绕行方案再加一个绕行方案。
+- **给 `readonly.rs` 的允许列表加 `MEMORY` / `CONFIG` / `JSON.DEBUG`。** 功能路径本来就不经过它，没有需要；
+  而这几个命令的子命令读写混合，开了洞，CLI 里手输的 `MEMORY PURGE`、`CONFIG SET`、valkey-json 的
+  `JSON.DEBUG KEYTABLE-CORRUPT`（admin 子命令，故意改坏内部计数）跟着放行，
+  除非再补一层子命令判断——为绕行方案再加一个绕行方案。`JSON.DEBUG` 在 `COMMAND INFO` 里整体标着 readonly，
+  标记管不到子命令。
 - **从连接配置推断只读**，见「只读属于会话」。

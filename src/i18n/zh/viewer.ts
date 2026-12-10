@@ -32,6 +32,12 @@ export default {
       set: (n: number) => `{b}${count(n)}{/b} 成员`,
       zset: (n: number) => `{b}${count(n)}{/b} 成员`,
       stream: (n: number) => `{b}${count(n)}{/b} 条目`,
+      /** JSON 按根的种类出量词；数字、布尔、null 没有大小 */
+      json: {
+        object: (n: number) => `{b}${count(n)}{/b} 字段`,
+        array: (n: number) => `{b}${count(n)}{/b} 项`,
+        string: (n: number) => `{b}${count(n)}{/b} 字节`,
+      },
       unknown: (n: number) => `{b}${count(n)}{/b} 项`,
     },
   },

@@ -39,6 +39,18 @@ const READ_COMMANDS: &[&str] = &[
     "HTTL",
     "HVALS",
     "INFO",
+    // JSON 的读命令（RedisJSON、valkey-json、Dragonfly）。名字带点，比较的是整个命令名。
+    // JSON.DEBUG 不进这张表：valkey-json 的子命令里有 admin 的 KEYTABLE-CORRUPT / KEYTABLE-CLEAR，
+    // 读写混在一个命令名下，同 MEMORY / CONFIG（doc/backend/sessions.md「不做」）。
+    "JSON.ARRINDEX",
+    "JSON.ARRLEN",
+    "JSON.GET",
+    "JSON.MGET",
+    "JSON.OBJKEYS",
+    "JSON.OBJLEN",
+    "JSON.RESP",
+    "JSON.STRLEN",
+    "JSON.TYPE",
     "KEYS",
     "LASTSAVE",
     "LINDEX",
@@ -173,6 +185,49 @@ mod tests {
             "HSETEX",
             "HGETEX",
             "HGETDEL",
+        ] {
+            assert!(is_write_command(command), "{command} should be blocked");
+        }
+    }
+
+    #[test]
+    fn json_reads_pass_and_writes_are_blocked() {
+        for command in [
+            "JSON.GET",
+            "json.get",
+            "Json.Mget",
+            "JSON.TYPE",
+            "JSON.OBJKEYS",
+            "JSON.OBJLEN",
+            "JSON.ARRLEN",
+            "JSON.STRLEN",
+            "JSON.ARRINDEX",
+            "JSON.RESP",
+        ] {
+            assert!(!is_write_command(command), "{command} only reads");
+        }
+        for command in [
+            "JSON.SET",
+            "json.set",
+            "JSON.MSET",
+            "JSON.MERGE",
+            "JSON.DEL",
+            "JSON.FORGET",
+            "JSON.CLEAR",
+            "JSON.TOGGLE",
+            "JSON.NUMINCRBY",
+            "JSON.NUMMULTBY",
+            "JSON.STRAPPEND",
+            "JSON.ARRAPPEND",
+            "JSON.ARRINSERT",
+            "JSON.ARRPOP",
+            "JSON.ARRTRIM",
+            // valkey-json 的 JSON.DEBUG KEYTABLE-CORRUPT 是 admin 子命令
+            "JSON.DEBUG",
+            // 只认整个命令名：前缀、去掉点都不算
+            "JSON",
+            "JSON.",
+            "JSONGET",
         ] {
             assert!(is_write_command(command), "{command} should be blocked");
         }

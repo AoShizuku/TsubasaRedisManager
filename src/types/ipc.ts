@@ -511,7 +511,10 @@ export interface KeyEntry {
    * 进了前端先换成身份 `keyId(key)`（`lib/redisKey.ts`），不要直接拿它比较或显示。
    */
   key: RedisText
-  /** SCAN 不带类型，由后端在同一次往返里 pipeline 一批 TYPE 补上。 */
+  /**
+   * SCAN 不带类型，由后端在同一次往返里 pipeline 一批 TYPE 补上。
+   * 模块类型由后端换成稳定 id（`ReJSON-RL` → `json`），没登记的原样透传。
+   */
   keyType: string | null
   /** 只在 scanKeys 传了 withTtl 时才有；-1 = 永不过期。 */
   ttl: number | null
@@ -533,12 +536,16 @@ export interface KeyListResult {
  */
 export interface KeyMeta {
   key: RedisText
-  /** null = key 不存在（TYPE 返回 none） */
+  /** null = key 不存在（TYPE 返回 none）。口径同 `KeyEntry.keyType` */
   keyType: string | null
   /** -1 = 永不过期，-2 = key 不存在，其余为剩余秒数 */
   ttl: number
-  /** STRING 是字节数，其余类型是成员数 */
+  /**
+   * STRING 是字节数，其余类型是成员数。JSON 按根的种类：对象是字段数、数组是项数、
+   * 字符串是字节数，其他标量为 null
+   */
   size: number | null
+  /** 只有内建类型才有：模块类型（含 json）不发 OBJECT ENCODING */
   encoding: string | null
   memory: number | null
   slot: number | null
@@ -548,12 +555,29 @@ export interface KeyMeta {
    * 识别只在打开 key 时做（后端 GETRANGE 0 15 校验 HYLL 头），SCAN 不做。
    */
   hll: HllMeta | null
+  /**
+   * keyType 是 json 且 `JSON.TYPE key $` 读得出来时非空；那一格被 ACL 挡掉或改名时为 null，
+   * size 也随之为 null。
+   */
+  json: JsonMeta | null
 }
 
 export interface HllMeta {
   /** 头部第 5 字节：dense 定长 12,304 B，sparse 变长 */
   encoding: 'dense' | 'sparse'
 }
+
+/** 镜像 models.rs 的 `JsonMeta`。 */
+export interface JsonMeta {
+  /** 根节点的种类 */
+  root: JsonKind
+}
+
+/**
+ * 镜像 models.rs 的 `JsonKind`。`JSON.TYPE` 的 integer 由后端归并成 number：界面不区分两者，
+ * 标量的种类以 `JSON.GET` 回来的字面量为准。
+ */
+export type JsonKind = 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null'
 
 /* ── HyperLogLog 结构查看器 ───────────────────────────
    镜像 services/hll.rs。所有字段按"能解析到哪一层"降级：

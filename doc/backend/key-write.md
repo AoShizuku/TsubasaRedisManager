@@ -50,6 +50,7 @@ e2e：`tests/redis_key_write.rs` 的 `denied_ttl_does_not_leave_a_permanent_key_
   不同别名实际指向同一个 Key 时 `same_server` 认不出来，由目标的同名保护拒绝。
 - **源**：`SNAPSHOT_SCRIPT` 一次取得 `TYPE`、`DUMP`、`PTTL`、`TIME`，快照与过期状态原子一致。
   脚本只读，所以只读会话可以做源。源在快照之后的变动不追溯到副本——克隆不锁源直到目标写完。
+  脚本回的是 `TYPE` 原文，`clone_task` 归一成类型 id 再报给前端，见 [ipc-contract](ipc-contract.md)「类型识别」。
 - **目标探测**：先 `COMMAND INFO RESTORE`。明确回空表示不支持，停止；ACL 拒绝探测只意味着**未知**，
   交给真实的 `RESTORE` 校验。再用一条单 key 脚本检查同名并取目标 `TIME`（供「跨服务器 TTL」校准）。
 - **目标写入**：`RESTORE_SCRIPT` 一次完成到期检查与 `RESTORE … ABSTTL`。**所有写入都不带 `REPLACE`**：

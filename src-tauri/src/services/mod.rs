@@ -11,6 +11,7 @@ pub mod events;
 pub mod executor;
 pub mod formatter;
 pub mod hll;
+mod key_type;
 mod key_write;
 pub mod native;
 pub mod readonly;

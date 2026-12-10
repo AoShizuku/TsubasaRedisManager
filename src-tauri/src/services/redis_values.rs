@@ -55,6 +55,24 @@ pub fn optional_bytes(value: Option<&redis::Value>) -> Option<Vec<u8>> {
     }
 }
 
+/// JSONPath（`$` 开头）命令只匹配一处时的那一项。
+///
+/// 回复是「每个匹配一项」的数组，只匹配一处也包着一层（`[3]`、`["object"]`）；RESP3 下
+/// RedisJSON 与 Dragonfly 的 `JSON.TYPE` 还要再包一层（`[["object"]]`），valkey-json 不包。
+/// 这里剥掉单元素数组，取出那一项。零个或多个匹配（`[]`、`[a, b]`）是 `None`；
+/// key 不存在时的 nil、RESP3 RedisJSON 的 `[nil]`、错误格原样交出去，由调用方按
+/// `optional_value` / `optional_bytes` 读成 `None`。旧式路径的回复没有外层数组，同样原样交出。
+pub fn single_path_match(cell: Option<&redis::Value>) -> Option<&redis::Value> {
+    let mut value = cell?;
+    while let redis::Value::Array(items) = value {
+        match items.as_slice() {
+            [only] => value = only,
+            _ => return None,
+        }
+    }
+    Some(value)
+}
+
 /// 字节 → `RedisText`，不截断。字段名、成员名这类短值用它。
 pub fn text_from_bytes(bytes: &[u8]) -> RedisText {
     build_text(bytes, None)
@@ -201,9 +219,56 @@ fn convert_map_entries(items: Vec<(redis::Value, redis::Value)>) -> Vec<serde_js
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_key, from_redis_value, text_from_bytes, text_from_bytes_limited, text_from_window,
+        decode_key, from_redis_value, optional_value, single_path_match, text_from_bytes,
+        text_from_bytes_limited, text_from_window,
     };
     use crate::models::RedisValue;
+
+    #[test]
+    fn single_path_match_unwraps_one_match_at_any_depth() {
+        use redis::Value;
+        // RESP2 与 RESP3 的 OBJLEN：[3]
+        let count = Value::Array(vec![Value::Int(3)]);
+        assert_eq!(
+            optional_value::<u64>(single_path_match(Some(&count))),
+            Some(3)
+        );
+        // RESP3 下 RedisJSON 与 Dragonfly 的 JSON.TYPE：[["object"]]
+        let nested = Value::Array(vec![Value::Array(vec![Value::BulkString(
+            b"object".to_vec(),
+        )])]);
+        assert_eq!(
+            single_path_match(Some(&nested)),
+            Some(&Value::BulkString(b"object".to_vec()))
+        );
+        // 旧式路径没有外层数组
+        assert_eq!(
+            single_path_match(Some(&Value::Int(7))),
+            Some(&Value::Int(7))
+        );
+    }
+
+    #[test]
+    fn single_path_match_reads_type_mismatches_and_missing_keys_as_none() {
+        use redis::Value;
+        // 类型不符：[nil]
+        let mismatch = Value::Array(vec![Value::Nil]);
+        assert_eq!(
+            optional_value::<u64>(single_path_match(Some(&mismatch))),
+            None
+        );
+        // key 不存在：nil
+        assert_eq!(
+            optional_value::<u64>(single_path_match(Some(&Value::Nil))),
+            None
+        );
+        // 路径不存在：[]
+        assert_eq!(single_path_match(Some(&Value::Array(vec![]))), None);
+        // 多处匹配不是「那一项」
+        let many = Value::Array(vec![Value::Int(1), Value::Int(2)]);
+        assert_eq!(single_path_match(Some(&many)), None);
+        assert_eq!(single_path_match(None), None);
+    }
 
     #[test]
     fn decodes_key_bytes_and_rejects_bad_base64() {

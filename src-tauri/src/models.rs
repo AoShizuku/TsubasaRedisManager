@@ -216,7 +216,8 @@ pub struct KeyEntry {
     /// 见 `doc/backend/ipc-contract.md`「写入参数是字节」。
     pub key: RedisText,
     /// SCAN 本身不带类型，由后端在同一次往返里补一批 `TYPE`。
-    /// key 在 SCAN 与 TYPE 之间被删掉时为 `None`。
+    /// key 在 SCAN 与 TYPE 之间被删掉时为 `None`。模块类型经 `key_type::normalize_key_type`
+    /// 换成稳定 id（`ReJSON-RL` → `json`），没登记的原样透传。
     pub key_type: Option<String>,
     /// 只在请求方要了才有（每 key 多一条 `TTL`，成本翻倍）。
     /// 对应设置项「外观 → Key 树 → 显示 TTL 标记」。
@@ -235,12 +236,14 @@ pub struct KeyEntry {
 #[serde(rename_all = "camelCase")]
 pub struct KeyMeta {
     pub key: RedisText,
-    /// key 不存在时为 `None`（`TYPE` 返回 `none`）。
+    /// key 不存在时为 `None`（`TYPE` 返回 `none`）。口径同 `KeyEntry::key_type`。
     pub key_type: Option<String>,
     /// `-1` 永不过期，`-2` key 不存在，其余为剩余秒数。
     pub ttl: i64,
-    /// 元素数量。STRING 是字节数，其余是成员数。
+    /// 元素数量。STRING 是字节数，其余是成员数。JSON 按根的种类：对象是字段数、
+    /// 数组是项数、字符串是字节数，其他标量为 `None`。
     pub size: Option<u64>,
+    /// 只有内建类型才有：模块类型的 `OBJECT ENCODING` 一律回 `raw`，不发。
     pub encoding: Option<String>,
     pub memory: Option<u64>,
     /// 只有集群才有槽位概念，单机下这一格不显示而不是显示 0。
@@ -249,6 +252,59 @@ pub struct KeyMeta {
     /// **子形态**而不是第七种类型（`TYPE` 就返回 string），`key_type` 不动，
     /// 前端据此换用 HLL 查看器。识别只发生在打开 key 时，SCAN 不做。
     pub hll: Option<HllMeta>,
+    /// `key_type` 是 `json` 且 `JSON.TYPE key $` 读得出来时为 `Some`；
+    /// 那一格被 ACL 挡掉或改名时为 `None`，`size` 也随之为空。
+    pub json: Option<JsonMeta>,
+}
+
+/// JSON 文档的元信息。见 `doc/backend/ipc-contract.md`「类型识别」。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JsonMeta {
+    /// 根节点的种类。
+    pub root: JsonKind,
+}
+
+/// JSON 节点的种类。
+///
+/// `JSON.TYPE` 的 `integer` 归并成 `number`：界面不区分两者。标量的种类以 `JSON.GET`
+/// 回来的字面量为准，`JSON.TYPE` 只用来分容器与标量——Dragonfly 把超出 i64 的整数报成 string，
+/// valkey-json 把 u64 最大值报成 number 而不是 integer。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JsonKind {
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    Null,
+}
+
+impl JsonKind {
+    /// `JSON.TYPE` 回的一个类型词。不认识的词是 `None`。
+    pub(crate) fn from_type_name(name: &[u8]) -> Option<Self> {
+        Some(match name {
+            b"object" => Self::Object,
+            b"array" => Self::Array,
+            b"string" => Self::String,
+            b"integer" | b"number" => Self::Number,
+            b"boolean" => Self::Boolean,
+            b"null" => Self::Null,
+            _ => return None,
+        })
+    }
+
+    /// `JSON.TYPE key <只匹配一处的 $ 路径>` 的回复（pipeline 里的一格）。
+    ///
+    /// 实测形状：RESP2 下四家都是 `[t]`；RESP3 下 RedisJSON 与 Dragonfly 是 `[[t]]`，
+    /// valkey-json 仍是 `[t]`。`t` 在 valkey-json 上是 simple string，其余是 bulk string。
+    /// 旧式路径回裸的 `t`，一并接住。key 不存在（nil 或 RESP3 RedisJSON 的 `[nil]`）、
+    /// 路径不存在（`[]`）、多处匹配、key 不是 JSON（错误格）都是 `None`。
+    pub(crate) fn from_type_reply(cell: Option<&redis::Value>) -> Option<Self> {
+        use crate::services::redis_values::{optional_bytes, single_path_match};
+        Self::from_type_name(&optional_bytes(single_path_match(cell))?)
+    }
 }
 
 /// HLL 子形态的元信息。见 `services/hll.rs` 与 `doc/backend/hll.md`。
@@ -876,6 +932,84 @@ mod tests {
             serde_json::to_value(TaskNotice::CloneCancelling).unwrap(),
             serde_json::json!({ "kind": "cloneCancelling" })
         );
+    }
+
+    #[test]
+    fn json_kinds_serialize_lowercase_for_ipc_ts() {
+        assert_eq!(
+            serde_json::to_value(JsonMeta {
+                root: JsonKind::Object
+            })
+            .unwrap(),
+            serde_json::json!({ "root": "object" })
+        );
+        assert_eq!(
+            serde_json::to_value(JsonKind::Boolean).unwrap(),
+            serde_json::json!("boolean")
+        );
+    }
+
+    #[test]
+    fn json_type_names_fold_integer_into_number() {
+        assert_eq!(JsonKind::from_type_name(b"integer"), Some(JsonKind::Number));
+        assert_eq!(JsonKind::from_type_name(b"number"), Some(JsonKind::Number));
+        assert_eq!(JsonKind::from_type_name(b"null"), Some(JsonKind::Null));
+        assert_eq!(JsonKind::from_type_name(b"Object"), None);
+        assert_eq!(JsonKind::from_type_name(b""), None);
+    }
+
+    #[test]
+    fn json_type_replies_are_read_in_every_observed_shape() {
+        use redis::Value;
+        let bulk = |text: &str| Value::BulkString(text.as_bytes().to_vec());
+        // RESP2，RedisJSON 与 Dragonfly
+        let resp2 = Value::Array(vec![bulk("object")]);
+        assert_eq!(
+            JsonKind::from_type_reply(Some(&resp2)),
+            Some(JsonKind::Object)
+        );
+        // valkey-json：simple string，RESP2 与 RESP3 同形
+        let valkey = Value::Array(vec![Value::SimpleString("array".into())]);
+        assert_eq!(
+            JsonKind::from_type_reply(Some(&valkey)),
+            Some(JsonKind::Array)
+        );
+        // RESP3，RedisJSON 与 Dragonfly 多包一层
+        let resp3 = Value::Array(vec![Value::Array(vec![bulk("integer")])]);
+        assert_eq!(
+            JsonKind::from_type_reply(Some(&resp3)),
+            Some(JsonKind::Number)
+        );
+        // 旧式路径：裸的类型词
+        assert_eq!(
+            JsonKind::from_type_reply(Some(&bulk("string"))),
+            Some(JsonKind::String)
+        );
+    }
+
+    #[test]
+    fn json_type_replies_without_exactly_one_kind_are_none() {
+        use redis::Value;
+        let bulk = |text: &str| Value::BulkString(text.as_bytes().to_vec());
+        // key 不存在：nil；RESP3 RedisJSON 是 [nil]
+        assert_eq!(JsonKind::from_type_reply(Some(&Value::Nil)), None);
+        assert_eq!(
+            JsonKind::from_type_reply(Some(&Value::Array(vec![Value::Nil]))),
+            None
+        );
+        // 路径不存在
+        assert_eq!(JsonKind::from_type_reply(Some(&Value::Array(vec![]))), None);
+        // 多处匹配
+        let many = Value::Array(vec![bulk("object"), bulk("array")]);
+        assert_eq!(JsonKind::from_type_reply(Some(&many)), None);
+        // key 不是 JSON（错误格；`ServerError` 的内部表示是 crate 私有的，借解析器造一格）
+        let error = redis::parse_redis_value(b"-WRONGTYPE Not a JSON document key\r\n").unwrap();
+        assert!(matches!(error, Value::ServerError(_)));
+        assert_eq!(JsonKind::from_type_reply(Some(&error)), None);
+        assert_eq!(JsonKind::from_type_reply(None), None);
+        // 不认识的词
+        let odd = Value::Array(vec![bulk("decimal")]);
+        assert_eq!(JsonKind::from_type_reply(Some(&odd)), None);
     }
 
     #[test]

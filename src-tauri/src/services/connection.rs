@@ -5,12 +5,13 @@ use std::time::Instant;
 
 use crate::error::{AppError, AppResult, CliRejection, ErrorCode};
 use crate::models::{
-    CommandResult, ConnectionConfig, ConnectionOpened, KeyEntry, KeyListResult, KeyMeta, SshOptions,
+    CommandResult, ConnectionConfig, ConnectionOpened, JsonKind, JsonMeta, KeyEntry, KeyListResult,
+    KeyMeta, SshOptions,
 };
 use crate::services::capabilities::{self, Capabilities, CommandProbe, ServerIdentity};
 use crate::services::config::{build_connection_plan, ConnectionMode};
 use crate::services::executor::{PipelineTarget, RedisExecutor};
-use crate::services::{cli, cluster, hll, readonly, redis_values, sentinel, ssh, tls};
+use crate::services::{cli, cluster, hll, key_type, readonly, redis_values, sentinel, ssh, tls};
 use crate::state::{
     AppState, RedisSession, RedisSessionRuntime, RedisSessionRuntimeHandle, SessionResource,
 };
@@ -542,8 +543,7 @@ pub(crate) async fn annotate_keys(
         .enumerate()
         .map(|(index, key)| KeyEntry {
             // SCAN 与 TYPE 之间 key 可能已经被删掉，那时 TYPE 返回 none
-            key_type: redis_values::optional_value::<String>(replies.get(index))
-                .filter(|key_type| key_type != "none"),
+            key_type: key_type::key_type_cell(replies.get(index)),
             ttl: if with_ttl {
                 redis_values::optional_value::<i64>(replies.get(total + index))
             } else {
@@ -675,7 +675,7 @@ pub(crate) fn encode_cluster_scan_cursor(cursors: &HashMap<String, String>) -> S
     )
 }
 
-/// 各类型的元素计数命令。与前端 `lib/keyTypes.ts` 的 `sizeCommand` 一一对应。
+/// 内建类型的元素计数命令。JSON 的大小取决于根的种类，一条命令管不了，见 `get_key_meta`。
 fn size_command(key_type: &str) -> Option<&'static str> {
     match key_type {
         "string" => Some("STRLEN"),
@@ -686,6 +686,27 @@ fn size_command(key_type: &str) -> Option<&'static str> {
         "stream" => Some("XLEN"),
         _ => None,
     }
+}
+
+/// 读 `get_key_meta` 第二批里 JSON 的四格（`JSON.TYPE` / `OBJLEN` / `ARRLEN` / `STRLEN`，
+/// 都是 `$` 形式），返回根的种类与按它取的大小。
+///
+/// 只取与根种类对应的那一格：对象是字段数、数组是项数、字符串是字节数，其他标量没有大小。
+/// pipeline 不是事务，两条命令之间根被换成别的种类时，对应那一格是 `[nil]`，大小如实为空。
+fn read_json_meta<'a>(
+    cells: &mut impl Iterator<Item = &'a redis::Value>,
+) -> (Option<JsonMeta>, Option<u64>) {
+    let root = JsonKind::from_type_reply(cells.next());
+    let mut length =
+        || redis_values::optional_value::<u64>(redis_values::single_path_match(cells.next()));
+    let (objlen, arrlen, strlen) = (length(), length(), length());
+    let size = match root {
+        Some(JsonKind::Object) => objlen,
+        Some(JsonKind::Array) => arrlen,
+        Some(JsonKind::String) => strlen,
+        _ => None,
+    };
+    (root.map(|root| JsonMeta { root }), size)
 }
 
 pub async fn get_key_meta(
@@ -707,8 +728,7 @@ pub async fn get_key_meta(
         .await?;
 
     let ttl = redis_values::optional_value::<i64>(probe.get(1)).unwrap_or(-2);
-    let key_type =
-        redis_values::optional_value::<String>(probe.first()).filter(|key_type| key_type != "none");
+    let key_type = key_type::key_type_cell(probe.first());
 
     // key 不在了就到此为止：后面几条对着一个不存在的 key 发没有意义。
     let Some(key_type) = key_type else {
@@ -721,6 +741,7 @@ pub async fn get_key_meta(
             memory: None,
             slot: None,
             hll: None,
+            json: None,
         });
     };
 
@@ -734,7 +755,19 @@ pub async fn get_key_meta(
         }
         None => false,
     };
-    detail.cmd("OBJECT").arg("ENCODING").arg(key);
+    // JSON 的大小取决于根的种类：四条都用 `$` 形式发，类型不符的那几条回 `[nil]`
+    // （key 在两批之间被删掉时是 nil 或错误），按 `JSON.TYPE` 取其中一格。
+    let probe_json = key_type == key_type::JSON;
+    if probe_json {
+        for command in ["JSON.TYPE", "JSON.OBJLEN", "JSON.ARRLEN", "JSON.STRLEN"] {
+            detail.cmd(command).arg(key).arg("$");
+        }
+    }
+    // 模块类型的 OBJECT ENCODING 一律回 raw，元信息头上显示它没有意义。
+    let has_encoding = key_type::is_builtin_type(&key_type);
+    if has_encoding {
+        detail.cmd("OBJECT").arg("ENCODING").arg(key);
+    }
     detail.cmd("MEMORY").arg("USAGE").arg(key);
     if cluster {
         detail.cmd("CLUSTER").arg("KEYSLOT").arg(key);
@@ -750,25 +783,33 @@ pub async fn get_key_meta(
         .query_pipeline_raw(detail, PipelineTarget::Key(key))
         .await?;
 
-    let mut cell = if has_size { 1 } else { 0 };
-    let size = if has_size {
-        redis_values::optional_value::<u64>(detail.first())
+    // 按上面的发送顺序逐格读
+    let mut cells = detail.iter();
+    let mut size = if has_size {
+        redis_values::optional_value::<u64>(cells.next())
     } else {
         None
     };
-    let encoding = redis_values::optional_value::<String>(detail.get(cell));
-    cell += 1;
-    let memory = redis_values::optional_value::<u64>(detail.get(cell));
-    cell += 1;
+    let json = if probe_json {
+        let (json, json_size) = read_json_meta(&mut cells);
+        size = json_size;
+        json
+    } else {
+        None
+    };
+    let encoding = if has_encoding {
+        redis_values::optional_value::<String>(cells.next())
+    } else {
+        None
+    };
+    let memory = redis_values::optional_value::<u64>(cells.next());
     let slot = if cluster {
-        let value = redis_values::optional_value::<u16>(detail.get(cell));
-        cell += 1;
-        value
+        redis_values::optional_value::<u16>(cells.next())
     } else {
         None
     };
     let hll = if probe_hll {
-        redis_values::optional_bytes(detail.get(cell)).and_then(|bytes| hll::detect(&bytes))
+        redis_values::optional_bytes(cells.next()).and_then(|bytes| hll::detect(&bytes))
     } else {
         None
     };
@@ -782,6 +823,7 @@ pub async fn get_key_meta(
         memory,
         slot,
         hll,
+        json,
     })
 }
 
@@ -1134,13 +1176,13 @@ mod tests {
     use super::{
         build_cluster_seed_url, build_cluster_ssh_seed_urls, build_connection_info,
         decode_cluster_scan_cursor, encode_cluster_scan_cursor, execute_cli,
-        is_supported_connection_mode, open_dedicated_client, parse_scan_response,
+        is_supported_connection_mode, open_dedicated_client, parse_scan_response, read_json_meta,
         reject_dedicated_tls_servername_override, sentinel_connection_strategy,
         tls_servername_resolver, uses_resolved_sentinel_master_ssh_tunnel, ConnectionMode,
         SentinelConnectionStrategy,
     };
     use crate::error::AppError;
-    use crate::models::{ConnectionConfig, SentinelOptions, SshOptions, SslOptions};
+    use crate::models::{ConnectionConfig, JsonKind, SentinelOptions, SshOptions, SslOptions};
     use crate::services::cluster::{self, ClusterNode};
     use crate::state::AppState;
     use redis::io::AsyncDNSResolver;
@@ -1162,6 +1204,56 @@ mod tests {
             ssh_options: None,
             sentinel_options: None,
         }
+    }
+
+    /// `get_key_meta` 第二批里 JSON 的四格：`TYPE`、`OBJLEN`、`ARRLEN`、`STRLEN`（RESP2 形状）。
+    fn json_cells(kind: &str, lengths: [Option<i64>; 3]) -> Vec<redis::Value> {
+        let length = |value: Option<i64>| {
+            redis::Value::Array(vec![value.map_or(redis::Value::Nil, redis::Value::Int)])
+        };
+        let mut cells = vec![redis::Value::Array(vec![redis::Value::BulkString(
+            kind.as_bytes().to_vec(),
+        )])];
+        cells.extend(lengths.map(length));
+        // 后面紧跟着 MEMORY USAGE 那一格：只能读走自己的四格
+        cells.push(redis::Value::Int(4096));
+        cells
+    }
+
+    #[test]
+    fn json_meta_takes_the_size_that_matches_the_root() {
+        for (kind, lengths, root, size) in [
+            ("object", [Some(3), None, None], JsonKind::Object, Some(3)),
+            ("array", [None, Some(5), None], JsonKind::Array, Some(5)),
+            ("string", [None, None, Some(8)], JsonKind::String, Some(8)),
+            ("integer", [None, None, None], JsonKind::Number, None),
+            ("number", [None, None, None], JsonKind::Number, None),
+            ("boolean", [None, None, None], JsonKind::Boolean, None),
+            ("null", [None, None, None], JsonKind::Null, None),
+        ] {
+            let cells = json_cells(kind, lengths);
+            let mut iter = cells.iter();
+            let (json, got) = read_json_meta(&mut iter);
+            assert_eq!(json.map(|json| json.root), Some(root), "{kind}");
+            assert_eq!(got, size, "{kind}");
+            assert_eq!(iter.next(), Some(&redis::Value::Int(4096)), "{kind}");
+        }
+    }
+
+    #[test]
+    fn json_meta_never_reports_a_size_from_another_kind() {
+        // 两条命令之间根从对象换成了数组：TYPE 说 object，OBJLEN 已是 [nil]
+        let cells = json_cells("object", [None, Some(5), None]);
+        let (json, size) = read_json_meta(&mut cells.iter());
+        assert_eq!(json.map(|json| json.root), Some(JsonKind::Object));
+        assert_eq!(size, None);
+
+        // JSON.TYPE 被 ACL 挡掉（错误格）：没有根，也就不取大小
+        let mut cells = json_cells("object", [Some(3), None, None]);
+        cells[0] = redis::parse_redis_value(b"-NOPERM no permissions\r\n").unwrap();
+        let (json, size) = read_json_meta(&mut cells.iter());
+        assert!(json.is_none());
+        assert_eq!(size, None);
     }
 
     #[test]

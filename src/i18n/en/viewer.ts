@@ -26,6 +26,11 @@ const viewer: Messages['viewer'] = {
       set: (n) => `{b}${count(n)}{/b} ${plural(n, 'member', 'members')}`,
       zset: (n) => `{b}${count(n)}{/b} ${plural(n, 'member', 'members')}`,
       stream: (n) => `{b}${count(n)}{/b} ${plural(n, 'entry', 'entries')}`,
+      json: {
+        object: (n) => `{b}${count(n)}{/b} ${plural(n, 'field', 'fields')}`,
+        array: (n) => `{b}${count(n)}{/b} ${plural(n, 'item', 'items')}`,
+        string: (n) => `{b}${count(n)}{/b} ${plural(n, 'byte', 'bytes')}`,
+      },
       unknown: (n) => `{b}${count(n)}{/b} ${plural(n, 'item', 'items')}`,
     },
   },

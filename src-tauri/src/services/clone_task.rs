@@ -11,7 +11,7 @@ use crate::services::key_write::{
     SNAPSHOT_SCRIPT,
 };
 use crate::services::redis_values::text_from_bytes;
-use crate::services::{connection, task};
+use crate::services::{connection, key_type, task};
 use crate::state::AppState;
 use std::future::Future;
 use std::sync::{
@@ -210,6 +210,8 @@ impl Run {
         let (key_type, dump, expires_at, ttl): (String, Vec<u8>, String, i64) =
             redis::from_redis_value(reply)
                 .map_err(|e| AppError::RedisCommandFailed(e.to_string()))?;
+        // 快照脚本回的是 `TYPE` 原文，与扫描、元信息同一处归一
+        let key_type = key_type::normalize_key_type(key_type);
         let (mode, milliseconds) = self.expiry.args(true)?;
         let preserved = if same_server(&self.source, &self.target) {
             expires_at

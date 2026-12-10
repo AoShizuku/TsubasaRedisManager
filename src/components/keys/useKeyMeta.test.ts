@@ -19,7 +19,7 @@ function deferred<T>() {
 }
 
 function meta(ttl: number): KeyMeta {
-  return { key: textValue('k'), keyType: 'string', ttl, size: 1, encoding: null, memory: null, slot: null, hll: null }
+  return { key: textValue('k'), keyType: 'string', ttl, size: 1, encoding: null, memory: null, slot: null, hll: null, json: null }
 }
 
 describe('useKeyMeta.refresh 的乱序响应', () => {

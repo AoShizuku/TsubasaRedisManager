@@ -308,7 +308,8 @@ e2e：`tests/redis_import_export.rs` 的 `command_import_rejects_select_and_keep
 
 树的契约是「SCAN 返回的 key 自带类型」，任务路径与取值路径（`redis_scan_keys`）必须给出同一形状。
 `scan_and_annotate_one_page` 逐页复用 `connection::annotate_keys`，在同一次持锁交互里 pipeline 一批 `TYPE`
-（`withTtl` 时 `TTL` 同批），事件项 `TaskEventItem::Key` 带 `keyType`。集群下每批 key 来自同一个主节点，
+（`withTtl` 时 `TTL` 同批），事件项 `TaskEventItem::Key` 带 `keyType`——与取值路径同一处归一的类型 id，
+见 [ipc-contract](ipc-contract.md)「类型识别」。集群下每批 key 来自同一个主节点，
 注解 pipeline 整批打回那个节点，见 [cluster](cluster.md)「Pipeline 必须说明落点」。
 单格被 ACL 挡掉降级成空，不影响别的 key；整批失败说明连接层坏了，任务判失败。
 

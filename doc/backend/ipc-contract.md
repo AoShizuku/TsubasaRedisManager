@@ -1,6 +1,6 @@
 # IPC 契约
 
-覆盖：`src-tauri/src/commands/`、`src-tauri/src/services/values.rs`、`src-tauri/src/services/redis_values.rs`、`src-tauri/src/models.rs`、`src-tauri/src/error.rs`（`AppErrorPayload`、`CodedError`、`InvalidKey`）、`src-tauri/src/error_codes.rs`、`src-tauri/tests/redis_binary_keys.rs`（单 key 命令、元信息的槽位）、`src-tauri/tests/redis_stream_write.rs`、`src-tauri/tests/redis_stream_groups.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_bitmap.rs`、`src/api/`、`src/types/ipc.ts`、`src/lib/redisText.ts`
+覆盖：`src-tauri/src/commands/`、`src-tauri/src/services/values.rs`、`src-tauri/src/services/redis_values.rs`、`src-tauri/src/services/key_type.rs`、`src-tauri/src/services/connection.rs`（`annotate_keys` 与 `get_key_meta` 的类型归一、`read_json_meta`）、`src-tauri/src/models.rs`、`src-tauri/src/error.rs`（`AppErrorPayload`、`CodedError`、`InvalidKey`）、`src-tauri/src/error_codes.rs`、`src-tauri/tests/redis_binary_keys.rs`（单 key 命令、元信息的槽位）、`src-tauri/tests/redis_stream_write.rs`、`src-tauri/tests/redis_stream_groups.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_bitmap.rs`、`src-tauri/tests/redis_json.rs`、`src/api/`、`src/types/ipc.ts`、`src/lib/redisText.ts`、`src/lib/keyTypes.ts`（类型 id 的识别）
 
 前端与 Rust 之间的边界是一组**按类型划分的语义化命令**：前端说「取这个 hash 的下一页」，
 不说「发一条 `HSCAN`」。边界画在这里，是因为反过来的形状——前端拼命令、后端透传——
@@ -34,6 +34,56 @@
 - **批量是任务，不是命令。** 长耗时、可取消、带进度的操作（批量删除、批量 TTL、导入导出、
   克隆、内存分析）走 `services/task.rs` 的 `redis_start_*`。往命令层塞一个「批量」，
   这条线就松了。
+
+## 类型识别
+
+`keyType`（`KeyEntry`、`KeyMeta`、任务事件项、克隆快照与 `KeyWriteResult`）是**类型 id**，不是 `TYPE` 的原文。
+归一只在后端一处：`services/key_type.rs` 的 `normalize_key_type`（pipeline 里的一格用 `key_type_cell`，
+顺带把 `none` 读成「key 已不在」）。内建类型的回复本身就是 id；模块类型换成登记过的稳定 id，
+现在只有 `ReJSON-RL` → `json`（RedisJSON、valkey-json、Dragonfly 的 JSON 都回这个串）。
+
+- **产出 `keyType` 的地方都经过它**：`connection::annotate_keys`（侧栏扫描，以及扫描任务的事件项，
+  见 [tasks](tasks.md)「事件项带 keyType」）、`connection::get_key_meta`、克隆（`SNAPSHOT_SCRIPT` 回的是 `TYPE` 原文，
+  `clone_task` 归一后才进快照与结果）。前端不认识 `ReJSON-RL` 这种串：一种类型两个名字，每个按类型分支的地方
+  都要写两遍，漏一处就是一个灰点。
+- **没登记的模块类型原样透传**，前端照旧显示「未知」与中性灰点（`src/lib/keyTypes.ts` 认不出的一律退回 `none`）。
+  后端的 `MODULE_TYPES` 与前端的 `KEY_TYPES` 一起加；界面用不到的类型不预先登记，没人用的条目没人验证。
+- 前端的 `KEY_TYPES` 只管识别与显示。新建 Key 能建哪几种以 `src/lib/keyCreation.ts` 的 `CREATE_TYPES` 为准，
+  两张表各自增减。
+
+### 元信息头
+
+`get_key_meta` 的第二批按类型 id 选命令：
+
+| 类型 | 大小 | `OBJECT ENCODING` |
+|---|---|---|
+| 内建类型 | `size_command`：`STRLEN` / `HLEN` / `LLEN` / `SCARD` / `ZCARD` / `XLEN` | 发 |
+| `json` | `JSON.TYPE`、`JSON.OBJLEN`、`JSON.ARRLEN`、`JSON.STRLEN`，路径都是 `$`，按根的种类取一格 | 不发 |
+| 没登记的模块类型 | 没有 | 不发 |
+
+`MEMORY USAGE`、集群下的 `CLUSTER KEYSLOT` 对所有类型照发；对 JSON，`MEMORY USAGE` 会遍历整棵树。
+
+- **模块类型不发 `OBJECT ENCODING`。** 它们一律回 `raw`，元信息头写一个「编码 raw」没有意义。
+  判据是「不是内建类型」（`key_type::is_builtin_type`），登记与否都一样，`encoding` 为空。
+- **JSON 的大小取决于根的种类**，一条命令管不了：四条一起发，类型不符的那几条回 `[nil]`，不报错。
+  对象取字段数、数组取项数、字符串取 `STRLEN` 的 UTF-8 字节数，数字、布尔、`null` 没有大小。
+  **只读与根的种类对应的那一格**（`connection::read_json_meta`）：pipeline 不是事务，两条命令之间根被换成别的种类时，
+  对应那一格是 `[nil]`，大小如实为空，不冒用另一种长度。
+- **根的种类进 `KeyMeta.json.root`**（`models::JsonKind`：`object` / `array` / `string` / `number` / `boolean` / `null`）。
+  `JSON.TYPE` 的 `integer` 归并成 `number`，界面不区分两者：Dragonfly 把超出 i64 的整数报成 string，
+  valkey-json 把 u64 的最大值报成 number，`JSON.TYPE` 只拿来分容器与标量。`JSON.TYPE` 那一格拿不到（ACL、改名）时
+  `json` 与 `size` 都为空，`keyType` 仍是 `json`。
+- **`$` 形式的回复按「恰好一个匹配」读**：`redis_values::single_path_match` 剥掉单元素数组，
+  `JsonKind::from_type_reply` 在它之上认类型词。实测形状：RESP2 下四家都是 `[x]`；RESP3 下 RedisJSON 与 Dragonfly 的
+  `JSON.TYPE` 多包一层（`[[x]]`），valkey-json 不包；类型词在 valkey-json 上是 simple string，别家是 bulk string。
+  key 在两批之间消失时各家不同（RedisJSON 三条长度命令都报错，Dragonfly 的 `OBJLEN` / `STRLEN` 报错而 `ARRLEN` 回 nil，
+  valkey-json 都回 nil，`JSON.TYPE` 四家都回 nil），一律读成空。
+  会话固定 RESP2（CLI 拦 `HELLO 3`，见 [sessions](sessions.md)「CLI 不能改会话的连接状态」），两种协议的形状都接住，
+  协议哪天变了也不会静默读空。
+
+e2e：`tests/redis_json.rs`，Redis 8、Redis Stack 7.2、valkey-bundle、Dragonfly 四家各跑一遍：侧栏扫描、扫描任务的页循环、
+元信息头、克隆都给出 `json`；对象、数组、字符串、整数、浮点、布尔、`null` 根的 `json.root` 与 `size`；`encoding` 为空，
+`MEMORY USAGE` 与 TTL 照常；只读会话的 CLI 放行 JSON 读命令、拦下写命令。
 
 ## 参数形状按分页语义
 

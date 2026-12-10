@@ -271,7 +271,7 @@ function runningSnapshot(taskId: string): TaskStatusSnapshot {
 
 /** getKeyMeta 的未命中形状：keyType 为 null 即 key 不存在。 */
 function missMeta(key: string): KeyMeta {
-  return { key: textValue(key), keyType: null, ttl: -2, size: null, encoding: null, memory: null, slot: null, hll: null }
+  return { key: textValue(key), keyType: null, ttl: -2, size: null, encoding: null, memory: null, slot: null, hll: null, json: null }
 }
 
 function keyNames(session: { keys: LoadedKey[] }): string[] {

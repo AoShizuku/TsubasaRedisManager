@@ -2,7 +2,7 @@ import { ref } from 'vue'
 import { getKeyMeta } from '@/api/redis'
 import { toFault, type AppFault } from '@/api/invoke'
 import type { KeyId } from '@/lib/redisKey'
-import type { HllMeta } from '@/types/ipc'
+import type { HllMeta, JsonMeta } from '@/types/ipc'
 
 /**
  * Key 的元信息。
@@ -24,6 +24,8 @@ export function useKeyMeta(sessionId: string, key: KeyId) {
   const slot = ref<number | null>(null)
   /** 非空 = HLL 子形态（string 且带合法 HYLL 头），KeyTab 据此换查看器 */
   const hll = ref<HllMeta | null>(null)
+  /** 非空 = JSON 且读得出根的种类；元信息头的大小量词随它变 */
+  const json = ref<JsonMeta | null>(null)
   /** TYPE 返回 none 或 TTL 返回 -2：key 已经不在了，不要继续显示一张陈旧的表 */
   const missing = ref(false)
   const loading = ref(false)
@@ -49,6 +51,7 @@ export function useKeyMeta(sessionId: string, key: KeyId) {
       memory.value = meta.memory
       slot.value = meta.slot
       hll.value = meta.hll
+      json.value = meta.json
       missing.value = meta.keyType === null || meta.ttl === -2
     } catch (e) {
       if (mine === seq) error.value = toFault(e)
@@ -57,5 +60,5 @@ export function useKeyMeta(sessionId: string, key: KeyId) {
     }
   }
 
-  return { type, ttl, size, encoding, memory, slot, hll, missing, loading, error, refresh }
+  return { type, ttl, size, encoding, memory, slot, hll, json, missing, loading, error, refresh }
 }

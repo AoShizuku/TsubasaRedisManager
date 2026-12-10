@@ -170,7 +170,9 @@ async function onChangedInPlace() {
 
 const scope = computed(() => tabs.scopeLabel(props.tab.sessionId))
 const sizeLabel = computed(() =>
-  meta.size.value === null ? null : keyTypeSizeLabel(meta.type.value, meta.size.value),
+  meta.size.value === null
+    ? null
+    : keyTypeSizeLabel(meta.type.value, meta.size.value, meta.json.value?.root ?? null),
 )
 
 /**

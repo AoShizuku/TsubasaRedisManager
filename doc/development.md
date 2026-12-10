@@ -25,6 +25,10 @@ e2e 测试默认 `#[ignore]`，`npm run check` 必须在没有 Redis 的机器�
 KeyDB、Dragonfly（端口与镜像以脚本里的 `$Matrix` 为准），供 `tests/redis_capabilities.rs` 与
 `tests/redis_hash_save.rs`（Hash 字段 TTL 在各实现上的保存路径）用。
 身份字段与能力结论只能对着真实服务端定，见 [backend/capabilities](backend/capabilities.md)。
+JSON 的四家实现也在这个矩阵里：Redis 8（自带模块）、Redis Stack 7.2、valkey-bundle、Dragonfly，供 `tests/redis_json.rs` 用
+（端口变量 `TEST_REDIS_8_PORT`、`TEST_REDIS_STACK_PORT`、`TEST_VALKEY_BUNDLE_PORT`、`TEST_DRAGONFLY_PORT`）。
+Stack 与 valkey-bundle 的模块由镜像的入口脚本加载，所以它们的条目不传启动参数（`Args`），关持久化走镜像认的环境变量（`Env`）：
+换掉启动命令，模块就没了。
 其中的 Redis 5 也是老语法的基线：`tests/redis_stream_write.rs` 与 `tests/redis_stream_groups.rs` 凡是两个版本都该成立的用例在 Redis 7 与
 Redis 5 上各跑一次——只在新版本上测，会把只有新版本才认的语法（如 `XTRIM MAXLEN = N`）当成通用的放出去。
 ACL 场景的用户由测试自己用 `ACL SETUSER … reset` 建、用完删。

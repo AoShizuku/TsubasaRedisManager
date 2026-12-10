@@ -276,6 +276,7 @@ pub async fn create_key(
 
 // 原子取得序列化数据与绝对过期时间。脚本只读，可用于应用的只读源会话。
 // MEMORY 预检是保守限制，DUMP 后还需检查真实长度；ACL 禁止 MEMORY 时仍允许复制。
+// 回的类型是 `TYPE` 原文（模块类型如 `ReJSON-RL`），由调用方经 `key_type::normalize_key_type` 归一。
 pub(crate) const SNAPSHOT_SCRIPT: &str = r#"
 if redis.call('EXISTS', KEYS[1]) == 0 then return redis.error_reply('SOURCE_MISSING') end
 local size = redis.pcall('MEMORY', 'USAGE', KEYS[1])

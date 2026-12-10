@@ -17,6 +17,11 @@ $AuthPort = 6398
 $LegacyPort = 6397
 # 能力探测矩阵（tests/redis_capabilities.rs；Redis 5 也是 tests/redis_stream_write.rs 与 tests/redis_stream_groups.rs 的老语法基线，
 # Redis 8 / Valkey 9 / Dragonfly 也是 tests/redis_hash_save.rs 与 tests/redis_hash_field_ttl.rs 的字段 TTL 样本）：身份字段与能力结论只能对着真实服务端定
+#
+# Redis 8 / Redis Stack 7.2 / valkey-bundle / Dragonfly 是 tests/redis_json.rs 的四家 JSON 实现。
+# 这两个镜像的模块由入口脚本加载（Stack 的启动命令就是入口脚本，传 Args 会把它换掉、丢掉模块），
+# 所以不传 Args，关持久化走镜像认的环境变量（Env）。值里刻意不带引号：`--save` 后面直接跟下一个选项就是关掉快照，
+# 带引号的 `--save ""` 要靠 PowerShell 版本对嵌入引号的转义才能原样到达。
 $Matrix = [ordered]@{
     'tsubasa-redis5'    = @{ Port = 6396; Image = 'redis:5-alpine';                                    Cli = 'redis-cli';  Args = @('redis-server', '--save', '', '--appendonly', 'no') }
     'tsubasa-valkey8'   = @{ Port = 6395; Image = 'valkey/valkey:8-alpine';                            Cli = 'valkey-cli'; Args = @('valkey-server', '--save', '', '--appendonly', 'no') }
@@ -24,6 +29,8 @@ $Matrix = [ordered]@{
     'tsubasa-keydb'     = @{ Port = 6393; Image = 'eqalpha/keydb:latest';                              Cli = 'keydb-cli';  Args = @('keydb-server', '--save', '', '--appendonly', 'no') }
     'tsubasa-dragonfly' = @{ Port = 6392; Image = 'docker.dragonflydb.io/dragonflydb/dragonfly:latest'; Cli = 'redis-cli';  Args = @() }
     'tsubasa-redis8'    = @{ Port = 6391; Image = 'redis:8-alpine';                                    Cli = 'redis-cli';  Args = @('redis-server', '--save', '', '--appendonly', 'no') }
+    'tsubasa-redis-stack'   = @{ Port = 6390; Image = 'redis/redis-stack-server:7.2.0-v18'; Cli = 'redis-cli';  Args = @(); Env = @('REDIS_ARGS=--save --appendonly no') }
+    'tsubasa-valkey-bundle' = @{ Port = 6389; Image = 'valkey/valkey-bundle:latest';        Cli = 'valkey-cli'; Args = @(); Env = @('VALKEY_EXTRA_FLAGS=--save --appendonly no') }
 }
 $AuthPassword = 'correct-horse'
 $ClusterSeed = 7000
@@ -64,8 +71,10 @@ docker run -d --name tsubasa-cluster @ports `
 foreach ($name in $Matrix.Keys) {
     $spec = $Matrix[$name]
     Write-Host "起 $($spec.Image) (127.0.0.1:$($spec.Port))…"
+    $envArgs = @()
+    foreach ($pair in $spec.Env) { $envArgs += '-e'; $envArgs += $pair }
     $serverArgs = $spec.Args
-    docker run -d --name $name -p "127.0.0.1:$($spec.Port):6379" $spec.Image @serverArgs | Out-Null
+    docker run -d --name $name -p "127.0.0.1:$($spec.Port):6379" @envArgs $spec.Image @serverArgs | Out-Null
 }
 
 # 等两边真的可用再跑，不要靠 sleep 猜
@@ -97,6 +106,8 @@ $env:TEST_VALKEY_8_PORT = "$($Matrix['tsubasa-valkey8'].Port)"
 $env:TEST_VALKEY_9_PORT = "$($Matrix['tsubasa-valkey9'].Port)"
 $env:TEST_KEYDB_PORT = "$($Matrix['tsubasa-keydb'].Port)"
 $env:TEST_DRAGONFLY_PORT = "$($Matrix['tsubasa-dragonfly'].Port)"
+$env:TEST_REDIS_STACK_PORT = "$($Matrix['tsubasa-redis-stack'].Port)"
+$env:TEST_VALKEY_BUNDLE_PORT = "$($Matrix['tsubasa-valkey-bundle'].Port)"
 $env:PHASE3A_REDIS_HOST = '127.0.0.1'; $env:PHASE3A_REDIS_PORT = "$Standalone"
 $env:PHASE3B_REDIS_HOST = '127.0.0.1'; $env:PHASE3B_REDIS_PORT = "$Standalone"
 $env:PHASE4C_REDIS_HOST = '127.0.0.1'; $env:PHASE4C_REDIS_PORT = "$Standalone"
@@ -105,7 +116,7 @@ $env:PHASE2_STANDALONE_PORT = "$Standalone"
 $env:PHASE2_CLUSTER_PORT = "$ClusterSeed"
 
 $failed = @()
-foreach ($t in @('redis_basic', 'redis_values', 'redis_key_write', 'redis_phase3a', 'redis_phase3b', 'redis_phase4c', 'redis_phase5a', 'redis_phase5b', 'redis_import_export', 'redis_capabilities', 'redis_hash_save', 'redis_hash_field_ttl', 'redis_stream_write', 'redis_stream_groups', 'redis_bitmap', 'redis_binary_keys')) {
+foreach ($t in @('redis_basic', 'redis_values', 'redis_key_write', 'redis_phase3a', 'redis_phase3b', 'redis_phase4c', 'redis_phase5a', 'redis_phase5b', 'redis_import_export', 'redis_capabilities', 'redis_hash_save', 'redis_hash_field_ttl', 'redis_stream_write', 'redis_stream_groups', 'redis_bitmap', 'redis_binary_keys', 'redis_json')) {
     Write-Host "`n--- $t ---"
     cargo test --manifest-path "$Root/src-tauri/Cargo.toml" --test $t -- --ignored
     if ($LASTEXITCODE -ne 0) { $failed += $t }

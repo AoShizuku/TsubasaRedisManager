@@ -105,6 +105,26 @@ pickle 与 Java 序列化永远不进这条路（安全边界），界面上靠 
 PEL 里的 ID 可能早已不在已加载的条目页里，跳过去要按 ID 重新定位分页（从那个 ID 起读一页，而不是在已加载的行里找），
 条目也可能早已被删掉、只剩一条悬空引用，这时要说清楚而不是停在一张空表上。
 
+## JSON
+
+### JSON 字段不能直接改名
+
+*一份用户资料里有个字段叫 `nick_name`，想改成 `nickname`：树上没有改名，只能对父对象「以文本编辑」，在文本里找到这个键改掉再保存。*
+
+服务端没有改名命令，要靠一段脚本：取旧值 → `JSON.SET … NX` 写新名 → `JSON.DEL` 删旧名。改名后字段会移到对象末尾
+（插入序），Dragonfly 上则留在字典序的位置，和「原地改个名字」的直觉不同，界面要说清楚。新名字拼路径的限制同新增字段：
+拼不得的名字、含 `/` 或 `~` 的名字都不能按路径新建（[backend/json](backend/json.md)「路径」「按路径，带条件」），
+这类还是只能经父对象的文本改。
+
+### 新建 Key 不能建 JSON
+
+*想在测试库里放一份 JSON 配置：新建 Key 对话框里没有 JSON，只能去 CLI 敲 `JSON.SET`。*
+
+`KeyWriteDialog` 加 `json` 分支。新建走 `CREATE_SCRIPT`（[backend/key-write](backend/key-write.md)「创建原子性」），
+JSON 那一条初始内容命令是 `JSON.SET key $ …`。同时登记 `json` 能力项：命令级判据 `JSON.SET`，未知时允许（不认的服务端
+会大声报错），步骤见 [backend/capabilities](backend/capabilities.md)「新增一项能力」。查看器本身不需要这一项——key 能存在，
+模块就已经加载（[backend/json](backend/json.md)「不做」）；新建时服务端可能根本没装模块，入口要先说出来。
+
 ## ZSet 的 Geo 子模式
 
 与 STRING 的位图模式（[frontend/bitmap-mode](frontend/bitmap-mode.md)）同一思路：Geo 不是独立类型，而是对 ZSet 分数的
@@ -120,7 +140,6 @@ Search、Vector Set 和五种概率结构；8.8 增加 Array
 
 | 优先级 | 能力 | 最小可用范围 |
 |---|---|---|
-| 高 | JSON | 已有提案：[proposals/json-viewer](proposals/json-viewer.md) |
 | 中高 | Time Series | 范围查询、降采样、标签 / 规则、折线图、追加样本 |
 | 中 | Vector Set | 成员、维度 / 属性、相似搜索、添加与删除 |
 | 中低 | Array | 稀疏下标浏览与 `ARSCAN`，不能复用 List 分页语义 |
@@ -135,6 +154,10 @@ Search 不属于单 Key 查看器，应独立做成「索引与查询 Workbench�
 Redis 8.4 起可以用 `DIGEST` + `SET IFDEQ` 做条件写
 （[条件写](https://redis.io/docs/latest/develop/using-commands/transactions/)），按能力开放。
 
+JSON 同样没有：整份写回覆盖两次打开之间别处的修改；数组上按下标的插入、修改、删除写的是服务端此刻在这个下标上的那一项，
+别处在前面增删过元素，就会落到界面上那一项的邻居上，命令照样成功（[backend/json](backend/json.md)「根路径写回走脚本」
+「按路径，带条件」）。
+
 ## TTL
 
 ### Key 失效时未保存的编辑直接丢
@@ -143,9 +166,18 @@ Redis 8.4 起可以用 `DIGEST` + `SET IFDEQ` 做条件写
 
 key 标签页在窗口聚焦、倒计时归零时会自动重取元信息（[frontend/ttl](frontend/ttl.md)「倒计时在本地递减，不轮询服务端」），
 发现 key 不在就把整页换成失效态，查看器连同编辑器一起卸掉。手点刷新、关标签页本来也会丢，但那是用户自己动的手；
-自动重同步让它在用户没操作的时候发生。项目里目前没有任何 dirty 保护：`StringViewer.vue` 有 `dirty`，但不对外暴露。
-要做的是查看器把 dirty 报给 `KeyTab.vue`，dirty 时不切失效态，改成顶部横幅说明 key 已不存在、编辑内容还在；
-这时保存等于重新创建（不带 TTL），按钮文案要说清楚。
+自动重同步让它在用户没操作的时候发生。
+
+不只 STRING：JSON 的文本视图与「以文本编辑」对话框的草稿也挂在查看器上，一样随之丢掉。而且不只失效：切换标签页、
+单击别的 key 顶掉预览页，同样无确认地丢——`MainArea` 只挂活动标签页，`KeyTab` 连同查看器整个卸载；同会话的 keyspace
+版本号变了（新建 Key、批量操作、导入、克隆完成）也会让查看器重挂。完整清单见
+[frontend/json-viewer](frontend/json-viewer.md)「草稿在哪里会丢」。
+
+查看器自己能拦的已经拦了（JSON 文本视图的刷新、关掉「以文本编辑」对话框前确认），但 dirty 都不对外暴露
+（`StringViewer.vue`、`useJsonTextDoc` 各有一个），`KeyTab.vue` 与 `MainArea` 不知道。
+要做的是标签级的草稿守卫：查看器把 dirty 报给 `KeyTab.vue`，切走、关闭、重挂前确认，标签上显示未保存标记；
+dirty 时不切失效态，改成顶部横幅说明 key 已不存在、编辑内容还在。STRING 这时保存等于重新创建（不带 TTL），按钮文案要说清楚；
+JSON 的整份写回在 key 不在时什么都不写（`redis.json_key_changed`），文本视图已经就地留着草稿、给「复制草稿」。
 
 ### 按模式批量改 Hash 字段的过期时间
 
@@ -223,5 +255,5 @@ Hash 查看器的批量设置只作用于勾选的已加载字段（[frontend/tt
 - **CLI 补全与语法提示**：基于运行时 `COMMAND DOCS`，覆盖 8.x 长尾命令，同时避免把第三方命令文档复制进仓库。
 - **Pub/Sub 发布**：现在只有订阅。
 - **Key 对比 / 分割视图**：比较 JSON、Hash 和不同环境。
-- **e2e 版本矩阵**：缺 Redis 8.x 集群（现有实例以 `scripts/dev/e2e.ps1` 为准）；
-  JSON 要加的实例见 [proposals/json-viewer](proposals/json-viewer.md)「验证」。
+- **e2e 版本矩阵**：缺 Redis 8.x 集群（现有实例以 `scripts/dev/e2e.ps1` 为准）。现有的集群不带模块，
+  所以 JSON 在集群上没有 e2e；它的读写都是单 key 命令（`PipelineTarget::Key`），路由与别的查看器相同。

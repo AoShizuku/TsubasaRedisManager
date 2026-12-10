@@ -61,7 +61,8 @@
 | `json` | `JSON.TYPE`、`JSON.OBJLEN`、`JSON.ARRLEN`、`JSON.STRLEN`，路径都是 `$`，按根的种类取一格 | 不发 |
 | 没登记的模块类型 | 没有 | 不发 |
 
-`MEMORY USAGE`、集群下的 `CLUSTER KEYSLOT` 对所有类型照发；对 JSON，`MEMORY USAGE` 会遍历整棵树。
+`MEMORY USAGE`、集群下的 `CLUSTER KEYSLOT` 对所有类型照发；对 JSON，`MEMORY USAGE` 会遍历整棵树（开销见 [json](json.md)「开销」），
+每取一次元信息（`KeyTab` 的 `refreshMeta`）就付一次，JSON 查看器每次写成功之后也会取（`changedInPlace`）。树的读取不发它。
 
 - **模块类型不发 `OBJECT ENCODING`。** 它们一律回 `raw`，元信息头写一个「编码 raw」没有意义。
   判据是「不是内建类型」（`key_type::is_builtin_type`），登记与否都一样，`encoding` 为空。
@@ -221,8 +222,10 @@ ID 只收完整的 `<ms>-<seq>`：`-` / `+` 这类区间端点会取到别的条
 定位符，而是传 `noTargetReason`，横幅上照实写出原因，而不是把按钮一禁了事。谁想「补齐」这一格，
 先看这一段。
 
-调用方只有 `ValueDrawer`：`HashViewer` 传 `hashField`，`ListViewer` 传 `listIndex`，`StreamViewer` 传
-`streamField`（字段级选中见 [frontend/stream-viewer](../frontend/stream-viewer.md)「字段级选中」）。`string` 变体后端
+调用方是 `ValueDrawer`：`HashViewer` 传 `hashField`，`ListViewer` 传 `listIndex`，`StreamViewer` 传
+`streamField`（字段级选中见 [frontend/stream-viewer](../frontend/stream-viewer.md)「字段级选中」），`JsonTreeView` 传 `json`。
+另一处是 JSON 修改值的对话框（`useJsonWriteForm`）：要改的字符串没随窗口取回时，打开对话框就按 `json` 取完整值来预填，
+打开对话框本身就是显式请求（[frontend/json-viewer](../frontend/json-viewer.md)「写」）。`string` 变体后端
 可用，但目前没有前端调用方（`StringViewer` 的截断横幅不提供重取），见 [backlog](../backlog.md)
 「截断的 STRING 解不了码」。
 
@@ -246,8 +249,10 @@ ID 只收完整的 `<ms>-<seq>`：`-` / `+` 这类区间端点会取到别的条
   按它约束，少一条、参数对不上 vue-tsc 都报错。Rust 测试 `every_code_is_mirrored_in_ipc_ts` 检查每个 code
   都登记过。新增 code 是三处一起改：`error_codes.rs`、`ipc.ts`、两份词典。
 - **已有的 code 不改名。** 前端按其中一些分支（`redis.key_exists`、`redis.stream_*` 与 `_partial` 后缀、
-  `redis.capability_unsupported`、`redis.readonly_write_rejected`、`redis.connection_not_found`），改名不会编译出错，
-  只会悄悄走错分支。
+  `redis.capability_unsupported`、`redis.readonly_write_rejected`、`redis.connection_not_found`；JSON 查看器的
+  `redis.json_key_changed`、`redis.json_path_missing`、`redis.json_node_changed`、`redis.json_path_unaddressable`、
+  `redis.json_path_exists`、`redis.json_invalid`、`redis.json_keys_too_large`、`redis.json_text_too_large`），
+  改名不会编译出错，只会悄悄走错分支。
 - **`detail` 只放外部原文**：服务端回复、redis-rs、ssh、rustls、文件系统的错误。我们自己判出、用户能触发的原因
   （配置校验、地址解析、导入行格式、TTL 校验）各自是一个 code 加 `args`，不写进 `detail`。前端自己的 bug 才会触发的
   内部校验（「批量删除没有 key 也没有模式」之类）仍是通用 code（`redis.task_invalid_request`、`redis.invalid_command`）

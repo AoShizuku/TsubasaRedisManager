@@ -324,7 +324,7 @@ valkey-json 与 Dragonfly 的根路径 `JSON.SET` 会清掉 TTL，Dragonfly 还�
   `cause` 是 `scripting` 的能力错误；**绝不退回裸的根路径 `JSON.SET`**。脚本被以「不认识」拒绝时运行时降级（`capabilities::guard`）。
   树上的按路径写不受影响。
 - 脚本里的 `JSON.SET` 拒绝了这个值（各家的嵌套深度限制等）：脚本已经确认过 key，报 `redis.json_not_written`，`detail` 是服务端原话。
-- 整份写回和 STRING 保存一样没有并发保护：两次打开之间别处的修改会被覆盖。
+- 整份写回和 STRING 保存一样没有并发保护：两次打开之间别处的修改会被覆盖（[backlog](../backlog.md)「STRING 保存缺并发保护」）。
 
 ### 按路径，带条件
 
@@ -463,6 +463,16 @@ code 在 `error_codes.rs`，`ipc.ts` 的 `ErrorArgsByCode` 镜像：
 - **用 `JSON.MERGE` 做保存或新增。** 它的 `null` 表示删除字段，语义和「替换」不同：用户写进去的 `null` 会把字段删掉；也没有 `NX` 那样的「已在就不写」。
 - **多处匹配的写入**（JSONPath 一次改多处）：结果对不回树上的节点，用户看不到自己改了什么。写命令的路径都是 `json_path` 拼出的单个节点。
 - **字段改名。** 服务端没有原生命令，只能靠脚本（取旧值 → `NX` 写新名 → 删旧名），而且改名后字段会移到对象末尾（Dragonfly 上留在字典序的位置）。
+  见 [backlog](../backlog.md)「JSON 字段不能直接改名」。
+- **给查看器登记能力项**（`json`）。key 能以 `ReJSON-RL` 存在，模块就已经加载；JSON 命令被改名或被 ACL 挡住时，
+  读写得到的是看得出来的失败（无法按路径访问、没有写入、权限错误），不会静默做错事——按 [capabilities](capabilities.md)
+  「三态与 `usable`」的判据用不着能力项。能力项随第一个需要它的功能登记：新建 JSON key，那时服务端可能根本没装模块
+  （[backlog](../backlog.md)「新建 Key 不能建 JSON」）。
+- **探测 FPHA 存储，或在写之前提醒。** 按路径写一个元素、整份写回，都会让 FPHA 数组悄悄退出压缩存储（「其他」），
+  而没有命令能直接看出一个数组是不是 FPHA；拿 `JSON.DEBUG MEMORY` 和元素数相除去猜，会在别的数组上猜错。
+- **跨实现克隆时按文本重建**（`JSON.GET` 再 `JSON.SET`）。克隆只走原生快照，跨实现的 `RESTORE` 被拒就如实报
+  `redis.key_incompatible`，见 [key-write](key-write.md)「不做」；按文本重建要经过各家不同的数字存储、键序与重复键处理（「行为」），
+  建出来的不是同一份数据。
 - **截断 JSON 文本。** 截断后不是 JSON，超过上限就整份拒绝。
 - **重新序列化用户的文本再发。** 数字会经过一次解析与格式化，精度、`1.0` 与 `-0.0` 的写法都可能变；校验只读不改，发出去的是用户的原字节。
 - **按错误文本判断写入为什么没生效。** 各家的错误文本不一样，同一句话在不同家意思也不同（valkey-json 对不存在的 key 回 `SYNTAXERR`）；

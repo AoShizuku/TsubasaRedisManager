@@ -4,8 +4,9 @@
 
 ## 下一版
 
-- **Hash 字段 TTL**——已完成，随下一版发布（见 `CHANGELOG.md` 的 `Unreleased`）。
+- **JSON 查看器**（Redis 8 新类型的第一个）——已完成，随下一版发布（见 `CHANGELOG.md` 的 `Unreleased`）。
+  设计见 [backend/json](backend/json.md)、[frontend/json-viewer](frontend/json-viewer.md)。
 
 ## 再下一版
 
-- **Redis 8 新类型从 JSON 开始**。设计见 [proposals/json-viewer](proposals/json-viewer.md)；其余类型见 backlog「Redis 8 新类型与能力」。
+尚未排期。Redis 8 的其余新类型见 backlog「Redis 8 新类型与能力」。

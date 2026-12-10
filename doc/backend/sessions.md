@@ -83,6 +83,8 @@ CLI 与功能路径共用会话的 executor——一条多路复用连接。凡�
   只读连接上会做的事。见 [tasks](tasks.md)「试算」。
 - **CLI**：`services/readonly.rs` 按命令名匹配，「不在允许列表里就算写」。这种猜法只在 CLI
   站得住——输入是自由文本，除了命令名没有别的判据。**它只服务 CLI**，不要拿它管功能路径。
+  允许列表（`READ_COMMANDS`）只收不论参数、子命令都只读的命令，模块的读命令（JSON 的 `JSON.GET`、`JSON.TYPE` 等）也在里面；
+  读写混在一个命令名下的（`MEMORY`、`CONFIG`、`JSON.DEBUG`）不收，见「不做」。
 
 前端两条硬约束：
 

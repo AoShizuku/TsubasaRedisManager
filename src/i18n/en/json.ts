@@ -18,7 +18,7 @@ const json: Messages['json'] = {
       "This node was changed elsewhere while it was being read, so the mismatched value isn't shown. Refresh to read it again.",
     unaddressable: "Can't be addressed by path",
     unaddressableTitle:
-      "The server doesn't accept a path built from this field name, or the name starts or ends with whitespace (some servers silently trim it into a different name), so it can't be read on its own",
+      "The server doesn't accept a path built from this field name, or some servers would silently read it as a different field (for example, leading or trailing whitespace, or a backslash), so it isn't read or written by path",
   },
 
   copyPath: 'Copy path',
@@ -135,7 +135,7 @@ const json: Messages['json'] = {
     copyInput: 'Copy input',
     inputCopied: 'Input copied',
     unaddressableName:
-      "This field name can't be added by path: it starts or ends with whitespace, contains / or ~, or the server doesn't accept a path built from it. You can add it in this object's text instead.",
+      "This field name can't be added by path: the server doesn't accept a path built from it, or some servers would write it somewhere else (for example, leading or trailing whitespace, a backslash, / or ~). You can add it in this object's text instead.",
     editInContainer: "Edit in this object's text…",
     targetGone: (reason) => `${reason}. The node it belongs to was loaded again.`,
     removeTitle: 'Delete node?',
@@ -176,7 +176,7 @@ const json: Messages['json'] = {
     missing: 'This node no longer exists',
     stale: 'This node is out of date; refresh it first',
     unaddressable:
-      "This field can't be addressed by path (the server rejects the path, or the name starts or ends with whitespace), so its value can't be read",
+      "This field can't be addressed by path (the server rejects the path, or some servers would read the name as a different field), so its value can't be read",
   },
 }
 

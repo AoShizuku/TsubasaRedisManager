@@ -1,6 +1,6 @@
 # JSON 查看器
 
-覆盖：`src/components/keys/viewers/JsonViewer.vue`、`src/components/keys/viewers/JsonTreeView.vue`、`src/components/keys/viewers/JsonTree.vue`、`src/components/keys/viewers/JsonCrumbs.vue`、`src/components/keys/viewers/useJsonTree.ts`、`src/components/keys/viewers/JsonTextView.vue`、`src/components/keys/viewers/JsonTextDialog.vue`、`src/components/keys/viewers/JsonTextEditor.vue`、`src/components/keys/viewers/useJsonTextDoc.ts`、`src/components/keys/viewers/JsonWriteDialog.vue`、`src/components/keys/viewers/useJsonWriteForm.ts`、`src/components/keys/viewers/JsonQueryView.vue`、`src/components/keys/viewers/useJsonQuery.ts`、`src/lib/jsonTree.ts`、`src/lib/jsonText.ts`、`src/lib/jsonWrite.ts`、`src/lib/virtualScroll.ts`、`src/lib/monaco.ts`（`select`、`setMarker`）、`src/styles/json.css`、`src/i18n/*/json.ts`、`src/components/keys/KeyTab.vue`（`json` 的分发）、`src/components/keys/viewers/ValueDrawer.vue`（`emptyText`、`actions` 插槽、取回 0 字节时的说法）、`src/components/ui/Dlg.vue`（`fixedLayers`）
+覆盖：`src/components/keys/viewers/JsonViewer.vue`、`src/components/keys/viewers/JsonTreeView.vue`、`src/components/keys/viewers/JsonTree.vue`、`src/components/keys/viewers/JsonCrumbs.vue`、`src/components/keys/viewers/useJsonTree.ts`、`src/components/keys/viewers/JsonTextView.vue`、`src/components/keys/viewers/JsonTextDialog.vue`、`src/components/keys/viewers/JsonTextEditor.vue`、`src/components/keys/viewers/useJsonTextDoc.ts`、`src/components/keys/viewers/JsonWriteDialog.vue`、`src/components/keys/viewers/useJsonWriteForm.ts`、`src/components/keys/viewers/JsonQueryView.vue`、`src/components/keys/viewers/useJsonQuery.ts`、`src/lib/jsonTree.ts`、`src/lib/jsonText.ts`、`src/lib/jsonWrite.ts`、`src/lib/virtualScroll.ts`、`src/lib/monaco.ts`（`select`、`setMarker`）、`src/lib/redisValue.ts`（`prettyJson`）、`src/styles/json.css`、`src/i18n/*/json.ts`、`src/components/keys/KeyTab.vue`（`json` 的分发）、`src/components/keys/viewers/ValueDrawer.vue`（`emptyText`、`actions` 插槽、取回 0 字节时的说法）、`src/components/ui/Dlg.vue`（`fixedLayers`）、`src/styles/overlay.css`（`.dlg.is-fixed-host`）
 
 JSON key 有两种视图：**文本**（整份文档的 JSON 文本，可以整份写回）与**树**（按节点懒加载，滚得动 100 万项的数组）。
 树上任意节点都可以「以文本编辑」，也可以按节点修改值、新增字段、插入元素、删除。另有只读的 JSONPath **查询**。读写路径、路径方言、每一格的结论、宽对象的门槛、写入的校验都在后端，
@@ -32,7 +32,7 @@ JSON key 有两种视图：**文本**（整份文档的 JSON 文本，可以整�
 
 后四种与 `StringViewer` 是同一个架构问题：草稿挂在组件上，而标签页切走、重挂都发生在 `KeyTab` 与 `MainArea` 这一层，
 查看器既拦不住也不知道。挡住它们要的是标签级的草稿守卫（切走、关闭、重挂前确认，标签上的未保存标记），不在查看器里做，
-这里先照实写明。
+这里先照实写明，见 [backlog](../backlog.md)「Key 失效时未保存的编辑直接丢」。
 
 一边写了，另一边就过时了：
 
@@ -152,7 +152,7 @@ JSON key 有两种视图：**文本**（整份文档的 JSON 文本，可以整�
 | 还没取到 | 名字后面一个 `…` | 刚滚进视口 |
 | 已不在（`missing`） | 「已不在」，名字变灰 | 窗口里这一格；以这个节点为目标的请求报 `redis.json_path_missing` |
 | 已过时（`stale`） | 「已过时」（琥珀色）与刷新按钮 | 两批之间被改了；以这个节点为目标的请求报 `redis.json_node_changed` |
-| 无法按路径访问（`unaddressable`） | 只有名字，「无法按路径访问」与「在父节点的文本中编辑…」 | 服务端不认由这个名字拼出的路径，或名字首尾是空白（有的服务端会静默修剪成另一个名字，后端不拿它拼路径，见 [backend/json](../backend/json.md)「路径」）；请求报 `redis.json_path_unaddressable` |
+| 无法按路径访问（`unaddressable`） | 只有名字，「无法按路径访问」与「在父节点的文本中编辑…」 | 服务端不认由这个名字拼出的路径，或名字拼不得（含 `\`、首尾是空白等：有的服务端会把它读写成另一个名字而不报错，后端不拿它拼路径，见 [backend/json](../backend/json.md)「路径」）；请求报 `redis.json_path_unaddressable` |
 
 - 过时不显示错配的值，刷新是重读这一个节点。用「已过时」不用「已过期」：这个应用里「过期」说的是 TTL。
 - 无法按路径访问的节点只显示名字，行上（与右键菜单里）给「在父节点的文本中编辑…」，见「无法按路径访问的节点」。
@@ -266,8 +266,8 @@ Monaco 按需动态加载，加载期间先用静态回退视图把文本摆出�
 - **回车符**：文本框会把 `\r\n` 与单独的 `\r` 都换成 `\n`，字符串写法保存就悄悄丢了回车符。所以要改的字符串里有回车符时，
   改用 JSON 写法预填它的字面量（回车符写成转义的 `\r`），字符串写法置灰写明；字符串写法下粘贴了带回车符的内容，也如实提示。
   JSON 写法不受影响：字面量里的回车符本来就是转义写的。
-- 新增时名字拼不成路径（后端报 `redis.json_path_unaddressable`）：首尾是空白、含 `/` 或 `~`（valkey-json 新建成员时把它们当
-  JSON Pointer 解释，会建到别处去），或者服务端不认。对话框里说明，并给「在这个对象的文本中编辑…」。
+- 新增时名字拼不成路径（后端报 `redis.json_path_unaddressable`）：拼不得（含 `\`、首尾是空白等，同读路径）、含 `/` 或 `~`
+  （valkey-json 新建成员时把它们当 JSON Pointer 解释，会建到别处去），或者服务端不认。对话框里说明，并给「在这个对象的文本中编辑…」。
 
 ### 写后的刷新
 
@@ -310,9 +310,11 @@ Monaco 按需动态加载，加载期间先用静态回退视图把文本摆出�
 
 ## 无法按路径访问的节点
 
-服务端不认由这个名字拼出的路径（或名字首尾是空白，后端不拿它拼），这个字段就没法单独读写。兜底是**在父节点的文本里**
-看它、改它：行上与右键菜单给「在父节点的文本中编辑…」，打开父节点的文本后把光标放到（选中）这个字段的键上。
+服务端不认由这个名字拼出的路径（或名字拼不得，后端不拿它拼，见 [backend/json](../backend/json.md)「路径」），这个字段就没法单独读写。
+兜底是**在父节点的文本里**看它、改它：行上与右键菜单给「在父节点的文本中编辑…」，打开父节点的文本后把光标放到（选中）这个字段的键上。
 
+- **不是罕见情况**：Dragonfly 在 ASCII 里只认字母、数字、`-`、`.`、`_`（[backend/json](../backend/json.md)「路径方言」），
+  JSON-LD 的 `@type`、JSON Schema 的 `$ref`、邮箱、URL、带空格的名字都拼不进它的路径。只显示一个名字的话，这类文档在 Dragonfly 上就看不了、改不了。
 - **为什么是父节点**：父节点能展开，说明它按路径访问得到，所以最近的可寻址祖先就是父节点；父节点是根时就是文本视图，
   根路径 `$` 在四家上都能寻址。不新增读写路径：读法、写法与「以文本编辑」完全相同。
 - **定位**用纯函数 `locateTopLevelKey`：按词法走一遍文本（同 `prettyJson` 的思路，不 `JSON.parse`），只认根对象深度 1 上、
@@ -334,7 +336,7 @@ Monaco 按需动态加载，加载期间先用静态回退视图把文本摆出�
   填完不自动执行，用户可以随意改。
 - **结果只读**：RedisJSON 不返回每个匹配项的路径，结果对不回树上的节点，所以不能在这里改，也不和树联动。
   `$` 开头的路径回所有匹配值组成的数组，旧式路径回值本身；照服务端原文显示。
-- **排版与截断**：没截断时按「打开时格式化」设置用 `prettyJson` 排版（只动空白、不 `JSON.parse`，同文本视图）；
+- **排版与截断**：没截断时按「打开时格式化」设置用 `prettyJson` 排版（只动空白、不经 `JSON.parse` 往返，同文本视图）；
   超过上限后端截断（`totalBytes` 非空），截断的 JSON 不是合法 JSON，不排版，写明「取回了前 N / 共 M」。
   这是一份展示用的文本，不会写回，所以截断可以接受——和文本视图「超限就整份拒绝」不同。
 - 含非 UTF-8 的结果同文本视图：按 UTF-8 显示、非法字节成了 U+FFFD，写明。
@@ -351,7 +353,8 @@ Monaco 按需动态加载，加载期间先用静态回退视图把文本摆出�
 
 ## 值不做 `JSON.parse` 往返
 
-数字以服务端的字面量原文过 IPC，行上、抽屉里原样显示；布尔与 null 写 JSON 的写法。前端从不把值交给 `JSON.parse`：
+数字以服务端的字面量原文过 IPC，行上、抽屉里原样显示；布尔与 null 写 JSON 的写法。前端从不拿 `JSON.parse` 的结果当值
+（`prettyJson` 只用它判断文本合不合法）：
 大整数、`1.0`、`-0.0` 经过 JavaScript 数值就会变，而后端为了保住它们已经刻意不做数值转换
 （[backend/json](../backend/json.md)「值的文本保真」）。抽屉对内容像 JSON 的字符串做的排版是 `prettyJson`，只动空白。
 
@@ -371,8 +374,9 @@ Monaco 按需动态加载，加载期间先用静态回退视图把文本摆出�
 - **合并草稿与别处的改动。** 文本视图的草稿过时了就如实说，保存是整份覆盖，同 STRING 保存没有并发保护。
 - **为根另开对话框。** 根的文本就是文本视图，两处编辑同一份文本只会互相覆盖。
 - **字段改名。** 没有原生命令，靠脚本要三步（取旧值、`NX` 写新名、删旧名），改名后字段还会移到对象末尾（Dragonfly 上留在字典序的位置），
-  与「原地改个名字」的直觉不符。要改名就以文本编辑父对象。
-- **在查看器里新建 JSON key。** 新建 Key 在新建 Key 对话框里，查看器只改已有的 key。
+  与「原地改个名字」的直觉不符。要改名就以文本编辑父对象。见 [backlog](../backlog.md)「JSON 字段不能直接改名」。
+- **在查看器里新建 JSON key。** 新建 Key 在新建 Key 对话框里，查看器只改已有的 key；对话框还不能建 JSON，
+  见 [backlog](../backlog.md)「新建 Key 不能建 JSON」。
 - **多处匹配的写入**（一条 JSONPath 一次改多处）：结果对不回树上的节点，用户看不到自己改了什么。
 - **前端校验写入的 JSON。** 校验只在后端一处（单个值、重复键、行列），前端再做一份只会两边说法不一。
 - **新增字段后在本地把名字插进名单。** 新字段排在哪由服务端定（插入序或字典序），前端猜就是第二份规则；重取名单。

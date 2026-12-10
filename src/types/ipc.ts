@@ -652,8 +652,8 @@ export type JsonEntry =
   | { state: 'stale' }
   /**
    * 这个名字没法按路径访问：服务端以错误拒绝了由它拼出的路径（Dragonfly 的 `@type`、valkey-json 含 NUL 的名字……），
-   * 或者名字首尾是空白（RedisJSON 与 Dragonfly 会静默修剪，读写落到另一个字段上，所以后端不发）。
-   * 见 doc/backend/json.md。
+   * 或者这个名字拼不出各家都不会读错的路径（首尾是空白、含反斜杠……：有的服务端会把它静默读写成另一个字段，所以后端不发）。
+   * 见 doc/backend/json.md「路径」。
    */
   | { state: 'unaddressable' }
 

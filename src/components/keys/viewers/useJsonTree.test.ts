@@ -11,6 +11,7 @@ import { useJsonTree } from './useJsonTree'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 vi.mock('@/api/redis', () => ({
+  deleteJsonNode: vi.fn(),
   getJsonNode: vi.fn(),
   getJsonObjectKeys: vi.fn(),
   getJsonObjectWindow: vi.fn(),
@@ -408,6 +409,349 @@ describe('useJsonTree', () => {
     resolveOld(obj(9))
     await first
     expect(tree.entryOf(ROOT_REF)).toEqual(str('new'))
+    scope.stop()
+  })
+})
+
+describe('useJsonTree：写入之后', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.resetAllMocks()
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** 根是 6 项的数组，[4] 是展开着的数组 */
+  async function arrayTree() {
+    vi.mocked(redis.getJsonNode).mockResolvedValue(arr(6))
+    vi.mocked(redis.getJsonArrayWindow).mockImplementation(async (_s, _k, path, start, count) =>
+      path.length
+        ? { len: 2, entries: [num(40), num(41)] }
+        : { len: 6, entries: Array.from({ length: count }, (_, i) => (start + i === 4 ? arr(2) : num(start + i))) },
+    )
+    const setupResult = setup()
+    await setupResult.tree.load()
+    setupResult.tree.setRange(0, 20)
+    await settle()
+    setupResult.tree.expand(childRef(ROOT_REF, { index: 4 }))
+    await settle()
+    return setupResult
+  }
+
+  it('修改值：只重读这个节点，别处的展开不动', async () => {
+    const { tree, scope } = await arrayTree()
+    vi.mocked(redis.getJsonNode).mockResolvedValueOnce(str('changed'))
+    const target = childRef(ROOT_REF, { index: 1 })
+    await tree.afterWrite({ kind: 'edit', ref: target })
+    expect(redis.getJsonNode).toHaveBeenLastCalledWith('s', KEY, [{ index: 1 }])
+    expect(tree.entryOf(target)).toEqual(str('changed'))
+    expect(tree.containerOf(childRef(ROOT_REF, { index: 4 }).key)).toBeDefined()
+    scope.stop()
+  })
+
+  it('插入：插入点之后展开的子树挪一位还展开着，数组重读长度，新元素被选中', async () => {
+    const { tree, scope } = await arrayTree()
+    vi.mocked(redis.getJsonNode).mockResolvedValueOnce(arr(7))
+    await tree.afterWrite({ kind: 'insert', array: ROOT_REF, index: 2 })
+    expect(tree.containerOf(childRef(ROOT_REF, { index: 4 }).key)).toBeUndefined()
+    const moved = tree.containerOf(childRef(ROOT_REF, { index: 5 }).key)
+    expect(moved?.kind === 'array' && moved.len).toBe(2)
+    expect(tree.selection.value?.key).toBe(childRef(ROOT_REF, { index: 2 }).key)
+    const root = tree.containerOf('')
+    expect(root?.kind === 'array' && root.len).toBe(7)
+    // 1 根 + 7 项 + [5] 展开的 2 项
+    expect(tree.layout.value.count).toBe(10)
+    scope.stop()
+  })
+
+  it('插入之前发出的窗口回来时整窗丢弃，按新的下标重取', async () => {
+    vi.mocked(redis.getJsonNode).mockResolvedValue(arr(3))
+    let finish: (value: Awaited<ReturnType<typeof redis.getJsonArrayWindow>>) => void = () => {}
+    vi.mocked(redis.getJsonArrayWindow)
+      .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+      .mockResolvedValue({ len: 4, entries: [num(0), num(99), num(1), num(2)] })
+    const { tree, scope } = setup()
+    await tree.load()
+    tree.setRange(0, 10)
+    await vi.advanceTimersByTimeAsync(100)
+    vi.mocked(redis.getJsonNode).mockResolvedValueOnce(arr(4))
+    await tree.afterWrite({ kind: 'insert', array: ROOT_REF, index: 1 })
+    // 旧窗口带着旧下标回来：[1] 那一格不能是插入之前的 1
+    finish({ len: 3, entries: [num(0), num(1), num(2)] })
+    await settle()
+    expect(tree.entryOf(childRef(ROOT_REF, { index: 1 }))).toEqual(num(99))
+    expect(tree.entryOf(childRef(ROOT_REF, { index: 3 }))).toEqual(num(2))
+    scope.stop()
+  })
+
+  it('新增字段：重取名单（「仍然列出」的照样带 force），选中新字段', async () => {
+    vi.mocked(redis.getJsonNode).mockResolvedValue(obj(80_000))
+    vi.mocked(redis.getJsonObjectKeys)
+      .mockResolvedValueOnce({ status: 'tooWide', len: 80_000, canForce: true })
+      .mockResolvedValueOnce({ status: 'listed', len: 2, names: [text('a'), text('b')] })
+      .mockResolvedValueOnce({ status: 'listed', len: 3, names: [text('a'), text('b'), text('new')] })
+    vi.mocked(redis.getJsonObjectWindow).mockResolvedValue([num(1), num(2), num(3)])
+    const { tree, scope } = setup()
+    await tree.load()
+    await settle()
+    const root = tree.containerOf('')
+    if (root?.kind !== 'object') throw new Error('root container missing')
+    tree.forceList(root)
+    await settle()
+    vi.mocked(redis.getJsonNode).mockResolvedValueOnce(obj(80_001))
+    await tree.afterWrite({ kind: 'addField', container: ROOT_REF, name: text('new') })
+    expect(redis.getJsonObjectKeys).toHaveBeenLastCalledWith('s', KEY, [], true)
+    expect(tree.selection.value?.key).toBe(nameRef(ROOT_REF, 'new').key)
+    expect(tree.layout.value.indexOf(tree.selection.value!)).toBe(3)
+    scope.stop()
+  })
+
+  it('删除数组元素：之后的挪回一位，选中跟着挪；选中被删的就落到下一个兄弟', async () => {
+    const { tree, scope } = await arrayTree()
+    tree.select(childRef(childRef(ROOT_REF, { index: 4 }), { index: 1 }))
+    vi.mocked(redis.deleteJsonNode).mockResolvedValueOnce(undefined)
+    vi.mocked(redis.getJsonNode).mockResolvedValueOnce(arr(5))
+    expect(await tree.removeNode(childRef(ROOT_REF, { index: 2 }))).toBe(true)
+    expect(redis.deleteJsonNode).toHaveBeenCalledWith('s', KEY, [{ index: 2 }])
+    expect(tree.selection.value?.key).toBe(childRef(childRef(ROOT_REF, { index: 3 }), { index: 1 }).key)
+    expect(tree.containerOf(childRef(ROOT_REF, { index: 3 }).key)).toBeDefined()
+    expect(redis.getJsonNode).toHaveBeenLastCalledWith('s', KEY, [])
+
+    tree.select(childRef(ROOT_REF, { index: 3 }))
+    vi.mocked(redis.deleteJsonNode).mockResolvedValueOnce(undefined)
+    vi.mocked(redis.getJsonNode).mockResolvedValueOnce(arr(4))
+    await tree.removeNode(childRef(ROOT_REF, { index: 3 }))
+    expect(tree.selection.value?.key).toBe(childRef(ROOT_REF, { index: 3 }).key)
+    expect(tree.isRemoveGuarded(tree.selection.value!)).toBe(false)
+    scope.stop()
+  })
+
+  it('删除对象字段：从名单里拿掉；选中落到兄弟，没有兄弟才退到父节点，并且挡住键盘 Delete 连着删父节点', async () => {
+    vi.mocked(redis.getJsonNode).mockResolvedValue(obj(2))
+    vi.mocked(redis.getJsonObjectKeys).mockResolvedValue({ status: 'listed', len: 2, names: [text('a'), text('b')] })
+    vi.mocked(redis.getJsonObjectWindow).mockResolvedValue([num(1), num(2)])
+    const { tree, scope } = setup()
+    await tree.load()
+    tree.setRange(0, 5)
+    await settle()
+    tree.select(nameRef(ROOT_REF, 'a'))
+    vi.mocked(redis.deleteJsonNode).mockResolvedValueOnce(undefined)
+    vi.mocked(redis.getJsonNode).mockResolvedValueOnce(obj(1))
+    await tree.removeNode(nameRef(ROOT_REF, 'a'))
+    expect(tree.selection.value?.key).toBe(nameRef(ROOT_REF, 'b').key)
+    expect(tree.layout.value.count).toBe(2)
+
+    vi.mocked(redis.deleteJsonNode).mockResolvedValueOnce(undefined)
+    vi.mocked(redis.getJsonNode).mockResolvedValueOnce(obj(0))
+    await tree.removeNode(nameRef(ROOT_REF, 'b'))
+    expect(tree.selection.value?.key).toBe(ROOT_REF.key)
+    expect(tree.isRemoveGuarded(ROOT_REF)).toBe(true)
+    // 用户自己挪一次选中就解除
+    tree.select(ROOT_REF)
+    expect(tree.isRemoveGuarded(ROOT_REF)).toBe(false)
+    scope.stop()
+  })
+
+  it('删除失败的分流：key 没了直接 vanished；目标已不在说明并刷新父节点；其余照写', async () => {
+    const { tree, scope, onVanished } = await arrayTree()
+    const ui = useUiStore()
+    const notify = vi.spyOn(ui, 'notify').mockImplementation(() => {})
+    const notifyError = vi.spyOn(ui, 'notifyError').mockImplementation(() => fault('x'))
+
+    vi.mocked(redis.deleteJsonNode).mockRejectedValueOnce(fault('redis.json_path_missing'))
+    vi.mocked(redis.getJsonNode).mockResolvedValueOnce(arr(5))
+    expect(await tree.removeNode(childRef(ROOT_REF, { index: 1 }))).toBe(false)
+    expect(notify).toHaveBeenCalledWith('warn', expect.any(String), null)
+    await settle()
+    expect(redis.getJsonNode).toHaveBeenLastCalledWith('s', KEY, [])
+
+    vi.mocked(redis.deleteJsonNode).mockRejectedValueOnce(fault('redis.json_not_written'))
+    await tree.removeNode(childRef(ROOT_REF, { index: 1 }))
+    expect(notifyError).toHaveBeenCalledTimes(1)
+
+    vi.mocked(redis.deleteJsonNode).mockRejectedValueOnce(fault('redis.json_key_changed'))
+    await tree.removeNode(childRef(ROOT_REF, { index: 1 }))
+    expect(onVanished).toHaveBeenCalledTimes(1)
+    expect(tree.status.value.status).toBe('gone')
+    scope.stop()
+  })
+
+  it('根不能删', async () => {
+    const { tree, scope } = await arrayTree()
+    expect(await tree.removeNode(ROOT_REF)).toBe(false)
+    expect(redis.deleteJsonNode).not.toHaveBeenCalled()
+    scope.stop()
+  })
+})
+
+describe('useJsonTree：写入的并发与防误删', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.resetAllMocks()
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function arrayOf(len: number, valueAt: (index: number) => JsonEntry = (index) => num(index)) {
+    vi.mocked(redis.getJsonNode).mockResolvedValue(arr(len))
+    vi.mocked(redis.getJsonArrayWindow).mockImplementation(async (_s, _k, _p, start, count) => ({
+      len,
+      entries: Array.from({ length: Math.max(0, Math.min(count, len - start)) }, (_, i) => valueAt(start + i)),
+    }))
+    const result = setup()
+    await result.tree.load()
+    result.tree.setRange(0, 30)
+    await settle()
+    return result
+  }
+
+  it('删除同时只跑一个：在途时新的删除直接忽略', async () => {
+    const { tree, scope } = await arrayOf(5)
+    let finish: () => void = () => {}
+    vi.mocked(redis.deleteJsonNode).mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)))
+    const first = tree.removeNode(childRef(ROOT_REF, { index: 1 }))
+    expect(tree.removing.value).toBe(true)
+    expect(await tree.removeNode(childRef(ROOT_REF, { index: 1 }))).toBe(false)
+    finish()
+    expect(await first).toBe(true)
+    expect(redis.deleteJsonNode).toHaveBeenCalledTimes(1)
+    expect(tree.removing.value).toBe(false)
+    scope.stop()
+  })
+
+  it('结果不明的失败（超时、command_failed）：照写，并重读父节点', async () => {
+    const { tree, scope } = await arrayOf(5)
+    const notifyError = vi.spyOn(useUiStore(), 'notifyError').mockImplementation(() => fault('x'))
+    vi.mocked(redis.getJsonNode).mockClear()
+    vi.mocked(redis.deleteJsonNode).mockRejectedValueOnce(fault('redis.command_failed'))
+    expect(await tree.removeNode(childRef(ROOT_REF, { index: 2 }))).toBe(false)
+    expect(notifyError).toHaveBeenCalledTimes(1)
+    expect(redis.getJsonNode).toHaveBeenCalledWith('s', KEY, [])
+    scope.stop()
+  })
+
+  it('按下标删除之后，写点之后的行按服务端此刻的内容重取，不是把旧缓存挪一位', async () => {
+    // 别的客户端先从头部删了一项：服务端的 [5] 其实是屏幕上的 [6]
+    const { tree, scope } = await arrayOf(8, (index) => str(`v${index}`))
+    vi.mocked(redis.deleteJsonNode).mockResolvedValueOnce(undefined)
+    vi.mocked(redis.getJsonNode).mockResolvedValueOnce(arr(6))
+    vi.mocked(redis.getJsonArrayWindow).mockImplementation(async () => ({
+      len: 6,
+      entries: ['v1', 'v2', 'v3', 'v4', 'v5', 'v7'].map(str),
+    }))
+    await tree.removeNode(childRef(ROOT_REF, { index: 5 }))
+    // 本地刚删完：写点之前原样，之后的待取
+    expect(tree.entryOf(childRef(ROOT_REF, { index: 4 }))).toEqual(str('v4'))
+    expect(tree.entryOf(childRef(ROOT_REF, { index: 5 }))).toBeUndefined()
+    await settle()
+    // 重取之后如实显示：服务端删掉的是原来的 v6，屏幕上的 v5 还在
+    expect(tree.entryOf(childRef(ROOT_REF, { index: 4 }))).toEqual(str('v5'))
+    expect(tree.entryOf(childRef(ROOT_REF, { index: 5 }))).toEqual(str('v7'))
+    scope.stop()
+  })
+
+  it('发出之后数组被挪过位：单个节点的重读回来丢掉，不落到别的项上', async () => {
+    const { tree, scope } = await arrayOf(5)
+    let finish: (value: JsonEntry) => void = () => {}
+    vi.mocked(redis.getJsonNode).mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+    const pending = tree.refreshEntry(childRef(ROOT_REF, { index: 3 }))
+    vi.mocked(redis.getJsonNode).mockResolvedValueOnce(arr(6))
+    await tree.afterWrite({ kind: 'insert', array: ROOT_REF, index: 0 })
+    finish(str('stale result for old [3]'))
+    await pending
+    expect(tree.entryOf(childRef(ROOT_REF, { index: 3 }))).not.toEqual(str('stale result for old [3]'))
+    scope.stop()
+  })
+
+  it('名单在途时删了字段：回来的旧名单丢掉、再取一次', async () => {
+    vi.mocked(redis.getJsonNode).mockResolvedValue(obj(2))
+    let finish: (value: Awaited<ReturnType<typeof redis.getJsonObjectKeys>>) => void = () => {}
+    vi.mocked(redis.getJsonObjectKeys)
+      .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+      .mockResolvedValueOnce({ status: 'listed', len: 1, names: [text('b')] })
+    vi.mocked(redis.getJsonObjectWindow).mockResolvedValue([num(1)])
+    const { tree, scope } = setup()
+    await tree.load()
+    vi.mocked(redis.deleteJsonNode).mockResolvedValueOnce(undefined)
+    vi.mocked(redis.getJsonNode).mockResolvedValueOnce(obj(1))
+    await tree.removeNode(nameRef(ROOT_REF, 'a'))
+    finish({ status: 'listed', len: 2, names: [text('a'), text('b')] })
+    await settle()
+    expect(redis.getJsonObjectKeys).toHaveBeenCalledTimes(2)
+    const root = tree.containerOf('')
+    expect(root?.kind === 'object' && root.listing.status === 'listed' && root.listing.names.map((n) => n.text)).toEqual(['b'])
+    scope.stop()
+  })
+})
+
+describe('useJsonTree：新增字段之后选中不落在看不见的地方', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.resetAllMocks()
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('被本地筛选挡住：清掉筛选', async () => {
+    const names = Array.from({ length: 120 }, (_, i) => text(`foo${i}`))
+    vi.mocked(redis.getJsonNode).mockResolvedValue(obj(120))
+    vi.mocked(redis.getJsonObjectKeys)
+      .mockResolvedValueOnce({ status: 'listed', len: 120, names })
+      .mockResolvedValueOnce({ status: 'listed', len: 121, names: [...names, text('bar')] })
+    vi.mocked(redis.getJsonObjectWindow).mockResolvedValue([])
+    const { tree, scope } = setup()
+    await tree.load()
+    await settle()
+    const root = tree.containerOf('')
+    if (root?.kind !== 'object') throw new Error('root container missing')
+    tree.setFilter(root, 'foo1')
+    await settle()
+    vi.mocked(redis.getJsonNode).mockResolvedValueOnce(obj(121))
+    await tree.afterWrite({ kind: 'addField', container: ROOT_REF, name: text('bar') })
+    expect(root.filter).toBe('')
+    expect(tree.selection.value?.key).toBe(nameRef(ROOT_REF, 'bar').key)
+    expect(tree.layout.value.indexOf(tree.selection.value!)).toBeGreaterThan(0)
+    scope.stop()
+  })
+
+  it('新增之后正好超过门槛、名单变成 tooWide：挂到按名称打开的字段里', async () => {
+    vi.mocked(redis.getJsonNode).mockResolvedValue(obj(1))
+    vi.mocked(redis.getJsonObjectKeys)
+      .mockResolvedValueOnce({ status: 'listed', len: 1, names: [text('a')] })
+      .mockResolvedValueOnce({ status: 'tooWide', len: 50_001, canForce: true })
+    vi.mocked(redis.getJsonObjectWindow).mockResolvedValue([num(1)])
+    const { tree, scope } = setup()
+    await tree.load()
+    await settle()
+    vi.mocked(redis.getJsonNode).mockResolvedValueOnce(obj(50_001))
+    await tree.afterWrite({ kind: 'addField', container: ROOT_REF, name: text('new') })
+    expect(tree.layout.value.indexOf(tree.selection.value!)).toBeGreaterThan(0)
+    expect(tree.selection.value?.key).toBe(nameRef(ROOT_REF, 'new').key)
+    const root = tree.containerOf('')
+    expect(root?.kind === 'object' && root.listing).toMatchObject({ status: 'tooWide', len: 50_001 })
+    scope.stop()
+  })
+
+  it('名单读取失败：选中对象本身，并说明', async () => {
+    vi.mocked(redis.getJsonNode).mockResolvedValue(obj(1))
+    vi.mocked(redis.getJsonObjectKeys).mockRejectedValue(fault('redis.command_failed'))
+    const { tree, scope } = setup()
+    const notify = vi.spyOn(useUiStore(), 'notify').mockImplementation(() => {})
+    await tree.load()
+    await settle()
+    vi.mocked(redis.getJsonNode).mockResolvedValueOnce(obj(2))
+    await tree.afterWrite({ kind: 'addField', container: ROOT_REF, name: text('new') })
+    expect(tree.selection.value?.key).toBe(ROOT_REF.key)
+    expect(notify).toHaveBeenCalledWith('info', expect.stringContaining('new'))
     scope.stop()
   })
 })

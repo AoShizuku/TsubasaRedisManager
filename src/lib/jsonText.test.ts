@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { locateTopLevelKey, lossyText, positionAt, positionFromByteColumn, utf8Length } from './jsonText'
+import { locateTopLevelKey, lossyText, offsetOf, positionAt, positionFromByteColumn, utf8Length } from './jsonText'
 import { prettyJson } from './redisValue'
 
 const utf8 = (text: string) => new TextEncoder().encode(text)
@@ -127,5 +127,18 @@ describe('utf8Length', () => {
     for (const text of ['', 'abc', '中文', '😀x', 'é\u0301', '\ud83d', 'a\ude00b', '\u0000\u007f\u0080\u07ff\u0800\uffff']) {
       expect(utf8Length(text)).toBe(new TextEncoder().encode(text).length)
     }
+  })
+})
+
+describe('offsetOf', () => {
+  it('是 positionAt 的反过来，超出就夹到行尾与文本末尾', () => {
+    const text = 'ab\n中😀x\n'
+    for (let offset = 0; offset <= text.length; offset += 1) {
+      // 落在代理对中间的下标换算回来会落到同一个位置，跳过
+      if (offset === 5) continue
+      expect(offsetOf(text, positionAt(text, offset))).toBe(offset)
+    }
+    expect(offsetOf(text, { line: 1, column: 99 })).toBe(2)
+    expect(offsetOf(text, { line: 9, column: 1 })).toBe(text.length)
   })
 })

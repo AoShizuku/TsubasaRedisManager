@@ -409,6 +409,36 @@ export function setJsonValue(connectionId: string, key: KeyId, path: JsonSegment
   return call('redis_json_set', { connectionId, keyBase64: keyIdBase64(key), path, input })
 }
 
+/**
+ * 在对象 `path` 下新增字段：`JSON.SET … NX`，名字已被占用报 `redis.json_path_exists`，不覆盖。
+ * 子路径写四家都保留 key 的 TTL，直接发，不用脚本。
+ */
+export function addJsonField(
+  connectionId: string,
+  key: KeyId,
+  path: JsonSegment[],
+  nameBase64: string,
+  input: JsonInput,
+): Promise<void> {
+  return call('redis_json_add_field', { connectionId, keyBase64: keyIdBase64(key), path, nameBase64, input })
+}
+
+/** 在数组 `path` 的下标 `index` 前插入（`0 ≤ index ≤ len`）；`index` 为 null 是追加到末尾。 */
+export function insertJsonArrayItem(
+  connectionId: string,
+  key: KeyId,
+  path: JsonSegment[],
+  index: number | null,
+  input: JsonInput,
+): Promise<void> {
+  return call('redis_json_array_insert', { connectionId, keyBase64: keyIdBase64(key), path, index, input })
+}
+
+/** 删除一个节点。不能删根（`path: []`）：删根就是删 key，走现有的删除入口。 */
+export function deleteJsonNode(connectionId: string, key: KeyId, path: JsonSegment[]): Promise<void> {
+  return call('redis_json_delete', { connectionId, keyBase64: keyIdBase64(key), path })
+}
+
 /** 面包屑与「复制路径」的路径文本：名字是 ASCII 标识符写 `.name`，否则写 `['…']`。不连服务端。 */
 export function jsonDisplayPath(path: JsonSegment[]): Promise<string> {
   return call('redis_json_display_path', { path })

@@ -74,5 +74,14 @@
 .jdlg { height: min(62vh, 600px); display: flex; flex-direction: column; }
 .jdlg .toolbar { gap: 8px; }
 
+/* ── 树上的写：修改值 / 新增字段 / 插入元素的对话框 ───────── */
+.jwrite .banner { margin-top: 8px; }
+.jwrite-target { min-width: 0; }
+.jwrite-value-field { align-items: start; }
+/* 值是数据：等宽；输入框可以竖向拉开 */
+.jwrite-value { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.jwrite-text { min-height: 140px; font-size: var(--fs-data); }
+.jwrite-hint { font-size: var(--fs-11); color: var(--fg-4); }
+
 /* 根节点读不出来时的原因：外部原文可能很长 */
 .json-load-error { max-width: 520px; text-align: center; overflow-wrap: anywhere; }

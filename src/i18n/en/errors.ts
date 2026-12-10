@@ -240,6 +240,7 @@ const errors: Messages['errors'] = {
   'redis.json_path_unaddressable': 'The server cannot address this field name by path',
   'redis.json_keys_too_large': ({ limitMib }) =>
     `The field list exceeds ${count(limitMib)} MiB and cannot be listed. Open fields by name instead`,
+  'redis.json_path_exists': 'A field with this name already exists; nothing was overwritten',
   'redis.json_text_too_large': ({ limitMib }) =>
     `The text exceeds ${count(limitMib)} MiB and can't be opened as text; browse it in the tree instead`,
   'redis.json_invalid': ({ reason, line, column, name }) => jsonInvalid(reason, line, column, name),

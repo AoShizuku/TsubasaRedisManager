@@ -32,6 +32,12 @@ import {
   STRING_PREVIEW_CHARS,
   trimCache,
   entryCost,
+  openName,
+  refOfTrail,
+  removeObjectField,
+  shiftArray,
+  shiftRef,
+  siblingAfterRemoval,
   type ArrayContainer,
   type JsonNodeRef,
   type JsonTreeLayout,
@@ -621,5 +627,208 @@ describe('drawerValueOf', () => {
     expect(drawerValueOf({ kind: 'boolean', value: true })).toEqual(text('true'))
     expect(drawerValueOf({ kind: 'null' })).toEqual(text('null'))
     expect(drawerValueOf({ kind: 'object', len: 1 })).toBeNull()
+  })
+})
+
+describe('写入之后的本地状态', () => {
+  /** 根是 6 项的数组，[1] 与 [4] 展开，[4][0] 也展开 */
+  function nested() {
+    const { state, root } = rootArray(6)
+    applyArrayWindow(state, root, 0, { len: 6, entries: [str('a'), arr(1), str('c'), str('d'), arr(2), str('f')] }, next())
+    const one = childRef(ROOT_REF, { index: 1 })
+    const four = childRef(ROOT_REF, { index: 4 })
+    const oneC = openContainer(state, one, { kind: 'array', len: 1 }) as ArrayContainer
+    const fourC = openContainer(state, four, { kind: 'array', len: 2 }) as ArrayContainer
+    applyArrayWindow(state, oneC, 0, { len: 1, entries: [str('x')] }, next())
+    applyArrayWindow(state, fourC, 0, { len: 2, entries: [arr(1), str('y')] }, next())
+    const fourZero = childRef(four, { index: 0 })
+    const fourZeroC = openContainer(state, fourZero, { kind: 'array', len: 1 }) as ArrayContainer
+    applyArrayWindow(state, fourZeroC, 0, { len: 1, entries: [str('deep')] }, next())
+    return { state, root, one, four, fourZero }
+  }
+
+  it('数组插入：写点之后的明细作废待取（没有并发保护，要让视口重取），展开的子树按新下标保留、待核对', () => {
+    const { state, root, one, four } = nested()
+    const seq = next()
+    shiftArray(state, root, 3, 1, seq)
+
+    expect(root.len).toBe(7)
+    expect(root.structureSeq).toBe(seq)
+    // 写点之前原样
+    expect(root.entries.get(2)).toEqual(str('c'))
+    expect(state.containers.has(one.key)).toBe(true)
+    // 写点之后：没有子容器的作废，有子容器的那一格挪到新下标、记进 recheck
+    expect([...root.entries.keys()].sort()).toEqual([0, 1, 2, 5])
+    expect(root.entries.get(5)).toEqual(arr(2))
+    expect([...root.recheck]).toEqual([5])
+    expect(root.cacheBytes).toBe([...root.entries.values()].reduce((sum, e) => sum + entryCost(e), 0))
+    // [4] 挪到 [5]，连同它展开的 [4][0]
+    const five = childRef(ROOT_REF, { index: 5 })
+    const fiveC = state.containers.get(five.key)
+    expect(state.containers.has(four.key)).toBe(false)
+    expect(fiveC?.childId).toBe(5)
+    expect(fiveC?.path).toEqual([{ index: 5 }])
+    expect(fiveC?.structureSeq).toBe(seq)
+    const fiveZero = state.containers.get(childRef(five, { index: 0 }).key)
+    expect(fiveZero?.parentKey).toBe(five.key)
+    expect(fiveZero?.trail).toEqual([{ index: 5 }, { index: 0 }])
+    expect(state.expanded.has(five.key)).toBe(true)
+    expect(state.expanded.has(childRef(five, { index: 0 }).key)).toBe(true)
+
+    expect(render(buildLayout(state))).toEqual([
+      '$:array -',
+      '  [0]:string',
+      '  [1]:array -',
+      '    [0]:string',
+      '  [2]:string',
+      '  [3]:?',
+      '  [4]:?',
+      '  [5]:array -',
+      '    [0]:array -',
+      '      [0]:string',
+      '    [1]:string',
+      '  [6]:?',
+    ])
+  })
+
+  it('数组删除：被删的那一项连同子树丢掉；之后没有子容器的作废，有的挪回一位、待核对', () => {
+    const { state, root, one, four } = nested()
+    shiftArray(state, root, 1, -1, next())
+    expect(root.len).toBe(5)
+    expect(state.containers.has(one.key)).toBe(false)
+    expect([...root.entries.keys()].sort()).toEqual([0, 3])
+    expect(root.entries.get(3)).toEqual(arr(2))
+    expect([...root.recheck]).toEqual([3])
+    const three = childRef(ROOT_REF, { index: 3 })
+    expect(state.containers.get(three.key)?.trail).toEqual([{ index: 3 }])
+    expect(state.containers.has(four.key)).toBe(false)
+    const threeZero = state.containers.get(childRef(three, { index: 0 }).key)
+    expect(threeZero?.kind === 'array' && threeZero.entries.get(0)).toEqual(str('deep'))
+    expect(render(buildLayout(state))).toEqual([
+      '$:array -',
+      '  [0]:string',
+      '  [1]:?',
+      '  [2]:?',
+      '  [3]:array -',
+      '    [0]:array -',
+      '      [0]:string',
+      '    [1]:string',
+      '  [4]:?',
+    ])
+  })
+
+  it('待核对的格子照样排进取数计划；取回来种类对得上就留着子树，对不上就标成过时、子树丢掉', () => {
+    const { state, root } = nested()
+    shiftArray(state, root, 3, 1, next())
+    const layout = buildLayout(state)
+    const plans = planFetches(layout, [[0, layout.count - 1]], new FetchTracker())
+    expect(plans.map((plan) => (plan.kind === 'array' && plan.container === root ? plan.block : null))).toContain(0)
+
+    const five = childRef(ROOT_REF, { index: 5 })
+    applyArrayWindow(state, root, 0, { len: 7, entries: [str('a'), arr(1), str('c'), str('n'), str('d'), arr(2), str('f')] }, next())
+    expect(root.recheck.size).toBe(0)
+    expect(state.containers.has(five.key)).toBe(true)
+
+    // 再插一次，这回 [6] 上取回来的是字符串：不是同一个东西了
+    shiftArray(state, root, 0, 1, next())
+    const six = childRef(ROOT_REF, { index: 6 })
+    expect(state.containers.has(six.key)).toBe(true)
+    applyArrayWindow(state, root, 0, { len: 8, entries: Array.from({ length: 8 }, () => str('z')) }, next())
+    expect(entryOf(state, six)).toEqual({ state: 'stale' })
+    expect(state.containers.has(six.key)).toBe(false)
+  })
+
+  it('选中落到哪个兄弟：先下一个，没有就前一个，都没有为 null', () => {
+    const { state, root } = rootArray(3)
+    shiftArray(state, root, 1, -1, next())
+    expect(siblingAfterRemoval(root, 1)).toEqual({ index: 1 })
+    shiftArray(state, root, 1, -1, next())
+    expect(siblingAfterRemoval(root, 1)).toEqual({ index: 0 })
+    shiftArray(state, root, 0, -1, next())
+    expect(siblingAfterRemoval(root, 0)).toBeNull()
+
+    const objectTree = rootObject(['a', 'b', 'c'])
+    removeObjectField(objectTree.state, objectTree.root, text('b'), next())
+    expect(siblingAfterRemoval(objectTree.root, 1)).toEqual({ name: text('c') })
+    removeObjectField(objectTree.state, objectTree.root, text('c'), next())
+    expect(siblingAfterRemoval(objectTree.root, 1)).toEqual({ name: text('a') })
+  })
+
+  it('宽对象头部的字段总数跟着重读的值走', () => {
+    const state = createTreeState()
+    setEntry(state, null, null, obj(80_000), next())
+    const root = openContainer(state, ROOT_REF, { kind: 'object', len: 80_000 }) as ObjectContainer
+    applyObjectKeys(root, { status: 'tooWide', len: 80_000, canForce: true })
+    setEntry(state, null, null, obj(80_001), next())
+    expect(root.listing).toMatchObject({ status: 'tooWide', len: 80_001, canForce: true })
+  })
+
+  it('删最后一项、往空位追加', () => {
+    const { state, root } = rootArray(2)
+    applyArrayWindow(state, root, 0, { len: 2, entries: [str('a'), str('b')] }, next())
+    shiftArray(state, root, 1, -1, next())
+    expect([root.len, [...root.entries.keys()]]).toEqual([1, [0]])
+    shiftArray(state, root, 1, 1, next())
+    expect([root.len, [...root.entries.keys()]]).toEqual([2, [0]])
+  })
+
+  it('长度按序号记账：本地改的长度不会被更早的窗口改回去，更晚的照样生效', () => {
+    const { state, root } = rootArray(3)
+    const old = next()
+    shiftArray(state, root, 3, 1, next())
+    applyArrayWindow(state, root, 0, { len: 3, entries: [] }, old)
+    expect(root.len).toBe(4)
+    applyArrayWindow(state, root, 0, { len: 9, entries: [] }, next())
+    expect(root.len).toBe(9)
+  })
+
+  it('对象删字段：名单、筛选结果、按名称打开的、明细、子树都拿掉', () => {
+    const names = Array.from({ length: FILTER_MIN_FIELDS }, (_, i) => `f${i}`)
+    const { state, root } = rootObject(names)
+    applyObjectWindow(state, root, [text('f1')], [obj(1)], next())
+    openContainer(state, nameRef(ROOT_REF, 'f1'), { kind: 'object', len: 1 })
+    root.filter = 'f1'
+    applyFilter(root)
+    const seq = next()
+    removeObjectField(state, root, text('f1'), seq)
+    expect(root.listing.status === 'listed' && root.listing.names.length).toBe(FILTER_MIN_FIELDS - 1)
+    expect(root.filtered?.some((name) => name.text === 'f1')).toBe(false)
+    expect(root.entries.has('f1')).toBe(false)
+    expect(state.containers.has(nameRef(ROOT_REF, 'f1').key)).toBe(false)
+    expect(root.structureSeq).toBe(seq)
+    expect(root.cacheBytes).toBe(0)
+  })
+
+  it('宽对象新增字段：挂到按名称打开的字段里，不重复；删掉时也从那里拿掉', () => {
+    const state = createTreeState()
+    setEntry(state, null, null, obj(80_000), next())
+    const root = openContainer(state, ROOT_REF, { kind: 'object', len: 80_000 }) as ObjectContainer
+    applyObjectKeys(root, { status: 'tooWide', len: 80_000, canForce: false })
+    openName(root, text('k'))
+    openName(root, text('k'))
+    expect(render(buildLayout(state))).toEqual(['$:object -', '  <wide>', '  k:?'])
+    removeObjectField(state, root, text('k'), next())
+    expect(render(buildLayout(state))).toEqual(['$:object -', '  <wide>'])
+  })
+
+  it('当前节点跟着挪：插入点之后的下标 +1，删掉的那一项（或它的子树）里为 null，别处不动', () => {
+    const array = nameRef(ROOT_REF, 'list')
+    const at = (index: number, ...rest: number[]) =>
+      rest.reduce((ref, i) => childRef(ref, { index: i }), childRef(array, { index }))
+    expect(shiftRef(at(5, 2), array, 3, 1)?.trail).toEqual([{ name: text('list') }, { index: 6 }, { index: 2 }])
+    expect(shiftRef(at(5, 2), array, 3, 1)?.key).toBe(at(6, 2).key)
+    expect(shiftRef(at(2), array, 3, 1)).toEqual(at(2))
+    expect(shiftRef(at(3), array, 3, -1)).toBeNull()
+    expect(shiftRef(at(3, 0), array, 3, -1)).toBeNull()
+    expect(shiftRef(at(4), array, 3, -1)?.key).toBe(at(3).key)
+    expect(shiftRef(array, array, 0, 1)).toBe(array)
+    const other = nameRef(ROOT_REF, 'other')
+    expect(shiftRef(other, array, 0, 1)).toBe(other)
+  })
+
+  it('refOfTrail 由显示路径重建引用', () => {
+    const ref = refOfTrail([{ name: text('a') }, { index: 2 }])
+    expect(ref.key).toBe(childRef(nameRef(ROOT_REF, 'a'), { index: 2 }).key)
+    expect(refOfTrail([])).toBe(ROOT_REF)
   })
 })

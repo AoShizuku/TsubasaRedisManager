@@ -1,9 +1,9 @@
 # JSON 查看器
 
-覆盖：`src/components/keys/viewers/JsonViewer.vue`、`src/components/keys/viewers/JsonTreeView.vue`、`src/components/keys/viewers/JsonTree.vue`、`src/components/keys/viewers/JsonCrumbs.vue`、`src/components/keys/viewers/useJsonTree.ts`、`src/components/keys/viewers/JsonTextView.vue`、`src/components/keys/viewers/JsonTextDialog.vue`、`src/components/keys/viewers/JsonTextEditor.vue`、`src/components/keys/viewers/useJsonTextDoc.ts`、`src/lib/jsonTree.ts`、`src/lib/jsonText.ts`、`src/lib/virtualScroll.ts`、`src/lib/monaco.ts`（`select`、`setMarker`）、`src/styles/json.css`、`src/i18n/*/json.ts`、`src/components/keys/KeyTab.vue`（`json` 的分发）、`src/components/keys/viewers/ValueDrawer.vue`（`emptyText`、取回 0 字节时的说法）、`src/components/ui/Dlg.vue`（`fixedLayers`）
+覆盖：`src/components/keys/viewers/JsonViewer.vue`、`src/components/keys/viewers/JsonTreeView.vue`、`src/components/keys/viewers/JsonTree.vue`、`src/components/keys/viewers/JsonCrumbs.vue`、`src/components/keys/viewers/useJsonTree.ts`、`src/components/keys/viewers/JsonTextView.vue`、`src/components/keys/viewers/JsonTextDialog.vue`、`src/components/keys/viewers/JsonTextEditor.vue`、`src/components/keys/viewers/useJsonTextDoc.ts`、`src/components/keys/viewers/JsonWriteDialog.vue`、`src/components/keys/viewers/useJsonWriteForm.ts`、`src/lib/jsonTree.ts`、`src/lib/jsonText.ts`、`src/lib/jsonWrite.ts`、`src/lib/virtualScroll.ts`、`src/lib/monaco.ts`（`select`、`setMarker`）、`src/styles/json.css`、`src/i18n/*/json.ts`、`src/components/keys/KeyTab.vue`（`json` 的分发）、`src/components/keys/viewers/ValueDrawer.vue`（`emptyText`、`actions` 插槽、取回 0 字节时的说法）、`src/components/ui/Dlg.vue`（`fixedLayers`）
 
 JSON key 有两种视图：**文本**（整份文档的 JSON 文本，可以整份写回）与**树**（按节点懒加载，滚得动 100 万项的数组）。
-树上任意节点都可以「以文本编辑」。读写路径、路径方言、每一格的结论、宽对象的门槛、写入的校验都在后端，
+树上任意节点都可以「以文本编辑」，也可以按节点修改值、新增字段、插入元素、删除。读写路径、路径方言、每一格的结论、宽对象的门槛、写入的校验都在后端，
 见 [backend/json](../backend/json.md)；这里是前端怎么把它们摆出来。
 
 写入口在只读会话下置灰或换成只读的说法（「以文本查看」），只读依据只认会话，
@@ -36,7 +36,7 @@ JSON key 有两种视图：**文本**（整份文档的 JSON 文本，可以整�
 一边写了，另一边就过时了：
 
 - 文本视图整份写回之后，树下次切回来时重读（展开的子树随之收起：整份文档都可能变了，旧结构对不上）。
-- 树上「以文本编辑」一个子节点之后，文本视图下次切回来时重读；它有草稿就不重读，改为提示这份草稿基于改之前的内容、
+- 树上的任何一处写（「以文本编辑」一个子节点、修改值、新增、插入、删除）之后，文本视图下次切回来时重读；它有草稿就不重读，改为提示这份草稿基于改之前的内容、
   保存会整份覆盖——不替用户合并，也不悄悄扔掉。
 
 写成功之后发 `changedInPlace`（转正预览页、刷新元信息），不发 `changed`：后者让 `KeyTab` 重挂查看器，
@@ -178,11 +178,12 @@ JSON key 有两种视图：**文本**（整份文档的 JSON 文本，可以整�
   否则面包屑指着一个树上找不到的节点，抽屉也永远「正在读取」。
 - 面包屑放不下时，当前节点那一段不收缩（太长的名字仍按自身的最大宽度截），先缩、先截的是靠根的各段。
 - 右键菜单整棵树一个，右键落在哪一行在捕获阶段先记下（同 Key 树的分段命中）：「复制路径」「刷新此节点」「以文本编辑…」
-  （只读会话下叫「以文本查看…」）。
+  （只读会话下叫「以文本查看…」），再往下是写入口，见「写」。
 
 ## 值抽屉
 
-当前节点的值在下方的 `ValueDrawer` 里只读显示，可以解码，同其他查看器。
+当前节点的值在下方的 `ValueDrawer` 里显示，可以解码，同其他查看器。抽屉本身不改值：字符串节点的头部有「编辑」，
+打开修改值的对话框（见「写」）。
 
 - **字符串**：取回了的直接显示。超过成员值上限没取的，以「取回了 0 字节、共 N 字节」的截断值交给抽屉（`drawerValueOf`）——
   这正是截断契约的意思（[backend/ipc-contract](../backend/ipc-contract.md)「截断契约」），抽屉据此写明大小、给「加载完整值」
@@ -233,6 +234,79 @@ Monaco 按需动态加载，加载期间先用静态回退视图把文本摆出�
 - 对话框用 `Dlg` 的 `fixedLayers`：对话框默认用 transform 居中，而 transform 会让 Monaco 的 `position: fixed` 浮层
   （错误标记的悬停、右键菜单、补全）以对话框为参照定位，跑到别处去。
 
+## 写
+
+按路径写单个节点。命令、条件（`XX` / `NX`）与失败后的回读判因都在后端，见 [backend/json](../backend/json.md)；子路径写在四家服务端上
+都保留 key 的过期时间，直接发，不用脚本。
+
+| 入口 | 在哪 | 命令 |
+|---|---|---|
+| 修改值（数字、布尔、null、字符串） | 右键菜单「修改值…」、F2；字符串节点另有值抽屉头部的「编辑」 | `setJsonValue`（`JSON.SET … XX`） |
+| 修改对象、数组 | 就是「以文本编辑」（F2 在容器上也是它） | 同上 |
+| 新增字段（对象，含根） | 右键菜单「新增字段…」 | `addJsonField`（`JSON.SET … NX`） |
+| 在某一项之前 / 之后插入（父节点是数组）、追加元素（数组） | 右键菜单 | `insertJsonArrayItem`（`ARRINSERT` / `ARRAPPEND`） |
+| 删除（非根） | 右键菜单「删除」（红色，放在最后）、Delete 键 | `deleteJsonNode`（`JSON.DEL`） |
+
+- **只读会话下一律置灰**，不隐藏，原因写在 title 上；写命令照旧在后端按会话判，见 [backend/sessions](../backend/sessions.md)「只读属于会话」。
+  做不了的写同样置灰写明：不是 UTF-8 的字符串改不了（文本框装不下那些字节），拼不成路径的字段改不了也删不了（去父节点的文本里改）。
+  已不在的节点没有写入口。
+- **删根不提供**：删根就是删 key，用 Key 头部的删除。删除按「删除前确认」设置确认，危险操作用红色，确认框里是后端给的路径文本。
+- **删除不能连锁**：同一时刻只跑一个删除，在途时新的删除直接忽略；按住 Delete 的自动重复不算；焦点在树里的按钮、输入框上时
+  Delete 归它们。删完选中落到下一个兄弟，没有就前一个，都没有才退到父节点——这时键盘 Delete 不会接着删父节点（说明一句），
+  用户自己挪一次选中、或者从右键菜单删除才行。没有这几条的话，关掉删除确认时连按两下、或者按住不放，删掉的是整个父容器。
+- 修改、新增、插入在一个对话框里（`JsonWriteDialog`）：位置（面包屑；插入还写明新元素的下标）、字段名（新增时）、值。
+  插入位置换成后端的下标是 `insertIndexOf`：之前 = 这一项的下标，之后 = 下一个下标，追加不带下标。
+- **值有两种写法**：「JSON」的文本按 UTF-8 **原样**交给后端，后端校验（正好一个值、不能有重复键）后原样发送——前端不做
+  `JSON.parse` 往返，数字、键的写法都不会被改写；改成对象或数组也是合法的修改。「字符串」直接输入内容，后端编码成字符串字面量，
+  不用自己加引号和转义。前端不另做 JSON 校验：校验只在后端一处，行列、重复键都从那里来。
+- **预填**：标量是服务端的原文（`editInitialOf`），字符串是它的内容。没随窗口取回的大字符串先「加载完整值」；仍然截断的
+  （超过「加载完整值」的上限）只读并写明——截断的值改了再写回就丢了后面那段。
+- 字符串的编辑也走这个对话框，入口在值抽屉头部，同 Hash 字段的编辑口径：改的是值本身，不是抽屉里解码出来的那一层。
+- **回车符**：文本框会把 `\r\n` 与单独的 `\r` 都换成 `\n`，字符串写法保存就悄悄丢了回车符。所以要改的字符串里有回车符时，
+  改用 JSON 写法预填它的字面量（回车符写成转义的 `\r`），字符串写法置灰写明；字符串写法下粘贴了带回车符的内容，也如实提示。
+  JSON 写法不受影响：字面量里的回车符本来就是转义写的。
+- 新增时名字拼不成路径（后端报 `redis.json_path_unaddressable`）：首尾是空白、含 `/` 或 `~`（valkey-json 新建成员时把它们当
+  JSON Pointer 解释，会建到别处去），或者服务端不认。对话框里说明，并给「在这个对象的文本中编辑…」。
+
+### 写后的刷新
+
+尽量不动展开状态与滚动位置，不整棵重读。
+
+**按下标的写没有并发保护**：插入、删除写的是服务端此刻在这个下标上的那一项。别的客户端先从数组头部删了一项的话，
+删掉屏幕上 `[5]` 那一行，服务端删的其实是原来的 `[6]`。所以写后不把旧缓存挪一位了事——那样屏幕上被删的那一行消失了，
+用户以为删对了——而是让界面如实反映服务端：写点及之后的明细一律作废、由视口重取。
+
+- **修改值**：只重读这个节点的值摘要（`refreshEntry`：还是同一种容器时子树留着；`refreshNode` 会把子树整个丢掉）。
+- **新增字段**：有名单的对象重取名单——新字段排在哪由服务端定（插入序，Dragonfly 是字典序），前端不猜；「仍然列出」取来的名单照样带
+  `force`。宽对象没有名单，把它挂到按名称打开的字段里。再重读这个对象（字段数；宽对象头部的总数跟着它），没展开就展开，选中并滚到新字段。
+  新字段要出现在行里才能选中：被本地筛选挡住就清掉筛选；新增之后正好超过门槛、名单变成宽对象，就挂到按名称打开的字段里；
+  名单读取失败或还在读时摆不进去，改为选中这个对象并说明——选中不能落在看不见的节点上。
+- **插入元素、删除数组元素**（`shiftArray`）：写点之前的不动；之后的明细作废待取。展开过的子容器按平移后的下标保留（键、路径、
+  面包屑里都带着下标），展开状态不丢；它们那一格的明细先留着撑住布局，记进 `recheck` 照样重取，取回来的种类与子容器对不上
+  （那个下标上已经换了东西）就标成已过时。再重读数组的长度；插入时选中并滚到新元素。
+- **删除对象字段**：从名单（或按名称打开的字段）里拿掉，再重读父节点。
+- 删除之后的选中见上面「删除不能连锁」；选中在别处、在同一个数组后面的项上，就跟着挪。
+- 本地改了结构就记下请求序号（`structureSeq`，挪过位的子容器也记）：之前发出、按旧下标或旧名单排的请求回来时丢弃——窗口整窗丢弃、
+  按新结构重取；名单丢弃后再取一次；单个节点的重读（刷新此节点、写后的重读）丢弃，否则会落到挪过位的另一项上。
+  对象新增、删除字段也记序号，这时同一对象下别的字段的单个重读也会被丢掉：宁可少更新一次，不错放。
+- 每次写成功都把文本视图标成过时，发 `changedInPlace`（转正预览页、刷新元信息）。
+
+### 写失败
+
+按 code 分流（`classifyWriteFault`），不解析各家的错误文本：
+
+| code | 对话框（修改、新增、插入） | 删除 |
+|---|---|---|
+| `redis.json_key_changed` | 输入都留着，写明没有写入，给「复制输入」与「重新检查 Key」，点后者才发 `vanished`（同文本视图的口径） | 直接 `vanished` |
+| `redis.json_path_exists` | 就地说明，不关对话框 | — |
+| `redis.json_path_unaddressable` | 说明；新增时给「在这个对象的文本中编辑…」 | 入口已置灰 |
+| `redis.json_path_missing`、`redis.json_node_changed` | 说明，并刷新它所在的节点 | 通知，并刷新父节点 |
+| `redis.json_invalid` | 说明，并在值输入框里选中出错的位置（字节列换算成字符） | — |
+| `redis.json_not_written` 及其他 | 照写句子与 detail | 通知（句子与 detail），并刷新父节点 |
+
+删除失败（key 没了除外）一律重读父节点：超时这类错误的结果不明，删没删掉说不准，界面要显示服务端此刻的样子，
+不能让用户对着旧的那一行再按一次。
+
 ## 无法按路径访问的节点
 
 服务端不认由这个名字拼出的路径（或名字首尾是空白，后端不拿它拼），这个字段就没法单独读写。兜底是**在父节点的文本里**
@@ -274,3 +348,9 @@ Monaco 按需动态加载，加载期间先用静态回退视图把文本摆出�
 - **在后端切出无法按路径访问的那个字段的值、直接显示在行上。** 那是多一条读取路径；父节点的文本已经能看能改。
 - **合并草稿与别处的改动。** 文本视图的草稿过时了就如实说，保存是整份覆盖，同 STRING 保存没有并发保护。
 - **为根另开对话框。** 根的文本就是文本视图，两处编辑同一份文本只会互相覆盖。
+- **字段改名。** 没有原生命令，靠脚本要三步（取旧值、`NX` 写新名、删旧名），改名后字段还会移到对象末尾（Dragonfly 上留在字典序的位置），
+  与「原地改个名字」的直觉不符。要改名就以文本编辑父对象。
+- **在查看器里新建 JSON key。** 新建 Key 在新建 Key 对话框里，查看器只改已有的 key。
+- **多处匹配的写入**（一条 JSONPath 一次改多处）：结果对不回树上的节点，用户看不到自己改了什么。
+- **前端校验写入的 JSON。** 校验只在后端一处（单个值、重复键、行列），前端再做一份只会两边说法不一。
+- **新增字段后在本地把名字插进名单。** 新字段排在哪由服务端定（插入序或字典序），前端猜就是第二份规则；重取名单。

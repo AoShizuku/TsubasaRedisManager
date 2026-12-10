@@ -289,8 +289,10 @@ JSON 字符串没有范围读取。第一批已经拿到 `STRLEN`，超过 `valu
 
 ## 写
 
-`redis_json_set(path, input)`：`path` 为空是整份写回根路径，其余是按路径修改一个节点。只读会话由 `writable_runtime` 拦
-（命令名 `JSON.SET`），见 [sessions](sessions.md)「只读属于会话」。集群下写命令与回读都是 `PipelineTarget::Key`，脚本带 `KEYS[1]`。
+四个写命令：`redis_json_set(path, input)`（`path` 为空是整份写回根路径，其余是按路径修改一个节点）、
+`redis_json_add_field(path, nameBase64, input)`（在对象下新增字段）、`redis_json_array_insert(path, index, input)`（插入或追加数组元素）、
+`redis_json_delete(path)`（删除一个节点）。只读会话由 `writable_runtime` 拦（命令名是要发的那条），见 [sessions](sessions.md)「只读属于会话」。
+集群下写命令与回读都是 `PipelineTarget::Key`，脚本带 `KEYS[1]`。
 
 ### 写入的文本
 
@@ -324,27 +326,66 @@ valkey-json 与 Dragonfly 的根路径 `JSON.SET` 会清掉 TTL，Dragonfly 还�
 - 脚本里的 `JSON.SET` 拒绝了这个值（各家的嵌套深度限制等）：脚本已经确认过 key，报 `redis.json_not_written`，`detail` 是服务端原话。
 - 整份写回和 STRING 保存一样没有并发保护：两次打开之间别处的修改会被覆盖。
 
-### 按路径修改
+### 按路径，带条件
 
-`JSON.SET key P v XX`。子路径写四家都保留 key 的 TTL（实测），直接发，不用脚本。路径与读用同一份拼法，拼不得的名字不发（见「路径」）。
+| 动作 | 命令 | 写进去 | 没写进去 | 回读时的要求 |
+|---|---|---|---|---|
+| 修改节点的值（`set_value`） | `JSON.SET key P v XX` | `OK` | nil、错误 | 父节点在、目标在 |
+| 新增字段（`add_field`） | `JSON.SET key P['name'] v NX` | `OK` | nil、错误 | 父节点在且是对象、名字不在 |
+| 插入 / 追加数组元素（`insert_array_item`） | `JSON.ARRINSERT key P index v` / `JSON.ARRAPPEND key P v` | `[新长度]` | `[nil]`、`[]`、错误 | `P` 在且是数组 |
+| 删除节点（`delete_node`） | `JSON.DEL key P` | 删除数（≥ 1） | 0、错误 | 父节点在、目标在 |
 
-写命令走 pipeline（开了 `ignore_errors`）：服务端的错误回复是那一格，与断线、超时分得开——后者结果不明，
-原样报 `redis.command_failed`，不当成「没写进去」。`NOPERM` 直接报权限错误。
+- **nil、0、`[nil]` 一律报成「没有写入」，绝不当成功。** 原因靠回读判，见「回读判因」。
+- 子路径写四家都保留 key 的 TTL（实测：`SET`、`NX` 新增、`ARRINSERT`、`ARRAPPEND`、`DEL` 之后 TTL 都在），直接发，不用脚本。
+- 路径与读用同一份拼法（`json_path`），拼不得的名字什么都不发（见「路径」）。值先过「写入的文本」的校验，没过什么都不发。
+- **新增的名字不能有 `/`、`~`**（`json::creatable`），报 `redis.json_path_unaddressable`、什么都不发：valkey-json 新建成员时把名字当
+  JSON Pointer 解释——`$['x/y']` 建出 `{"x":{"y":…}}`、`$['~1']` 建出 `"/"`、`$['~']` 回 OK 却什么都没写，还会改掉已有的同名字段，都不报错。
+  实测（全部 BMP 码点放在名字开头、中间、结尾，在根与子对象下各新建一遍，配上同名诱饵）：另外三家新建都对，valkey-json 只错在含 `/`、`~` 的名字上；
+  修改、删除、读取已有的这种字段四家都对。规则对四家一样，这类字段经父节点的文本新增。
+- **插入的下标只收 `0 ≤ index`**，`null` 是追加；负数、不是整数、超出 i64 报 `redis.invalid_command`。服务端把负数当成从末尾数，
+  那不是界面上的「在这一项之前」。下标越过末尾（别处把数组改短了）各家都报错（`ERR index out of bounds`、`OUTOFBOUNDARIES …`、
+  `ERR index out of range`），回读判不出原因，报 `redis.json_not_written` 带原话。
+- **按下标的写没有并发保护**：写的是服务端此刻在这个下标上的那一项。别处在前面增删过元素，删除、修改、插入就会落到
+  界面上看到的那一项的邻居上，命令照样成功。不加比对：原子的比对要靠脚本（`scripting` 未必可用），先读再写又仍有窗口；
+  界面在写后重取受影响的区间，让结果如实显示（[frontend/json-viewer](../frontend/json-viewer.md)「写后的刷新」）。
+  对象按名字定位，没有这个问题。
+- **不删根**：`path` 为空报 `redis.invalid_command`。删根就是删 key，走现有的删除入口。
+- 写命令走 pipeline（开了 `ignore_errors`）：服务端的错误回复是那一格，与断线、超时分得开——后者结果不明，
+  原样报 `redis.command_failed`，不当成「没写进去」。`NOPERM` 直接报权限错误。
+
+没写进去时各家的回复（RESP2）：
+
+| 情形 | Redis 8.12 / Stack 7.2 | valkey-json | Dragonfly |
+|---|---|---|---|
+| `NX`：名字已在 | nil | nil | nil |
+| `NX`：父节点不在 | nil | `NONEXISTENT JSON path does not exist` | `ERR syntax error` |
+| `NX`：父节点是数组或标量 | nil | `ERROR Cannot insert a member into a non-object value` | `ERR syntax error` |
+| `ARRINSERT` / `ARRAPPEND`：目标不是数组 / 不在 | `[nil]` / `[]` | 同左 | 同左 |
+| `ARRINSERT`：下标越过末尾 | `ERR index out of bounds` | `OUTOFBOUNDARIES Array index is out of bounds` | `ERR index out of range` |
+| `DEL`：目标不在 | 0 | 0；数组下标越界报 `OUTOFBOUNDARIES …` | 0 |
+| key 不在（`NX` / `ARRINSERT` / `DEL`） | `ERR new objects must be created at the root` / `ERR could not perform …` / 0 | `SYNTAXERR A new Valkey key's path must be root` / `NONEXISTENT …` / 0 | `ERR no such key` / 同左 / 0 |
+| key 是 STRING | `Existing key has wrong Redis type` | `WRONGTYPE …` | `WRONGTYPE …`；**`DEL` 回 0** |
 
 ### 回读判因
 
-写命令回 nil 或错误时，`json::explain_write_failure` 补发一批：`TYPE key`，加上这次写入要求还在的路径（修改：父节点与目标）的 `JSON.TYPE`。
+写命令没写进去时，`json::explain_write_failure` 补发一批：`TYPE key`，加上这次写入对各条路径的要求（`Expect`：在、在且是某个种类、不在）
+对应的 `JSON.TYPE`。依次：
 
 | 回读 | 结论 |
 |---|---|
 | `TYPE key` 不是 JSON | `redis.json_key_changed` |
 | 某条路径的 `JSON.TYPE` 被拒（Dragonfly 的错误、valkey-json 的 nil） | `redis.json_path_unaddressable` |
-| 某条路径是 `[]` | `redis.json_path_missing` |
-| 都正常 | `redis.json_not_written`，`detail` 是写命令的原始回复 |
+| 要求在的路径是 `[]` | `redis.json_path_missing` |
+| 要求是某个种类的换了种类（新增字段的父节点不再是对象、插入的目标不再是数组） | `redis.json_node_changed` |
+| 要求不在的在（新增的名字已被占用） | `redis.json_path_exists` |
+| 都对得上 | `redis.json_not_written`，`detail` 是写命令的原始回复 |
 
-**只用来措辞，不重试，也不解析各家的错误文本**：同一个原因各家的回复五花八门（「行为」表里 `XX` 写到不存在的 key：
-nil、`SYNTAXERR A new Valkey key's path must be root`、`ERR no such key`）。判不出原因的落在 `json_not_written`，
-例如子路径写进去的值超过了服务端的嵌套深度限制。判据不认识具体的写命令，调用方传要求还在的路径。
+**只用来措辞，不重试，也不解析各家的错误文本**：同一个原因各家的回复五花八门（上表）。判不出原因的落在 `json_not_written`，
+例如插入的下标越过了末尾、写进去的值超过了服务端的嵌套深度限制。判据不认识具体的写命令，调用方传各条路径的要求。
+
+e2e（`tests/redis_json.rs`）：四种写之后 TTL 都在；新增与插入的大整数、`1.0`、`-0.0` 与服务端自己 `JSON.SET` 存下的字面量一致；
+上面每一种「没写进去」判成对的 code，文档不变；只读会话的写在后端就被拦下（服务端的 `JSON.SET` / `ARRINSERT` / `ARRAPPEND` / `DEL`
+调用次数不变）；字段名矩阵逐个删除再新增，整份比对，只动了目标字段，否则是看得出来的拒绝。
 
 ## 错误
 
@@ -354,9 +395,10 @@ code 在 `error_codes.rs`，`ipc.ts` 的 `ErrorArgsByCode` 镜像：
 |---|---|---|
 | `redis.json_key_changed` | — | 任何一批的 `TYPE key` 说 key 已不存在或已不是 JSON；根路径写回脚本回 0。前端据此发 `vanished` |
 | `redis.json_path_missing` | — | 以单个路径为目标的请求，目标或窗口的父路径已不存在；写入的回读说要求还在的路径不在了 |
-| `redis.json_node_changed` | — | 路径还在，但节点已不是要求的种类：展开的对象变成了数组、完整值的目标不再是字符串 |
+| `redis.json_node_changed` | — | 路径还在，但节点已不是要求的种类：展开的对象变成了数组、完整值的目标不再是字符串、新增字段的父节点不再是对象、插入的目标不再是数组 |
 | `redis.json_path_unaddressable` | — | 以单个路径为目标的请求，路径被服务端拒绝（复核过 key 还是 JSON），或路径上有拼不得的名字（`name_quote`） |
 | `redis.json_keys_too_large` | `limitMib` | 字段名单过 IPC 的载荷超过 `OBJECT_KEYS_PAYLOAD_LIMIT` |
+| `redis.json_path_exists` | — | 新增字段时名字已被占用（`NX` 没写进去，回读看到目标已在） |
 | `redis.json_text_too_large` | `limitMib` | 节点的文本超过 `FULL_VALUE_LIMIT`，不发给前端 |
 | `redis.json_invalid` | `reason`（`syntax` / `duplicateKey` / `notUtf8`）、`line`、`column`、`name` | 要写入的值校验不过，口径见「写入的文本」 |
 | `redis.json_not_written` | — | 服务端没写进去，回读也判不出原因；`detail` 是服务端的原始回复 |
@@ -381,7 +423,9 @@ code 在 `error_codes.rs`，`ipc.ts` 的 `ErrorArgsByCode` 镜像：
   报 `redis.command_failed`（`detail` 是服务端原文），不会静默读空。没有服务端能验证的退路不写。
 - **按实现判断根路径写回保不保留 TTL**（只在 valkey-json 与 Dragonfly 上走脚本）。脚本在每家上都对，判断只会多一份要维护的登记，
   而且 Dragonfly 把 STRING 覆盖成 JSON 那一条，不走脚本也挡不住。
-- **用 `JSON.MERGE` 做保存。** 它的 `null` 表示删除字段，语义和「整份替换」不同：用户写进去的 `null` 会把字段删掉。
+- **用 `JSON.MERGE` 做保存或新增。** 它的 `null` 表示删除字段，语义和「替换」不同：用户写进去的 `null` 会把字段删掉；也没有 `NX` 那样的「已在就不写」。
+- **多处匹配的写入**（JSONPath 一次改多处）：结果对不回树上的节点，用户看不到自己改了什么。写命令的路径都是 `json_path` 拼出的单个节点。
+- **字段改名。** 服务端没有原生命令，只能靠脚本（取旧值 → `NX` 写新名 → 删旧名），而且改名后字段会移到对象末尾（Dragonfly 上留在字典序的位置）。
 - **截断 JSON 文本。** 截断后不是 JSON，超过上限就整份拒绝。
 - **重新序列化用户的文本再发。** 数字会经过一次解析与格式化，精度、`1.0` 与 `-0.0` 的写法都可能变；校验只读不改，发出去的是用户的原字节。
 - **按错误文本判断写入为什么没生效。** 各家的错误文本不一样，同一句话在不同家意思也不同（valkey-json 对不存在的 key 回 `SYNTAXERR`）；

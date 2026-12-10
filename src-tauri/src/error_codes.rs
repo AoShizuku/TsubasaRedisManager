@@ -188,6 +188,8 @@ error_codes! {
     JsonPathUnaddressable = "redis.json_path_unaddressable" => "The server cannot address this JSON path",
     /// 字段名单过 IPC 的载荷（序列化后的字节数）超过 `json::OBJECT_KEYS_PAYLOAD_LIMIT`。args: `limitMib`。
     JsonKeysTooLarge = "redis.json_keys_too_large" => "The field list is too large to list",
+    /// 新增字段时名字已被占用（`JSON.SET … NX` 没写进去，回读看到目标已在）。
+    JsonPathExists = "redis.json_path_exists" => "A field with this name already exists",
     /// 节点的 JSON 文本超过 `FULL_VALUE_LIMIT`，不发给前端（截断的 JSON 不是 JSON）。args: `limitMib`。
     JsonTextTooLarge = "redis.json_text_too_large" => "The JSON text is too large to open",
     /// 要写入的值校验不过（`json_input::validate`）。args: `reason`（`syntax` / `duplicateKey` / `notUtf8`），

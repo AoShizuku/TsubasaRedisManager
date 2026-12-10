@@ -99,6 +99,65 @@ export default {
     discardBody: '编辑器里的改动还没有保存，关掉对话框会丢掉它们。',
   },
 
+  /** 树上的写：修改值、新增字段、插入元素、删除 */
+  write: {
+    menu: {
+      edit: '修改值…',
+      addField: '新增字段…',
+      append: '追加元素…',
+      insertBefore: '在前面插入…',
+      insertAfter: '在后面插入…',
+      remove: '删除',
+    },
+    title: {
+      edit: '修改值',
+      addField: '新增字段',
+      insert: '插入元素',
+      append: '追加元素',
+    },
+    target: '位置',
+    name: '字段名',
+    value: '值',
+    modeJson: 'JSON',
+    modeString: '字符串',
+    hintJson: '按 JSON 写：字符串带引号，数字、true、false、null、对象、数组照写。原样发送，不会重新排版或换算数字。',
+    hintString: '直接输入字符串的内容，不用加引号和转义。',
+    /** 插入的位置：新元素的下标 */
+    insertAt: (index: number) => `插入到下标 ${index}，原来从这里起的各项往后挪一位`,
+    appendAt: '追加到数组末尾',
+    submit: {
+      edit: '保存',
+      addField: '新增',
+      insert: '插入',
+    },
+    done: {
+      edit: '已保存',
+      addField: '已新增字段',
+      insert: '已插入',
+    },
+    loadingFull: '正在加载完整值…',
+    tooLongToEdit: (total: string) => `这个字符串有 ${total}，超过可以加载的上限，不能在这里修改`,
+    binaryString: '这个字符串不是 UTF-8，文本框里改不了',
+    containerEdit: '对象与数组的修改请用「以文本编辑」',
+    unaddressable: '服务端无法按路径访问这个字段，请在父节点的文本中修改',
+    keyGone: '这个 Key 已不存在，或已不是 JSON：没有写入。可以先复制输入，再重新检查这个 Key。',
+    copyInput: '复制输入',
+    inputCopied: '已复制输入',
+    unaddressableName:
+      '这个字段名不能按路径新增：名字首尾是空白、含有 / 或 ~，或者服务端不认由它拼出的路径。可以在这个对象的文本里加上它。',
+    editInContainer: '在这个对象的文本中编辑…',
+    /** 目标或父路径已不在 / 已变了种类：说明，并已重读 */
+    targetGone: (reason: string) => `${reason}。已重新读取它所在的节点。`,
+    removeTitle: '删除节点',
+    /** 删完选中退到了父节点：键盘 Delete 不连着删它 */
+    removeGuarded: '选中刚退回到父节点，Delete 不会接着删它。要删除它，请先移动一下选中，或从右键菜单删除。',
+    /** 新增的字段摆不进行里（名单读取失败或还在读） */
+    addedHidden: (name: string) => `已新增字段 ${name}，但它现在不在显示的名单里`,
+    /** 字符串里有回车符：文本框会把它换成换行 */
+    crString: '这个字符串里有回车符（\\r），文本框会把它换成换行、保存就丢了。已改用 JSON 写法，回车符写成 \\r。',
+    crPasted: '粘贴的内容里有回车符（\\r），文本框已把它换成换行。要保留回车符，请改用 JSON 写法写成 \\r。',
+  },
+
   /** 值抽屉 */
   drawer: {
     root: '根节点',

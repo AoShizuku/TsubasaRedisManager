@@ -532,6 +532,55 @@ pub async fn redis_json_set(
     json::set_value(state.inner(), &connection_id, &key, &path, &input).await
 }
 
+/// 在对象 `path` 下新增字段：`JSON.SET … NX`，名字已被占用报 `redis.json_path_exists`，不覆盖。
+#[tauri::command]
+pub async fn redis_json_add_field(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key_base64: String,
+    path: Vec<json::JsonSegment>,
+    name_base64: String,
+    input: json::JsonInput,
+) -> AppResult<()> {
+    let key = decode_key(&key_base64)?;
+    json::add_field(
+        state.inner(),
+        &connection_id,
+        &key,
+        &path,
+        &name_base64,
+        &input,
+    )
+    .await
+}
+
+/// 在数组 `path` 的下标 `index` 前插入；`index` 为 null 是追加到末尾。下标要是非负整数。
+#[tauri::command]
+pub async fn redis_json_array_insert(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key_base64: String,
+    path: Vec<json::JsonSegment>,
+    index: Option<serde_json::Number>,
+    input: json::JsonInput,
+) -> AppResult<()> {
+    let key = decode_key(&key_base64)?;
+    let index = index.as_ref().map(json::array_index).transpose()?;
+    json::insert_array_item(state.inner(), &connection_id, &key, &path, index, &input).await
+}
+
+/// 删除一个节点。不能删根：删根就是删 key，走 `redis_delete_keys`。
+#[tauri::command]
+pub async fn redis_json_delete(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key_base64: String,
+    path: Vec<json::JsonSegment>,
+) -> AppResult<()> {
+    let key = decode_key(&key_base64)?;
+    json::delete_node(state.inner(), &connection_id, &key, &path).await
+}
+
 /// 面包屑与「复制路径」的路径文本。不连服务端。
 #[tauri::command]
 pub fn redis_json_display_path(path: Vec<json::JsonSegment>) -> AppResult<String> {

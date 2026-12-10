@@ -237,6 +237,7 @@ export default {
   'redis.json_node_changed': '这个节点已变成别的类型，可能刚被别处改过',
   'redis.json_path_unaddressable': '服务端无法按路径访问这个字段名',
   'redis.json_keys_too_large': ({ limitMib }) => `字段名单超过 ${count(limitMib)} MiB，无法列出，请按名称打开字段`,
+  'redis.json_path_exists': '已有同名字段，没有覆盖',
   'redis.json_text_too_large': ({ limitMib }) => `文本超过 ${count(limitMib)} MiB，无法以文本打开，请在树里查看`,
   'redis.json_invalid': ({ reason, line, column, name }) => jsonInvalid(reason, line, column, name),
   'redis.json_not_written': '服务端没有写入，无法判断原因',

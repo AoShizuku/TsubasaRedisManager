@@ -163,6 +163,8 @@ export interface ErrorArgsByCode {
   'redis.json_path_unaddressable': NoArgs
   'redis.json_keys_too_large': { limitMib: number }
   'redis.json_text_too_large': { limitMib: number }
+  /** 新增字段时名字已被占用 */
+  'redis.json_path_exists': NoArgs
   /**
    * `line` 从 1 起（按 `\n` 分行）；`column` 是行内的 UTF-8 **字节**序号，从 1 起（serde_json 的口径），
    * 前端换算成编辑器的列。`duplicateKey` 时 `name` 是重复的键，位置指向它第二次出现处

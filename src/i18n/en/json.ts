@@ -89,6 +89,64 @@ const json: Messages['json'] = {
     discardBody: "The changes in the editor haven't been saved; closing the dialog discards them.",
   },
 
+  write: {
+    menu: {
+      edit: 'Edit value…',
+      addField: 'Add field…',
+      append: 'Append item…',
+      insertBefore: 'Insert before…',
+      insertAfter: 'Insert after…',
+      remove: 'Delete',
+    },
+    title: {
+      edit: 'Edit value',
+      addField: 'Add field',
+      insert: 'Insert item',
+      append: 'Append item',
+    },
+    target: 'Location',
+    name: 'Field name',
+    value: 'Value',
+    modeJson: 'JSON',
+    modeString: 'String',
+    hintJson:
+      'Write JSON: strings in quotes; numbers, true, false, null, objects, and arrays as they are. Sent as written, without reformatting or converting numbers.',
+    hintString: 'Type the string content itself, without quotes or escapes.',
+    insertAt: (index) => `Inserted at index ${index}; items from there on move back by one`,
+    appendAt: 'Appended to the end of the array',
+    submit: {
+      edit: 'Save',
+      addField: 'Add',
+      insert: 'Insert',
+    },
+    done: {
+      edit: 'Saved',
+      addField: 'Field added',
+      insert: 'Item inserted',
+    },
+    loadingFull: 'Loading the full value…',
+    tooLongToEdit: (total) => `This string is ${total}, over the limit that can be loaded, so it can't be edited here`,
+    binaryString: "This string isn't UTF-8, so it can't be edited in a text box",
+    containerEdit: 'Edit objects and arrays with "Edit as text"',
+    unaddressable: "The server can't address this field by path; edit it in the parent's text instead",
+    keyGone:
+      "This key no longer exists or is no longer JSON, so nothing was written. Copy your input first, then check the key again.",
+    copyInput: 'Copy input',
+    inputCopied: 'Input copied',
+    unaddressableName:
+      "This field name can't be added by path: it starts or ends with whitespace, contains / or ~, or the server doesn't accept a path built from it. You can add it in this object's text instead.",
+    editInContainer: "Edit in this object's text…",
+    targetGone: (reason) => `${reason}. The node it belongs to was loaded again.`,
+    removeTitle: 'Delete node?',
+    removeGuarded:
+      "The selection just moved back to the parent, so Delete won't delete it too. To delete it, move the selection first, or use the context menu.",
+    addedHidden: (name) => `Field ${name} was added, but it isn't in the list shown right now`,
+    crString:
+      "This string contains carriage returns (\\r), which the text box would turn into line breaks and lose on save. Switched to JSON, where they're written as \\r.",
+    crPasted:
+      "The pasted text contained carriage returns (\\r), which the text box turned into line breaks. To keep them, use JSON and write them as \\r.",
+  },
+
   drawer: {
     root: 'Root',
     field: (name) => `Field ${name}`,

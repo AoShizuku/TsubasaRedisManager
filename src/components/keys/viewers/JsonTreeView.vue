@@ -6,7 +6,8 @@ import Tip from '@/components/ui/Tip.vue'
 import JsonCrumbs from './JsonCrumbs.vue'
 import JsonTree from './JsonTree.vue'
 import ValueDrawer from './ValueDrawer.vue'
-import { childRef, drawerValueOf, jsonNameLabel, ROOT_REF, type JsonEditTarget } from '@/lib/jsonTree'
+import { childRef, drawerValueOf, jsonNameLabel, ROOT_REF, type JsonEditTarget, type JsonNodeRef } from '@/lib/jsonTree'
+import { editInitialOf, type JsonWriteRequest } from '@/lib/jsonWrite'
 import { keyIdBase64, type KeyId } from '@/lib/redisKey'
 import { t } from '@/i18n'
 import type { JsonEntry, RedisText, ValueRef } from '@/types/ipc'
@@ -24,7 +25,11 @@ const props = defineProps<{
   /** 「文本」视图为什么用不了（根的估计大小超限）；可用为 null。写在看得见的地方，禁用的按钮收不到悬停 */
   textBlocked: string | null
 }>()
-const emit = defineEmits<{ editText: [target: JsonEditTarget] }>()
+const emit = defineEmits<{
+  editText: [target: JsonEditTarget]
+  write: [request: JsonWriteRequest]
+  remove: [ref: JsonNodeRef]
+}>()
 
 defineSlots<{
   /** 工具条最左边：「文本 / 树」切换 */
@@ -74,6 +79,20 @@ const drawerTitle = computed(() => {
   if (!last) return t.json.drawer.root
   if ('index' in last) return t.json.drawer.item(last.index)
   return t.json.drawer.field(jsonNameLabel(last.name) || t.json.emptyName)
+})
+
+/**
+ * 抽屉上的「编辑…」：当前节点是字符串时，打开修改值的对话框（同 Hash 字段的编辑，改的是值本身，不是解码出来的那一层）。
+ * 不是 UTF-8 的字符串置灰写明；没随窗口取回的，对话框先加载完整值，太大就只读。
+ */
+const drawerEdit = computed(() => {
+  const entry = selectedEntry.value
+  const current = selection.value
+  if (!current || entry?.state !== 'ok' || entry.value.kind !== 'string') return null
+  const initial = editInitialOf(entry.value)
+  const blocked = props.readonly ? t.common.readonlyConnection : initial.kind === 'blocked' ? initial.reason : null
+  const request: JsonWriteRequest = { kind: 'edit', ref: current, value: entry.value }
+  return { request, blocked }
 })
 
 const drawerEmptyText = computed(() => {
@@ -127,7 +146,14 @@ const drawerEmptyText = computed(() => {
       </span>
       <Btn size="sm" icon="refresh" @click="tree.load()">{{ t.json.reload }}</Btn>
     </div>
-    <JsonTree v-else :tree="tree" :readonly="readonly" @edit-text="emit('editText', $event)" />
+    <JsonTree
+      v-else
+      :tree="tree"
+      :readonly="readonly"
+      @edit-text="emit('editText', $event)"
+      @write="emit('write', $event)"
+      @remove="emit('remove', $event)"
+    />
 
     <!-- 只读显示：抽屉本来就没有保存路径。截断契约照旧（totalBytes 非空即截断，抽屉写明并给「加载完整值」） -->
     <ValueDrawer
@@ -136,6 +162,19 @@ const drawerEmptyText = computed(() => {
       :session-id="sessionId"
       :target="drawerTarget"
       :empty-text="drawerEmptyText"
-    />
+    >
+      <template v-if="drawerEdit" #actions>
+        <Btn
+          variant="ghost"
+          size="sm"
+          icon="pencil"
+          :disabled="drawerEdit.blocked !== null"
+          :title="drawerEdit.blocked ?? undefined"
+          @click="drawerEdit && emit('write', drawerEdit.request)"
+        >
+          {{ t.common.edit }}
+        </Btn>
+      </template>
+    </ValueDrawer>
   </div>
 </template>

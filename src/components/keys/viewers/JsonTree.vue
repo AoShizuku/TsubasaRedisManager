@@ -19,9 +19,11 @@ import {
   type JsonRow,
   type ObjectContainer,
 } from '@/lib/jsonTree'
+import { writeActionsOf, type JsonWriteRequest, type WriteAction } from '@/lib/jsonWrite'
 import { treeRowHeight } from '@/lib/rowHeight'
 import { anchorFromScroll, clampAnchor, revealAnchor, rowWindow, scrollTopForAnchor } from '@/lib/virtualScroll'
 import { useSettingsStore } from '@/stores/settings'
+import { useUiStore } from '@/stores/ui'
 import { t } from '@/i18n'
 import type { JsonTreeModel } from './useJsonTree'
 
@@ -35,9 +37,14 @@ const props = defineProps<{ tree: JsonTreeModel; readonly: boolean }>()
 const emit = defineEmits<{
   /** 「以文本编辑 / 查看」：根由 JsonViewer 切到文本视图，其余开对话框 */
   editText: [target: JsonEditTarget]
+  /** 修改值、新增字段、插入元素：JsonViewer 开写的对话框 */
+  write: [request: JsonWriteRequest]
+  /** 删除一个非根节点（确认由 JsonViewer 按设置做） */
+  remove: [ref: JsonNodeRef]
 }>()
 
 const settings = useSettingsStore()
+const ui = useUiStore()
 
 const OVERSCAN = 10
 
@@ -256,9 +263,11 @@ function step(from: number, direction: 1 | -1) {
   }
 }
 
+/** 焦点在这些控件上时，按键归控件（筛选框里的方向键、按钮上的 Enter），不是在树上走，更不能删节点 */
+const OWN_KEYS = 'input, textarea, select, button, [contenteditable]:not([contenteditable="false"])'
+
 function onKeydown(event: KeyboardEvent) {
-  // 筛选框里的方向键是移动光标，不是在树上走
-  if ((event.target as HTMLElement | null)?.closest('input')) return
+  if ((event.target as HTMLElement | null)?.closest(OWN_KEYS)) return
   const current = props.tree.selection.value
   const index = current ? layout.value.indexOf(current) : -1
   const row = index >= 0 ? layout.value.rowAt(index) : null
@@ -294,6 +303,22 @@ function onKeydown(event: KeyboardEvent) {
         props.tree.toggle(refOfRow(node))
       }
       break
+    // F2 修改：标量与字符串开修改值，容器就是「以文本编辑」
+    case 'F2':
+      if (node && !event.repeat) {
+        event.preventDefault()
+        if (writeActionsOf(node).edit.visible) requestWrite(node, 'edit')
+        else editText(node)
+      }
+      break
+    // 按住不放的自动重复不算：一次按键最多删一个节点
+    case 'Delete':
+      if (node && !event.repeat) {
+        event.preventDefault()
+        if (props.tree.isRemoveGuarded(refOfRow(node))) ui.notify('info', t.json.write.removeGuarded)
+        else requestRemove(node)
+      }
+      break
     default:
       break
   }
@@ -301,10 +326,12 @@ function onKeydown(event: KeyboardEvent) {
 
 /* ── 右键菜单 ───────────────────────────────────────────
    整棵树一个菜单，右键落在哪一行在捕获阶段先记下（同 Key 树的分段命中）。
-   这里只有读操作；写入口（第 4 步）加在同一个菜单里。 */
+   先是读（复制路径、刷新、以文本编辑），再是写（修改值、新增、插入），删除放最后、红色。 */
 
 const ctxRow = shallowRef<JsonNodeRow | null>(null)
 const ctxRef = computed<JsonNodeRef | null>(() => (ctxRow.value ? refOfRow(ctxRow.value) : null))
+
+const ctxActions = computed(() => (ctxRow.value ? writeActionsOf(ctxRow.value) : null))
 
 const ctxEditLabel = computed(() => {
   const inParent = ctxRow.value?.entry?.state === 'unaddressable'
@@ -328,6 +355,49 @@ function editTargetOf(row: JsonNodeRow): JsonEditTarget | null {
 function editText(row: JsonNodeRow) {
   const target = editTargetOf(row)
   if (target) emit('editText', target)
+}
+
+/* ── 写入口 ─────────────────────────────────────────────
+   只读会话下一律置灰（不隐藏），原因写在 title 上；做不了的写（不是 UTF-8 的字符串、拼不成路径的名字）同样置灰写明。 */
+
+type WriteKind = 'edit' | 'addField' | 'append' | 'insertBefore' | 'insertAfter'
+
+function writeTitle(action: WriteAction): string | undefined {
+  if (props.readonly) return t.common.readonlyConnection
+  return action.blocked ?? undefined
+}
+
+function writeUsable(action: WriteAction): boolean {
+  return action.visible && action.blocked === null && !props.readonly
+}
+
+function writeRequestOf(row: JsonNodeRow, kind: WriteKind): JsonWriteRequest | null {
+  const ref = refOfRow(row)
+  switch (kind) {
+    case 'edit':
+      return row.entry?.state === 'ok' ? { kind: 'edit', ref, value: row.entry.value } : null
+    case 'addField':
+      return { kind: 'addField', container: ref }
+    case 'append':
+      return { kind: 'insert', array: ref, place: { kind: 'append' } }
+    default: {
+      if (row.parent?.kind !== 'array' || !row.step || !('index' in row.step)) return null
+      const place = kind === 'insertBefore' ? 'before' : 'after'
+      return { kind: 'insert', array: refOfContainer(row.parent), place: { kind: place, index: row.step.index } }
+    }
+  }
+}
+
+function requestWrite(row: JsonNodeRow, kind: WriteKind) {
+  const actions = writeActionsOf(row)
+  const action = kind === 'insertBefore' || kind === 'insertAfter' ? actions.insert : actions[kind]
+  if (!writeUsable(action)) return
+  const request = writeRequestOf(row, kind)
+  if (request) emit('write', request)
+}
+
+function requestRemove(row: JsonNodeRow) {
+  if (writeUsable(writeActionsOf(row).remove)) emit('remove', refOfRow(row))
 }
 
 function captureRow(event: MouseEvent) {
@@ -484,5 +554,72 @@ function captureRow(event: MouseEvent) {
     <MenuItem icon="file-text" :disabled="!ctxRow || !editTargetOf(ctxRow)" @select="ctxRow && editText(ctxRow)">
       {{ ctxEditLabel }}
     </MenuItem>
+
+    <!-- 写：只读会话下置灰，不隐藏 -->
+    <template v-if="ctxRow && ctxActions">
+      <template v-if="ctxActions.edit.visible || ctxActions.addField.visible || ctxActions.append.visible || ctxActions.insert.visible">
+        <div class="menu-sep" />
+        <MenuItem
+          v-if="ctxActions.edit.visible"
+          icon="pencil"
+          trail="F2"
+          :disabled="!writeUsable(ctxActions.edit)"
+          :title="writeTitle(ctxActions.edit)"
+          @select="ctxRow && requestWrite(ctxRow, 'edit')"
+        >
+          {{ t.json.write.menu.edit }}
+        </MenuItem>
+        <MenuItem
+          v-if="ctxActions.addField.visible"
+          icon="plus"
+          :disabled="!writeUsable(ctxActions.addField)"
+          :title="writeTitle(ctxActions.addField)"
+          @select="ctxRow && requestWrite(ctxRow, 'addField')"
+        >
+          {{ t.json.write.menu.addField }}
+        </MenuItem>
+        <MenuItem
+          v-if="ctxActions.append.visible"
+          icon="plus"
+          :disabled="!writeUsable(ctxActions.append)"
+          :title="writeTitle(ctxActions.append)"
+          @select="ctxRow && requestWrite(ctxRow, 'append')"
+        >
+          {{ t.json.write.menu.append }}
+        </MenuItem>
+        <template v-if="ctxActions.insert.visible">
+          <MenuItem
+            icon="arrow-up"
+            :disabled="!writeUsable(ctxActions.insert)"
+            :title="writeTitle(ctxActions.insert)"
+            @select="ctxRow && requestWrite(ctxRow, 'insertBefore')"
+          >
+            {{ t.json.write.menu.insertBefore }}
+          </MenuItem>
+          <MenuItem
+            icon="arrow-down"
+            :disabled="!writeUsable(ctxActions.insert)"
+            :title="writeTitle(ctxActions.insert)"
+            @select="ctxRow && requestWrite(ctxRow, 'insertAfter')"
+          >
+            {{ t.json.write.menu.insertAfter }}
+          </MenuItem>
+        </template>
+      </template>
+      <!-- 危险项放最后、红色；删根就是删 key，走 Key 头部的删除 -->
+      <template v-if="ctxActions.remove.visible">
+        <div class="menu-sep" />
+        <MenuItem
+          icon="trash"
+          danger
+          trail="Del"
+          :disabled="!writeUsable(ctxActions.remove)"
+          :title="writeTitle(ctxActions.remove)"
+          @select="ctxRow && requestRemove(ctxRow)"
+        >
+          {{ t.json.write.menu.remove }}
+        </MenuItem>
+      </template>
+    </template>
   </CtxMenu>
 </template>

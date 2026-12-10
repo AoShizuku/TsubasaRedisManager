@@ -17,7 +17,7 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{JsonKind, JsonTextBudget, RedisText};
 use crate::services::capabilities::{self, CapabilityId};
 use crate::services::connection::{session_runtime, writable_runtime};
-use crate::services::executor::{PipelineTarget, RedisExecutor};
+use crate::services::executor::{command_name, PipelineTarget, RedisExecutor};
 use crate::services::key_type;
 use crate::services::redis_values::{
     decode_key, optional_bytes, optional_value, single_path_match, text_from_bytes,
@@ -1319,41 +1319,223 @@ pub async fn set_value(
     };
     // 目标拼得出来，它的每一级祖先也拼得出来
     let parent = json_path(ancestors).ok_or_else(|| fault(ErrorCode::JsonPathUnaddressable))?;
+    let mut command = redis::cmd("JSON.SET");
+    command.arg(key).arg(&target).arg(&value).arg("XX");
     let mut executor = runtime.executor.lock().await;
+    write_with_readback(
+        &mut executor,
+        key,
+        command,
+        Written::Ok,
+        &[(&parent, Expect::Exists), (&target, Expect::Exists)],
+    )
+    .await
+}
+
+/// 在对象 `path` 下新增字段 `name`：`JSON.SET key P['name'] v NX`。名字已被占用时服务端回 nil，
+/// 回读判成 `redis.json_path_exists`，绝不覆盖。名字与读写同一份拼法（`json_path`），拼不得就什么都不发。
+pub async fn add_field(
+    state: &AppState,
+    connection_id: &str,
+    key: impl AsRef<[u8]>,
+    path: &[JsonSegment],
+    name_base64: &str,
+    input: &JsonInput,
+) -> AppResult<()> {
+    let key = key.as_ref();
+    let (_, parent) = target_path(path)?;
+    let name = general_purpose::STANDARD
+        .decode(name_base64)
+        .map_err(|error| {
+            AppError::InvalidCommand(format!("Invalid base64 JSON field name: {error}"))
+        })?;
+    if !creatable(&name) {
+        return Err(fault(ErrorCode::JsonPathUnaddressable));
+    }
+    let target =
+        child_path(&parent, &name).ok_or_else(|| fault(ErrorCode::JsonPathUnaddressable))?;
+    let value = json_input::encode(input)?;
+    let runtime = writable_runtime(state, connection_id, "JSON.SET").await?;
+    let mut command = redis::cmd("JSON.SET");
+    command.arg(key).arg(&target).arg(&value).arg("NX");
+    let mut executor = runtime.executor.lock().await;
+    write_with_readback(
+        &mut executor,
+        key,
+        command,
+        Written::Ok,
+        &[
+            (&parent, Expect::Kind(JsonKind::Object)),
+            (&target, Expect::Absent),
+        ],
+    )
+    .await
+}
+
+/// 这个名字能按路径**新建**。含 `/` 或 `~` 的不能：valkey-json 新建成员时把名字当 JSON Pointer 解释——
+/// `$['x/y']` 建出 `{"x":{"y":…}}`、`$['~1']` 建出 `"/"`、`$['~']` 回 OK 却什么都没写，还会改掉已有的同名字段，都不报错。
+/// 修改、删除、读取已有的这种字段四家都对（实测），只有新建不行。规则对四家一样，不按实现区分；
+/// 这类字段经父节点的文本新增。
+fn creatable(name: &[u8]) -> bool {
+    !name.iter().any(|byte| matches!(byte, b'/' | b'~'))
+}
+
+/// IPC 上的数组下标（JS 的 number）→ `i64`。不是整数、超出 i64 是 `redis.invalid_command`；负数由调用方拒绝。
+pub fn array_index(index: &serde_json::Number) -> AppResult<i64> {
+    index
+        .as_i64()
+        .ok_or_else(|| AppError::InvalidCommand(format!("Invalid JSON array index: {index}")))
+}
+
+/// 在数组 `path` 的下标 `index` 前插入（`JSON.ARRINSERT key P index v`）；`index` 为 `None` 是追加到末尾
+/// （`JSON.ARRAPPEND key P v`）。写进去回 `[新长度]`。下标只收 `0 ≤ index`：服务端把负数当成从末尾数，
+/// 那不是界面上的「在这一项之前」。下标越过末尾（别处把数组改短了）各家都报错，回读判不出原因，报 `json_not_written`。
+pub async fn insert_array_item(
+    state: &AppState,
+    connection_id: &str,
+    key: impl AsRef<[u8]>,
+    path: &[JsonSegment],
+    index: Option<i64>,
+    input: &JsonInput,
+) -> AppResult<()> {
+    let key = key.as_ref();
+    if index.is_some_and(|index| index < 0) {
+        return Err(AppError::InvalidCommand(format!(
+            "JSON array index must not be negative: {index:?}"
+        )));
+    }
+    let (_, target) = target_path(path)?;
+    let value = json_input::encode(input)?;
+    let command_name = if index.is_some() {
+        "JSON.ARRINSERT"
+    } else {
+        "JSON.ARRAPPEND"
+    };
+    let runtime = writable_runtime(state, connection_id, command_name).await?;
+    let mut command = redis::cmd(command_name);
+    command.arg(key).arg(&target);
+    if let Some(index) = index {
+        command.arg(index);
+    }
+    command.arg(&value);
+    let mut executor = runtime.executor.lock().await;
+    write_with_readback(
+        &mut executor,
+        key,
+        command,
+        Written::ArrayLength,
+        &[(&target, Expect::Kind(JsonKind::Array))],
+    )
+    .await
+}
+
+/// 删除一个节点：`JSON.DEL key P`，删掉了回删除数，没有回 0。**不删根**（`path` 为空）：删根就是删 key，
+/// 走现有的删除入口，报 `redis.invalid_command`。
+pub async fn delete_node(
+    state: &AppState,
+    connection_id: &str,
+    key: impl AsRef<[u8]>,
+    path: &[JsonSegment],
+) -> AppResult<()> {
+    let key = key.as_ref();
+    let (segments, target) = target_path(path)?;
+    let Some((_, ancestors)) = segments.split_last() else {
+        return Err(AppError::InvalidCommand(
+            "Deleting the JSON root deletes the key; use redis_delete_keys".into(),
+        ));
+    };
+    let parent = json_path(ancestors).ok_or_else(|| fault(ErrorCode::JsonPathUnaddressable))?;
+    let runtime = writable_runtime(state, connection_id, "JSON.DEL").await?;
+    let mut command = redis::cmd("JSON.DEL");
+    command.arg(key).arg(&target);
+    let mut executor = runtime.executor.lock().await;
+    write_with_readback(
+        &mut executor,
+        key,
+        command,
+        Written::Count,
+        &[(&parent, Expect::Exists), (&target, Expect::Exists)],
+    )
+    .await
+}
+
+/// 什么样的回复算写进去了。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Written {
+    /// `OK`（`JSON.SET`）；不满足 `NX` / `XX` 是 nil
+    Ok,
+    /// `[新长度]`（`JSON.ARRINSERT` / `ARRAPPEND`）；不是数组是 `[nil]`，路径不在是 `[]`
+    ArrayLength,
+    /// 删除数大于 0（`JSON.DEL`）；没有可删的是 0
+    Count,
+}
+
+/// 发一条写命令；没写进去就回读判因（`explain_write_failure`）。子路径写不用脚本：四家都保留 key 的 TTL（实测）。
+///
+/// 走 pipeline（开了 ignore_errors）：服务端的错误回复是那一格，与断线、超时分得开——后者结果不明，
+/// 原样报 `redis.command_failed`，不当成「没写进去」。
+async fn write_with_readback(
+    executor: &mut RedisExecutor,
+    key: &[u8],
+    command: redis::Cmd,
+    written: Written,
+    checks: &[(&[u8], Expect)],
+) -> AppResult<()> {
+    let name = command_name(&command);
     let mut write = redis::pipe();
-    write
-        .cmd("JSON.SET")
-        .arg(key)
-        .arg(&target)
-        .arg(&value)
-        .arg("XX");
-    // 走 pipeline（开了 ignore_errors）：服务端的错误回复是一格，与断线、超时分得开——后者不能当成「没写进去」
+    write.add_command(command);
     let reply = executor
         .query_pipeline_raw(write, PipelineTarget::Key(key))
         .await?;
-    match set_outcome(reply.first())? {
+    match write_outcome(reply.first(), &name, written)? {
         None => Ok(()),
-        Some(detail) => {
-            Err(explain_write_failure(&mut executor, key, &[&parent, &target], detail).await)
-        }
+        Some(detail) => Err(explain_write_failure(executor, key, checks, detail).await),
     }
 }
 
-/// `JSON.SET` 那一格：`OK` 是写进去了（`None`）；nil 与错误是没有，带回原始回复（`Some`）。
-/// `NOPERM` 直接是权限错误，不回读。
-fn set_outcome(cell: Option<&redis::Value>) -> AppResult<Option<String>> {
-    match cell {
-        Some(redis::Value::Okay) => Ok(None),
-        Some(redis::Value::SimpleString(reply)) if reply == "OK" => Ok(None),
-        Some(redis::Value::ServerError(error))
-            if error.kind() == Some(redis::ServerErrorKind::NoPerm) =>
-        {
-            Err(AppError::from_server_error("JSON.SET", error))
+/// 写命令那一格：写进去了是 `None`；没有是 `Some(原始回复)`。`NOPERM` 直接是权限错误，不回读。
+fn write_outcome(
+    cell: Option<&redis::Value>,
+    command: &str,
+    written: Written,
+) -> AppResult<Option<String>> {
+    let Some(reply) = cell else {
+        return Ok(Some("(no reply)".into()));
+    };
+    if let redis::Value::ServerError(error) = reply {
+        if error.kind() == Some(redis::ServerErrorKind::NoPerm) {
+            return Err(AppError::from_server_error(command, error));
         }
-        Some(redis::Value::ServerError(error)) => Ok(Some(error.to_string())),
-        Some(redis::Value::Nil) => Ok(Some("(nil)".into())),
-        Some(other) => Ok(Some(format!("{other:?}"))),
-        None => Ok(Some("(no reply)".into())),
+        return Ok(Some(error.to_string()));
+    }
+    let done = match written {
+        Written::Ok => match reply {
+            redis::Value::Okay => true,
+            redis::Value::SimpleString(text) => text == "OK",
+            _ => false,
+        },
+        Written::ArrayLength => {
+            matches!(reply, redis::Value::Array(items) if matches!(items.as_slice(), [redis::Value::Int(_)]))
+        }
+        Written::Count => matches!(reply, redis::Value::Int(count) if *count > 0),
+    };
+    Ok((!done).then(|| describe(reply)))
+}
+
+/// 一格回复的原文，放进 `detail`。
+fn describe(value: &redis::Value) -> String {
+    match value {
+        redis::Value::Nil => "(nil)".into(),
+        redis::Value::Int(number) => number.to_string(),
+        redis::Value::Okay => "OK".into(),
+        redis::Value::SimpleString(text) => text.clone(),
+        redis::Value::BulkString(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+        redis::Value::ServerError(error) => error.to_string(),
+        redis::Value::Array(items) => format!(
+            "[{}]",
+            items.iter().map(describe).collect::<Vec<_>>().join(", ")
+        ),
+        other => format!("{other:?}"),
     }
 }
 
@@ -1419,50 +1601,78 @@ fn not_written(detail: String) -> AppError {
         .into()
 }
 
-/// 写入没有生效（nil、0、不是权限的错误）之后回读判因。**只用来措辞**：不重试，也不解析各家的错误文本——
-/// 同一种原因各家的回复五花八门（valkey-json 对不存在的 key 回 `SYNTAXERR A new Valkey key's path must be root`）。
+/// 回读时对一条路径的要求。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Expect {
+    /// 还在（修改与删除的目标、父节点）
+    Exists,
+    /// 还在，而且是这个种类（新增字段的父节点是对象，插入的目标是数组）
+    Kind(JsonKind),
+    /// 不在（新增字段的名字）
+    Absent,
+}
+
+/// 写入没有生效（nil、0、`[nil]`、不是权限的错误）之后回读判因。**只用来措辞**：不重试，也不解析各家的错误文本——
+/// 同一种原因各家的回复五花八门（父节点不在时 `JSON.SET … NX`：RedisJSON 回 nil，valkey-json 回 `NONEXISTENT …`，
+/// Dragonfly 回 `ERR syntax error`）。
 ///
-/// 一批：`TYPE key`，加上 `must_exist` 每条路径的 `JSON.TYPE`，结论见 `write_failure`。判据不认识具体的写命令：
-/// 调用方把这次写入要求还在的路径传进来（按路径修改时是父节点与目标）。
+/// 一批：`TYPE key`，加上 `checks` 每条路径的 `JSON.TYPE`，结论见 `write_failure`。判据不认识具体的写命令：
+/// 调用方把这次写入对各条路径的要求传进来。
 pub(crate) async fn explain_write_failure(
     executor: &mut RedisExecutor,
     key: &[u8],
-    must_exist: &[&[u8]],
+    checks: &[(&[u8], Expect)],
     detail: String,
 ) -> AppError {
     let mut batch = Batch::new(key);
-    for path in must_exist {
+    for (path, _) in checks {
         batch.push("JSON.TYPE", key, Some(path));
     }
     match batch.send(executor, key).await {
         // key 不在了或不是 JSON：json_key_changed
         Err(error) => error,
         Ok(reply) => {
-            let cells: Vec<Cell<'_>> = reply
+            let cells: Vec<(Cell<'_>, Expect)> = reply
                 .iter()
                 .skip(1)
-                .map(|cell| path_cell(Some(cell)))
+                .zip(checks)
+                .map(|(cell, (_, expect))| (path_cell(Some(cell)), *expect))
                 .collect();
             write_failure(&cells, detail)
         }
     }
 }
 
-/// 回读的 `JSON.TYPE` 各格（`TYPE key` 已由 `Batch::send` 判过）→ 没写进去的原因：
-/// 路径被拒 → `json_path_unaddressable`；路径不在 → `json_path_missing`；都正常 → `json_not_written`，
-/// `detail` 是写命令的原始回复（例如子路径写进去的值超过了服务端的嵌套深度限制）。
-fn write_failure(cells: &[Cell<'_>], detail: String) -> AppError {
+/// 回读的 `JSON.TYPE` 各格（`TYPE key` 已由 `Batch::send` 判过）与对它们的要求 → 没写进去的原因，依次：
+///
+/// 1. 有一条路径被拒（Dragonfly 的错误、valkey-json 的 nil）→ `json_path_unaddressable`；
+/// 2. 要求还在的不在了 → `json_path_missing`；
+/// 3. 要求是某个种类的换了种类 → `json_node_changed`；
+/// 4. 要求不在的在 → `json_path_exists`；
+/// 5. 都对得上 → `json_not_written`，`detail` 是写命令的原始回复（例如插入的下标越过了末尾、写进去的值超过了服务端的嵌套深度限制）。
+fn write_failure(cells: &[(Cell<'_>, Expect)], detail: String) -> AppError {
     if cells
         .iter()
-        .any(|cell| matches!(cell, Cell::Rejected | Cell::Nil | Cell::Many))
+        .any(|(cell, _)| matches!(cell, Cell::Rejected | Cell::Nil | Cell::Many))
     {
         return fault(ErrorCode::JsonPathUnaddressable);
     }
+    if cells.iter().any(|(cell, expect)| {
+        matches!(cell, Cell::NoMatch | Cell::Gone) && *expect != Expect::Absent
+    }) {
+        return fault(ErrorCode::JsonPathMissing);
+    }
+    if cells.iter().any(|(cell, expect)| match (cell, expect) {
+        (Cell::One(found), Expect::Kind(kind)) => kind_of(found).ok().flatten() != Some(*kind),
+        _ => false,
+    }) {
+        return fault(ErrorCode::JsonNodeChanged);
+    }
     if cells
         .iter()
-        .any(|cell| matches!(cell, Cell::NoMatch | Cell::Gone))
+        .any(|(cell, expect)| matches!(cell, Cell::One(_)) && *expect == Expect::Absent)
     {
-        return fault(ErrorCode::JsonPathMissing);
+        return fault(ErrorCode::JsonPathExists);
     }
     not_written(detail)
 }
@@ -2431,74 +2641,136 @@ mod tests {
     /* 写 */
 
     #[test]
-    fn set_replies_other_than_ok_are_not_written() {
-        assert_eq!(set_outcome(Some(&Value::Okay)).unwrap(), None);
+    fn write_replies_that_mean_not_written() {
+        let outcome = |cell: Value, written| write_outcome(Some(&cell), "JSON.SET", written);
+        // JSON.SET：OK 是写进去了；NX / XX 不满足是 nil
+        assert_eq!(outcome(Value::Okay, Written::Ok).unwrap(), None);
         assert_eq!(
-            set_outcome(Some(&Value::SimpleString("OK".into()))).unwrap(),
+            outcome(Value::SimpleString("OK".into()), Written::Ok).unwrap(),
             None
         );
-        // XX 不满足：nil
         assert_eq!(
-            set_outcome(Some(&Value::Nil)).unwrap(),
+            outcome(Value::Nil, Written::Ok).unwrap(),
             Some("(nil)".to_string())
         );
+        // ARRINSERT / ARRAPPEND：[新长度]；不是数组 [nil]，路径不在 []
+        assert_eq!(
+            outcome(one(Value::Int(3)), Written::ArrayLength).unwrap(),
+            None
+        );
+        assert_eq!(
+            outcome(nil1(), Written::ArrayLength).unwrap(),
+            Some("[(nil)]".to_string())
+        );
+        assert_eq!(
+            outcome(Value::Array(vec![]), Written::ArrayLength).unwrap(),
+            Some("[]".to_string())
+        );
+        // DEL：删除数；没有可删的是 0（Dragonfly 对 STRING 也回 0）
+        assert_eq!(outcome(Value::Int(1), Written::Count).unwrap(), None);
+        assert_eq!(
+            outcome(Value::Int(0), Written::Count).unwrap(),
+            Some("0".to_string())
+        );
         // 各家的错误：原文带回去，判因靠回读
-        let detail = set_outcome(Some(&error("NONEXISTENT JSON path does not exist")))
-            .unwrap()
-            .unwrap();
-        assert!(detail.contains("JSON path does not exist"), "{detail}");
+        let detail = outcome(
+            error("OUTOFBOUNDARIES Array index is out of bounds"),
+            Written::ArrayLength,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(detail.contains("Array index is out of bounds"), "{detail}");
         // 权限：直接报，不回读
-        let denied = set_outcome(Some(&error(
-            "NOPERM User reader has no permissions to run the 'json.set' command",
-        )))
+        let denied = write_outcome(
+            Some(&error(
+                "NOPERM User reader has no permissions to run the 'json.del' command",
+            )),
+            "JSON.DEL",
+            Written::Count,
+        )
         .unwrap_err();
         assert!(matches!(denied, AppError::PermissionDenied { .. }));
+        assert_eq!(
+            write_outcome(None, "JSON.DEL", Written::Count).unwrap(),
+            Some("(no reply)".to_string())
+        );
     }
 
     #[test]
     fn write_failures_are_explained_by_reading_back() {
-        let exists = one(bulk("integer"));
+        let object = one(bulk("object"));
+        let array = one(bulk("array"));
+        let integer = one(bulk("integer"));
         let missing = Value::Array(vec![]);
-        let detail = || "(nil)".to_string();
-        // 目标或父路径不在
+        let rejected = error("ERR syntax error");
+        let judge = |cells: &[(&Value, Expect)]| {
+            let cells: Vec<(Cell<'_>, Expect)> = cells
+                .iter()
+                .map(|(cell, expect)| (path_cell(Some(cell)), *expect))
+                .collect();
+            write_failure(&cells, "(nil)".into()).payload()
+        };
+        let object_parent = Expect::Kind(JsonKind::Object);
+        // 修改、删除：父节点或目标不在
         assert_eq!(
-            write_failure(
-                &[path_cell(Some(&exists)), path_cell(Some(&missing))],
-                detail()
-            )
-            .payload()
-            .code,
+            judge(&[(&object, Expect::Exists), (&missing, Expect::Exists)]).code,
+            "redis.json_path_missing"
+        );
+        // 新增字段：父节点不在、换成了数组、名字已被占用
+        assert_eq!(
+            judge(&[(&missing, object_parent), (&missing, Expect::Absent)]).code,
             "redis.json_path_missing"
         );
         assert_eq!(
-            write_failure(
-                &[path_cell(Some(&missing)), path_cell(Some(&missing))],
-                detail()
-            )
-            .payload()
-            .code,
-            "redis.json_path_missing"
+            judge(&[(&array, object_parent), (&missing, Expect::Absent)]).code,
+            "redis.json_node_changed"
         );
-        // 路径被拒：Dragonfly 的 ERR syntax error、valkey-json 的 nil
-        for rejected in [error("ERR syntax error"), Value::Nil] {
+        assert_eq!(
+            judge(&[(&object, object_parent), (&integer, Expect::Absent)]).code,
+            "redis.json_path_exists"
+        );
+        // 插入：目标已不是数组
+        assert_eq!(
+            judge(&[(&object, Expect::Kind(JsonKind::Array))]).code,
+            "redis.json_node_changed"
+        );
+        // 路径被拒（Dragonfly 的错误、valkey-json 的 nil）先于别的结论
+        for refused in [&rejected, &Value::Nil] {
             assert_eq!(
-                write_failure(
-                    &[path_cell(Some(&exists)), path_cell(Some(&rejected))],
-                    detail()
-                )
-                .payload()
-                .code,
+                judge(&[(&object, object_parent), (refused, Expect::Absent)]).code,
                 "redis.json_path_unaddressable"
             );
         }
-        // 都在：判不出原因，带上服务端的原话（Stack 7.2 写名字带 ' 的路径回 nil）
-        let payload = write_failure(
-            &[path_cell(Some(&exists)), path_cell(Some(&exists))],
-            "(nil)".into(),
-        )
-        .payload();
+        // 都对得上：判不出原因，带上服务端的原话（插入的下标越过了末尾……）
+        let payload = judge(&[(&array, Expect::Kind(JsonKind::Array))]);
         assert_eq!(payload.code, "redis.json_not_written");
         assert_eq!(payload.detail.as_deref(), Some("(nil)"));
+        let payload = judge(&[(&object, object_parent), (&missing, Expect::Absent)]);
+        assert_eq!(payload.code, "redis.json_not_written");
+    }
+
+    #[test]
+    fn names_with_json_pointer_characters_are_not_created_by_path() {
+        for name in ["/", "x/y", "~", "~0", "~1", "a~b", "q'/x"] {
+            assert!(!creatable(name.as_bytes()), "{name:?}");
+        }
+        for name in ["plain", "a.b", "@type", "中文", "", "it's", "x\\y"] {
+            assert!(creatable(name.as_bytes()), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn array_indexes_must_be_integers_that_fit_i64() {
+        let number = |text: &str| serde_json::from_str::<serde_json::Number>(text).unwrap();
+        assert_eq!(array_index(&number("0")).unwrap(), 0);
+        assert_eq!(array_index(&number("-1")).unwrap(), -1);
+        assert_eq!(
+            array_index(&number("9223372036854775807")).unwrap(),
+            i64::MAX
+        );
+        for bad in ["9223372036854775808", "1.5", "1e3"] {
+            assert_eq!(code(array_index(&number(bad))), "redis.invalid_command");
+        }
     }
 
     #[test]

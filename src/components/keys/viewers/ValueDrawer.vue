@@ -48,6 +48,8 @@ defineSlots<{
    * 一条 entry 有多个值，抽屉下方只显示选中的那一个。
    */
   'above-value'?: () => unknown
+  /** 头部右侧、解码与复制之前的动作按钮。JSON 树在这里放字符串节点的「编辑…」 */
+  actions?: () => unknown
 }>()
 
 const ui = useUiStore()
@@ -197,6 +199,7 @@ async function copy() {
       <!-- 收起时下面那条横幅看不见，截断这件事不能只写在那里 -->
       <span v-if="truncated" class="tag tag-warn">{{ t.viewer.truncatedTag }}</span>
       <span class="spacer" />
+      <slot name="actions" />
       <template v-if="shown && !collapsed">
         <CodecPicker :source="shown" :chain="chain" @change="chain = $event" />
         <Btn variant="ghost" size="sm" icon="copy" icon-only :title="t.common.copy" @click="copy" />

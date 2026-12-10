@@ -20,8 +20,9 @@ use tsubasa_redis_manager_lib::services::connection::{
     close_connection, execute_cli, get_key_meta, open_connection, scan_keys,
 };
 use tsubasa_redis_manager_lib::services::json::{
-    get_array_window, get_node, get_object_keys, get_object_window, get_text, get_text_budget,
-    set_value, JsonArrayWindow, JsonEntry, JsonInput, JsonObjectKeys, JsonSegment, JsonValue,
+    add_field, delete_node, get_array_window, get_node, get_object_keys, get_object_window,
+    get_text, get_text_budget, insert_array_item, set_value, JsonArrayWindow, JsonEntry, JsonInput,
+    JsonObjectKeys, JsonSegment, JsonValue,
 };
 use tsubasa_redis_manager_lib::services::task::scan_and_annotate_one_page;
 use tsubasa_redis_manager_lib::services::values::{
@@ -547,6 +548,11 @@ fn name_matrix() -> Vec<(String, String, JsonValue)> {
         // 两种引号都有、单引号加控制字符：拼不得
         ("q'\"", "1", number("1")),
         ("c'\u{1}", "2", number("2")),
+        // JSON Pointer 的字符：valkey-json 新建成员时把 `/`、`~` 当路径解释（`x/y` 建成 `x` 下的 `y`）
+        ("x/y", "3", number("3")),
+        ("x", "{\"y\":1}", JsonValue::Object { len: 1 }),
+        ("a~b", "4", number("4")),
+        ("~1", "5", number("5")),
         ("plain-str", "\"text\"", string("text")),
         ("plain-obj", "{\"a\":1}", JsonValue::Object { len: 1 }),
     ] {
@@ -577,6 +583,8 @@ fn must_read(flavor: Flavor, name: &str) -> Option<bool> {
             | "cjk" | "plain-str" | "plain-obj" | "bom" | "zw" | "mvs" | "wj" | "nel" | "ls" => {
                 Some(true)
             }
+            "x/y" | "a~b" | "~1" => Some(false),
+            "x" => Some(true),
             "@type" | "$ref" | "sp ace" | "a.b@c" | "" | "😀" | "nul\0" | "\u{feff}bom"
             | "bom\u{feff}" | "\u{200b}zw" | "zw\u{200b}" | "\u{180e}mvs" | "mvs\u{180e}"
             | "\u{2060}wj" | "wj\u{2060}" | "sq'" | "sq-str'" | "sq-obj'" | "it's" => Some(false),
@@ -2106,6 +2114,397 @@ async fn field_names_are_written_to_the_right_field_or_refused() {
     for server in open_servers().await {
         let key = format!("json:e2e:namewrites:{}", uuid::Uuid::new_v4());
         let result = field_name_writes(&server, &key).await;
+        let cleanup = delete_keys(&server.state, &server.id, &[&key]).await;
+        let flavor = server.flavor;
+        server.close().await;
+        if let Err(err) = result {
+            failures.push(format!("{flavor:?}: {err}"));
+        }
+        if let Err(err) = cleanup {
+            failures.push(format!("{flavor:?}: cleanup failed: {err:?}"));
+        }
+    }
+    report(failures);
+}
+
+/* ── 树上的写（doc/backend/json.md「按路径，带条件」）── */
+
+async fn tree_writes(server: &Server, key: &str) -> Result<(), String> {
+    let (state, id) = (&server.state, server.id.as_str());
+    // base：同样的字面量经服务端自己的 JSON.SET 存进去的样子，作为比对的基准
+    let doc = r#"{"o":{"a":1},"arr":[1,2],"x":1,"base":[123456789012345678901234567890,1.0,-0.0]}"#;
+    server.json_set(key, b"$", doc.as_bytes()).await?;
+    server.cli(&format!("PEXPIRE {key} 600000")).await?;
+    let big = "123456789012345678901234567890";
+
+    add_field(state, id, key, &[name("o")], &b64("big"), &json_input(big))
+        .await
+        .map_err(|err| format!("add big: {err:?}"))?;
+    add_field(
+        state,
+        id,
+        key,
+        &[name("o")],
+        &b64("one"),
+        &json_input("1.0"),
+    )
+    .await
+    .map_err(|err| format!("add one: {err:?}"))?;
+    insert_array_item(state, id, key, &[name("arr")], Some(0), &json_input("-0.0"))
+        .await
+        .map_err(|err| format!("insert at 0: {err:?}"))?;
+    insert_array_item(state, id, key, &[name("arr")], None, &json_input(big))
+        .await
+        .map_err(|err| format!("append: {err:?}"))?;
+    insert_array_item(state, id, key, &[name("arr")], Some(1), &json_input("1.0"))
+        .await
+        .map_err(|err| format!("insert at 1: {err:?}"))?;
+    set_value(state, id, key, &[name("x")], &json_input("2"))
+        .await
+        .map_err(|err| format!("set: {err:?}"))?;
+    delete_node(state, id, key, &[name("o"), name("a")])
+        .await
+        .map_err(|err| format!("delete: {err:?}"))?;
+    // 子路径写都不用脚本，TTL 照样在
+    expect_ttl_kept(server, key, "after tree writes").await?;
+
+    // 字面量与服务端自己存的一样（RedisJSON 把大整数存成浮点，Dragonfly 把 -0.0 存成 0.0，都按它的）
+    let base_big = server_literal(server, key, "$['base'][0]").await?;
+    let base_one = server_literal(server, key, "$['base'][1]").await?;
+    let base_zero = server_literal(server, key, "$['base'][2]").await?;
+    let got_big = server_literal(server, key, "$['o']['big']").await?;
+    let got_one = server_literal(server, key, "$['o']['one']").await?;
+    if got_big != base_big || got_one != base_one {
+        return Err(format!(
+            "added literals {got_big} / {got_one}, server stores {base_big} / {base_one}"
+        ));
+    }
+    let array = server_literal(server, key, "$['arr']").await?;
+    let expected = format!("[{base_zero},{base_one},1,2,{base_big}]");
+    if array != expected {
+        return Err(format!("array {array}, expected {expected}"));
+    }
+    let deleted = get_node(state, id, key, &[name("o"), name("a")])
+        .await
+        .map_err(|err| format!("{err:?}"))?;
+    if deleted != JsonEntry::Missing {
+        return Err(format!("the deleted field reads as {deleted:?}"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn tree_writes_keep_the_ttl_and_number_literals() {
+    let mut failures = Vec::new();
+    for server in open_servers().await {
+        let key = format!("json:e2e:tree:{}", uuid::Uuid::new_v4());
+        let result = tree_writes(&server, &key).await;
+        let cleanup = delete_keys(&server.state, &server.id, &[&key]).await;
+        let flavor = server.flavor;
+        server.close().await;
+        if let Err(err) = result {
+            failures.push(format!("{flavor:?}: {err}"));
+        }
+        if let Err(err) = cleanup {
+            failures.push(format!("{flavor:?}: cleanup failed: {err:?}"));
+        }
+    }
+    report(failures);
+}
+
+/// 树上三种写命令的调用次数之和（JSON.SET、ARRINSERT、ARRAPPEND、DEL）。
+async fn tree_write_calls(server: &Server) -> Result<u64, String> {
+    let mut total = 0;
+    for command in ["json.set", "json.arrinsert", "json.arrappend", "json.del"] {
+        total += command_calls(server, command).await?;
+    }
+    Ok(total)
+}
+
+async fn tree_write_failures(server: &Server, reader: &Server, key: &str) -> Result<(), String> {
+    let (state, id) = (&server.state, server.id.as_str());
+    server
+        .json_set(key, b"$", br#"{"o":{"a":1},"arr":[1,2],"s":"x"}"#)
+        .await?;
+    let before = raw_get(server, key, "$").await?;
+    let one = || json_input("1");
+
+    // 只读会话：后端就拦下，服务端收不到
+    let calls = tree_write_calls(server).await?;
+    let (rstate, rid) = (&reader.state, reader.id.as_str());
+    for (what, result) in [
+        (
+            "add",
+            add_field(rstate, rid, key, &[name("o")], &b64("b"), &one()).await,
+        ),
+        (
+            "insert",
+            insert_array_item(rstate, rid, key, &[name("arr")], None, &one()).await,
+        ),
+        (
+            "delete",
+            delete_node(rstate, rid, key, &[name("o"), name("a")]).await,
+        ),
+    ] {
+        if !matches!(result, Err(AppError::ReadonlyWriteRejected(_))) {
+            return Err(format!("read-only {what}: {result:?}"));
+        }
+    }
+    if tree_write_calls(server).await? != calls {
+        return Err("a read-only write reached the server".into());
+    }
+
+    let cases: Vec<(&str, Result<(), AppError>, &str)> = vec![
+        (
+            "add an existing name",
+            add_field(state, id, key, &[name("o")], &b64("a"), &json_input("9")).await,
+            "redis.json_path_exists",
+        ),
+        (
+            "add under a missing parent",
+            add_field(state, id, key, &[name("nope")], &b64("b"), &one()).await,
+            "redis.json_path_missing",
+        ),
+        (
+            "add under a string",
+            add_field(state, id, key, &[name("s")], &b64("b"), &one()).await,
+            "redis.json_node_changed",
+        ),
+        (
+            "insert into an object",
+            insert_array_item(state, id, key, &[name("o")], Some(0), &one()).await,
+            "redis.json_node_changed",
+        ),
+        (
+            "append to a string",
+            insert_array_item(state, id, key, &[name("s")], None, &one()).await,
+            "redis.json_node_changed",
+        ),
+        (
+            "append to a missing path",
+            insert_array_item(state, id, key, &[name("nope")], None, &one()).await,
+            "redis.json_path_missing",
+        ),
+        (
+            "insert past the end",
+            insert_array_item(state, id, key, &[name("arr")], Some(99), &one()).await,
+            "redis.json_not_written",
+        ),
+        (
+            "insert at a negative index",
+            insert_array_item(state, id, key, &[name("arr")], Some(-1), &one()).await,
+            "redis.invalid_command",
+        ),
+        (
+            "delete a missing field",
+            delete_node(state, id, key, &[name("o"), name("zz")]).await,
+            "redis.json_path_missing",
+        ),
+        (
+            "delete under a missing parent",
+            delete_node(state, id, key, &[name("nope"), name("x")]).await,
+            "redis.json_path_missing",
+        ),
+        (
+            "delete the root",
+            delete_node(state, id, key, &[]).await,
+            "redis.invalid_command",
+        ),
+        // 拼不得的名字：什么都不发
+        (
+            "add an edge-whitespace name",
+            add_field(state, id, key, &[name("o")], &b64(" lead"), &one()).await,
+            "redis.json_path_unaddressable",
+        ),
+        // 有 JSON Pointer 字符的名字不按路径新建
+        (
+            "add a name with a slash",
+            add_field(state, id, key, &[name("o")], &b64("x/y"), &one()).await,
+            "redis.json_path_unaddressable",
+        ),
+        (
+            "add a name with a backslash",
+            add_field(state, id, key, &[name("o")], &b64("bs\\"), &one()).await,
+            "redis.json_path_unaddressable",
+        ),
+    ];
+    for (what, result, code) in cases {
+        if code == "redis.json_not_written" {
+            match &result {
+                Err(err) if code_of(err) == code && err.payload().detail.is_some() => continue,
+                other => return Err(format!("{what}: {other:?}")),
+            }
+        }
+        expect_code(what, result, code)?;
+    }
+    // Dragonfly 认不了的名字：服务端拒绝，回读判出来
+    if server.flavor == Flavor::Dragonfly {
+        expect_code(
+            "add @type",
+            add_field(state, id, key, &[name("o")], &b64("@type"), &one()).await,
+            "redis.json_path_unaddressable",
+        )?;
+    }
+    if raw_get(server, key, "$").await? != before {
+        return Err("a refused write changed the document".into());
+    }
+
+    // 展开的对象被换成数组
+    server.json_set(key, b"$['o']", b"[1]").await?;
+    expect_code(
+        "add under an object that became an array",
+        add_field(state, id, key, &[name("o")], &b64("b"), &one()).await,
+        "redis.json_node_changed",
+    )?;
+
+    // key 被换成 STRING、被删
+    for (what, line) in [
+        ("replaced by a string", format!("SET {key} plain")),
+        ("deleted", format!("DEL {key}")),
+    ] {
+        server.cli(&line).await?;
+        let code = "redis.json_key_changed";
+        expect_code(
+            what,
+            add_field(state, id, key, &[], &b64("b"), &one()).await,
+            code,
+        )?;
+        expect_code(
+            what,
+            insert_array_item(state, id, key, &[name("arr")], Some(0), &one()).await,
+            code,
+        )?;
+        expect_code(what, delete_node(state, id, key, &[name("o")]).await, code)?;
+    }
+    if !matches!(
+        server.cli(&format!("EXISTS {key}")).await?,
+        RedisValue::Integer(0)
+    ) {
+        return Err("a write recreated the deleted key".into());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn tree_writes_that_do_not_land_are_explained() {
+    let mut failures = Vec::new();
+    for flavor in Flavor::ALL {
+        let server = Server::open(flavor, false).await;
+        let reader = Server::open(flavor, true).await;
+        let key = format!("json:e2e:treefail:{}", uuid::Uuid::new_v4());
+        let result = tree_write_failures(&server, &reader, &key).await;
+        let cleanup = delete_keys(&server.state, &server.id, &[&key]).await;
+        reader.close().await;
+        server.close().await;
+        if let Err(err) = result {
+            failures.push(format!("{flavor:?}: {err}"));
+        }
+        if let Err(err) = cleanup {
+            failures.push(format!("{flavor:?}: cleanup failed: {err:?}"));
+        }
+    }
+    report(failures);
+}
+
+async fn field_name_deletes_and_adds(server: &Server, key: &str) -> Result<(), String> {
+    let (state, id) = (&server.state, server.id.as_str());
+    let matrix = name_matrix();
+    let mut doc = String::from("{");
+    for (i, (name, json, _)) in matrix.iter().enumerate() {
+        if i > 0 {
+            doc.push(',');
+        }
+        doc.push_str(&serde_json::to_string(name).unwrap());
+        doc.push(':');
+        doc.push_str(json);
+    }
+    doc.push('}');
+    server.json_set(key, b"$", doc.as_bytes()).await?;
+
+    let visible = |err: &AppError| {
+        matches!(
+            code_of(err).as_str(),
+            "redis.json_path_unaddressable" | "redis.json_not_written"
+        )
+    };
+    let mut failures = Vec::new();
+    for (i, (field, ..)) in matrix.iter().enumerate() {
+        let before = document(server, key).await?;
+        let raw_before = raw_get(server, key, "$").await?;
+        let deleted = match delete_node(state, id, key, &[name(field)]).await {
+            Ok(()) => {
+                let mut expected = before.clone();
+                expected.remove(field);
+                if document(server, key).await? != expected {
+                    failures.push(format!("{field:?}: the delete touched another field"));
+                }
+                true
+            }
+            Err(err) if visible(&err) => {
+                if raw_get(server, key, "$").await? != raw_before {
+                    failures.push(format!("{field:?}: a refused delete changed the document"));
+                }
+                false
+            }
+            Err(err) => {
+                failures.push(format!("{field:?}: delete {err:?}"));
+                continue;
+            }
+        };
+        // 删掉了就加回来（哨兵值），没删掉就照样试：名字还在，必须同样被拒。
+        // 名字有 `/`、`~` 的不按路径新建（valkey-json 会把它当 JSON Pointer 解释），删掉了也加不回来
+        let creatable = !field.contains('/') && !field.contains('~');
+        let sentinel = format!("A{i}");
+        let raw_mid = raw_get(server, key, "$").await?;
+        match add_field(
+            state,
+            id,
+            key,
+            &[],
+            &b64(field),
+            &json_input(&format!("\"{sentinel}\"")),
+        )
+        .await
+        {
+            Ok(()) if deleted && creatable => {
+                let mut expected = before.clone();
+                expected.insert(field.clone(), serde_json::json!(sentinel));
+                if document(server, key).await? != expected {
+                    failures.push(format!("{field:?}: the add touched another field"));
+                }
+            }
+            Err(err) if (!deleted || !creatable) && visible(&err) => {
+                if raw_get(server, key, "$").await? != raw_mid {
+                    failures.push(format!("{field:?}: a refused add changed the document"));
+                }
+            }
+            other => failures.push(format!("{field:?}: add after delete={deleted}: {other:?}")),
+        }
+        if let Some(expected) = must_read(server.flavor, field) {
+            if deleted != expected {
+                failures.push(format!("{field:?}: deleted {deleted}, expected {expected}"));
+            }
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n  "))
+    }
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn field_names_are_deleted_and_added_at_the_right_field_or_refused() {
+    let mut failures = Vec::new();
+    for server in open_servers().await {
+        let key = format!("json:e2e:nameadds:{}", uuid::Uuid::new_v4());
+        let result = field_name_deletes_and_adds(&server, &key).await;
         let cleanup = delete_keys(&server.state, &server.id, &[&key]).await;
         let flavor = server.flavor;
         server.close().await;

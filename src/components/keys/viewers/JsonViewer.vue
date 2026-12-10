@@ -4,11 +4,15 @@ import Seg from '@/components/ui/Seg.vue'
 import JsonTextDialog from './JsonTextDialog.vue'
 import JsonTextView from './JsonTextView.vue'
 import JsonTreeView from './JsonTreeView.vue'
+import JsonWriteDialog from './JsonWriteDialog.vue'
 import { useJsonTextDoc } from './useJsonTextDoc'
 import { useJsonTree } from './useJsonTree'
+import { jsonDisplayPath } from '@/api/redis'
 import { formatBytes } from '@/lib/format'
 import { jsonNameLabel, type JsonEditTarget, type JsonNodeRef } from '@/lib/jsonTree'
+import type { JsonWriteEffect, JsonWriteRequest } from '@/lib/jsonWrite'
 import type { KeyId } from '@/lib/redisKey'
+import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
 import { t } from '@/i18n'
 import type { JsonMeta } from '@/types/ipc'
@@ -34,6 +38,7 @@ const emit = defineEmits<{
 }>()
 
 const ui = useUiStore()
+const settings = useSettingsStore()
 
 const tree = useJsonTree({
   sessionId: props.sessionId,
@@ -152,7 +157,56 @@ function onRootSaved() {
 
 function onVanished() {
   editTarget.value = null
+  writeRequest.value = null
   emit('vanished')
+}
+
+/* ── 树上的写 ───────────────────────────────────────── */
+
+const writeRequest = shallowRef<JsonWriteRequest | null>(null)
+
+/** 任何一处写成功之后：整份文本过时（有草稿时由文本视图如实提示），元信息刷新、预览页转正。 */
+function afterAnyWrite() {
+  textDoc.markStale()
+  emit('changedInPlace')
+}
+
+/** 对话框里的写成功：关掉对话框，树按结果就地更新（尽量不动展开状态与滚动位置） */
+function onWritten(effect: JsonWriteEffect) {
+  const kind = writeRequest.value?.kind ?? effect.kind
+  writeRequest.value = null
+  ui.notify('ok', t.json.write.done[kind])
+  afterAnyWrite()
+  void tree.afterWrite(effect)
+}
+
+/** 名字拼不成路径：关掉对话框，到这个对象的文本里去加 */
+function onWriteEditText(target: JsonEditTarget) {
+  writeRequest.value = null
+  void onEditText(target)
+}
+
+/** 行级的删除：按设置确认（危险操作，红色）；成功后树就地拿掉它，选中落在里面的退到父节点。 */
+async function onRemove(ref: JsonNodeRef) {
+  // 上一次删除还没回来：不再弹确认，也不再发
+  if (tree.removing.value) return
+  if (settings.state.confirmDelete) {
+    // 确认框里写的是后端给的路径文本（前端不拼 JSONPath）；拿不到就退回名字
+    const last = ref.trail[ref.trail.length - 1]
+    const fallback = last && 'name' in last ? jsonNameLabel(last.name) || t.json.emptyName : String(last && 'index' in last ? last.index : '')
+    const detail = await jsonDisplayPath(ref.path).catch(() => fallback)
+    const ok = await ui.confirm({
+      title: t.json.write.removeTitle,
+      body: t.common.deleteIrreversible,
+      detail,
+      confirmText: t.common.delete,
+      danger: true,
+    })
+    if (!ok) return
+  }
+  if (!(await tree.removeNode(ref))) return
+  ui.notify('ok', t.common.deleted)
+  afterAnyWrite()
 }
 </script>
 
@@ -166,6 +220,8 @@ function onVanished() {
     :readonly="readonly"
     :text-blocked="textBlocked"
     @edit-text="onEditText"
+    @write="writeRequest = $event"
+    @remove="onRemove"
   >
     <template #lead>
       <Seg v-model="viewModel" :options="viewOptions" />
@@ -194,6 +250,17 @@ function onVanished() {
     :target="editTarget"
     @close="editTarget = null"
     @saved="onSubtreeSaved"
+    @vanished="onVanished"
+  />
+  <JsonWriteDialog
+    v-if="writeRequest"
+    :session-id="sessionId"
+    :key-name="keyName"
+    :request="writeRequest"
+    @close="writeRequest = null"
+    @written="onWritten"
+    @refresh="tree.refreshNode($event)"
+    @edit-text="onWriteEditText"
     @vanished="onVanished"
   />
 </template>

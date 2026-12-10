@@ -104,6 +104,11 @@ export interface JsonEditTarget {
   focusName: RedisText | null
 }
 
+/** 由显示路径重建引用（面包屑、选中回退、下标挪动之后）。 */
+export function refOfTrail(trail: readonly JsonStep[]): JsonNodeRef {
+  return trail.reduce(childRef, ROOT_REF)
+}
+
 /** 一个容器节点自己的引用（容器状态里多出来的字段不带出去）。 */
 export function refOfContainer(container: JsonNodeRef): JsonNodeRef {
   const { key, parentKey, childId, path, trail } = container
@@ -151,6 +156,11 @@ interface ContainerCommon extends JsonNodeRef {
   windowError: string | null
   /** `entries` 估计占的字节数（`entryCost` 之和），随写入与淘汰增减 */
   cacheBytes: number
+  /**
+   * 最近一次本地改动结构（插入、删除、新增字段）时的请求序号。序号比它小的窗口请求是按改动之前的下标或名单排的，
+   * 回来时整窗丢弃、重取 —— 否则旧下标上的值会落到挪过位的格子里。
+   */
+  structureSeq: number
 }
 
 /** 展开过的对象。折叠后状态留着，再展开不重取名单。 */
@@ -165,6 +175,8 @@ export interface ObjectContainer extends ContainerCommon {
   entries: Map<ChildId, JsonEntry>
   /** 身份 → 显示位置，按需建（展开子节点、定位选中行时用到）；名单或筛选变了就作废 */
   positions: Map<ChildId, number> | null
+  /** 名单是「仍然列出」取来的：写入之后重取名单也要带 `force` */
+  forced: boolean
 }
 
 export interface ArrayContainer extends ContainerCommon {
@@ -173,6 +185,11 @@ export interface ArrayContainer extends ContainerCommon {
   len: number
   lenSeq: number
   entries: Map<number, JsonEntry>
+  /**
+   * 插入、删除之后要重新核对的下标：这些格子底下有展开过的子容器，明细先留着（布局靠它摆子树），
+   * 但窗口照样重取；取回来的种类与子容器对不上就标成过时（`applyArrayWindow`）。
+   */
+  recheck: Set<number>
 }
 
 export type JsonContainer = ObjectContainer | ArrayContainer
@@ -239,6 +256,7 @@ export function setArrayLen(state: JsonTreeState, container: ArrayContainer, len
     container.entries.delete(index)
     container.cacheBytes -= entryCost(entry)
   }
+  for (const index of [...container.recheck]) if (index >= len) container.recheck.delete(index)
   for (const candidate of [...state.containers.values()]) {
     if (candidate.parentKey === container.key && typeof candidate.childId === 'number' && candidate.childId >= len) {
       dropSubtree(state, candidate.key)
@@ -287,6 +305,10 @@ export function setEntry(
     return
   }
   if (own.kind === 'array' && entry.value.kind === 'array') setArrayLen(state, own, entry.value.len, seq)
+  // 宽对象头部写的字段总数跟着最新的读数走（新增、删除字段之后会重读这个对象）
+  if (own.kind === 'object' && entry.value.kind === 'object' && own.listing.status === 'tooWide') {
+    own.listing = { ...own.listing, len: entry.value.len }
+  }
 }
 
 /**
@@ -300,7 +322,7 @@ export function openContainer(state: JsonTreeState, ref: JsonNodeRef, value: Con
     container = undefined
   }
   if (!container) {
-    const common = { ...ref, windowError: null, cacheBytes: 0 }
+    const common = { ...ref, windowError: null, cacheBytes: 0, structureSeq: 0 }
     container =
       value.kind === 'object'
         ? {
@@ -312,8 +334,9 @@ export function openContainer(state: JsonTreeState, ref: JsonNodeRef, value: Con
             filtered: null,
             entries: new Map(),
             positions: null,
+            forced: false,
           }
-        : { ...common, kind: 'array', len: value.len, lenSeq: 0, entries: new Map() }
+        : { ...common, kind: 'array', len: value.len, lenSeq: 0, entries: new Map(), recheck: new Set() }
     state.containers.set(ref.key, container)
   } else if (container.kind === 'object' && container.listing.status === 'error') {
     container.listing = { status: 'loading' }
@@ -413,8 +436,18 @@ export function applyArrayWindow(
 ): void {
   setArrayLen(state, container, window.len, seq)
   window.entries.forEach((entry, offset) => {
+    const index = start + offset
     // 更新的请求已经把数组改短了：这次带回的尾巴不算数
-    if (start + offset < container.len) setEntry(state, container.key, start + offset, entry, seq)
+    if (index >= container.len) return
+    if (container.recheck.delete(index)) {
+      // 插入、删除之后按平移下标保留的子容器：取回来的已经不是同一种容器，说明这个下标上换了东西，标成过时
+      const own = state.containers.get(indexChildKey(container.key, index))
+      if (own && (entry.state !== 'ok' || entry.value.kind !== own.kind)) {
+        setEntry(state, container.key, index, { state: 'stale' }, seq)
+        return
+      }
+    }
+    setEntry(state, container.key, index, entry, seq)
   })
   trimCache(state, container, start + window.entries.length / 2, keep)
 }
@@ -493,6 +526,133 @@ export function addOpened(
     container.positions = null
   }
   setEntry(state, container.key, id, entry, seq)
+}
+
+/* ── 写入之后的本地状态 ─────────────────────────────── */
+
+/**
+ * 数组在 `at` 处插入一项（`delta = 1`），或删掉 `at` 处那一项（`delta = -1`）之后，把本地状态挪到新的下标上。
+ *
+ * **按下标的写没有并发保护**：写的是服务端此刻在这个下标上的那一项，别的客户端先动过这个数组的话，写到的未必是
+ * 屏幕上那一行。所以写点及之后的明细不照搬，一律作废、让视口重取，界面显示服务端的真实状态 —— 只挪缓存会把错位掩盖掉。
+ * 展开过的子容器（键、路径、面包屑里都带着下标）按平移后的下标保留，展开状态不丢；它们那一格的明细先留着撑住布局，
+ * 记进 `recheck` 重新核对。写点之前的不动。被删的那一项连同子树丢掉。长度按 `seq` 记账。
+ */
+export function shiftArray(state: JsonTreeState, container: ArrayContainer, at: number, delta: 1 | -1, seq: number): void {
+  const depth = container.trail.length
+  if (delta < 0) {
+    dropSubtree(state, indexChildKey(container.key, at))
+    const gone = container.entries.get(at)
+    if (gone) {
+      container.entries.delete(at)
+      container.cacheBytes -= entryCost(gone)
+    }
+  }
+  const moves = (index: number) => (delta > 0 ? index >= at : index > at)
+
+  // 先把要挪的容器全拿出来再按新键放回去：边挪边放会撞上还没挪走的旧键
+  const renamed = new Map<string, string>()
+  const moving: JsonContainer[] = []
+  for (const candidate of state.containers.values()) {
+    if (candidate.trail.length <= depth || !candidate.key.startsWith(container.key)) continue
+    const step = candidate.trail[depth]
+    if ('index' in step && moves(step.index)) moving.push(candidate)
+  }
+  for (const moved of moving) state.containers.delete(moved.key)
+  for (const moved of moving) {
+    const step = moved.trail[depth] as { index: number }
+    const index = step.index + delta
+    const oldPrefix = indexChildKey(container.key, step.index)
+    const newPrefix = indexChildKey(container.key, index)
+    const key = newPrefix + moved.key.slice(oldPrefix.length)
+    renamed.set(moved.key, key)
+    moved.key = key
+    if (moved.parentKey?.startsWith(oldPrefix)) moved.parentKey = newPrefix + moved.parentKey.slice(oldPrefix.length)
+    if (moved.trail.length === depth + 1) moved.childId = index
+    moved.path = moved.path.map((segment, i) => (i === depth ? { index } : segment))
+    moved.trail = moved.trail.map((one, i) => (i === depth ? { index } : one))
+    // 挪过位的子容器在途的窗口是按旧下标的路径取的，回来也要丢掉
+    moved.structureSeq = seq
+    state.containers.set(key, moved)
+  }
+  state.expanded = new Set([...state.expanded].map((key) => renamed.get(key) ?? key))
+
+  // 明细：写点之前原样；之后的只留底下有子容器的那几格（挪到新下标、记进 recheck），其余作废待取
+  const entries = new Map<number, JsonEntry>()
+  const recheck = new Set<number>()
+  for (const [index, entry] of container.entries) {
+    if (!moves(index)) {
+      entries.set(index, entry)
+      if (container.recheck.has(index)) recheck.add(index)
+      continue
+    }
+    const moved = index + delta
+    if (state.containers.has(indexChildKey(container.key, moved))) {
+      entries.set(moved, entry)
+      recheck.add(moved)
+    } else {
+      container.cacheBytes -= entryCost(entry)
+    }
+  }
+  container.entries = entries
+  container.recheck = recheck
+
+  container.len = Math.max(0, container.len + delta)
+  container.lenSeq = Math.max(container.lenSeq, seq)
+  container.structureSeq = seq
+}
+
+/** 删掉对象的一个字段之后：从名单（或按名称打开的字段）里拿掉它，连同明细与子树。 */
+export function removeObjectField(state: JsonTreeState, container: ObjectContainer, name: RedisText, seq: number): void {
+  const id = nameId(name)
+  dropSubtree(state, nameChildKey(container.key, id))
+  const gone = container.entries.get(id)
+  if (gone) {
+    container.entries.delete(id)
+    container.cacheBytes -= entryCost(gone)
+  }
+  if (container.listing.status === 'listed') {
+    container.listing = { status: 'listed', names: container.listing.names.filter((one) => nameId(one) !== id) }
+  }
+  container.opened = container.opened.filter((one) => nameId(one) !== id)
+  applyFilter(container)
+  container.structureSeq = seq
+}
+
+/** 没有名单的对象（宽对象）上新增了字段：挂到「按名称打开」的字段里，明细由窗口去取。 */
+export function openName(container: ObjectContainer, name: RedisText): void {
+  const id = nameId(name)
+  if (container.opened.some((one) => nameId(one) === id)) return
+  container.opened = [...container.opened, name]
+  container.positions = null
+}
+
+/**
+ * 删掉显示位置 `at` 上的子节点之后，选中落到哪个兄弟上：先下一个（删完之后它就在 `at`），没有就前一个，都没有为 null
+ * （由调用方退到父节点）。`parent` 是已经拿掉它之后的容器状态。
+ */
+export function siblingAfterRemoval(parent: JsonContainer, at: number): JsonStep | null {
+  if (parent.kind === 'array') {
+    const index = at < parent.len ? at : at - 1
+    return index >= 0 ? { index } : null
+  }
+  const children = objectChildren(parent)
+  const name = children[at] ?? children[at - 1]
+  return name ? { name } : null
+}
+
+/**
+ * 数组插入或删除一项之后，一个节点引用（当前节点）的新位置：在挪动范围里的下标跟着挪；
+ * 落在被删的那一项（或它的子树）里返回 null，由调用方退到数组本身。
+ */
+export function shiftRef(ref: JsonNodeRef, array: JsonNodeRef, at: number, delta: 1 | -1): JsonNodeRef | null {
+  const depth = array.trail.length
+  if (ref.trail.length <= depth || !ref.key.startsWith(array.key)) return ref
+  const step = ref.trail[depth]
+  if (!('index' in step)) return ref
+  if (delta < 0 && step.index === at) return null
+  if (step.index < at) return ref
+  return refOfTrail(ref.trail.map((one, i) => (i === depth ? { index: step.index + delta } : one)))
 }
 
 /* ── 行 ─────────────────────────────────────────────── */
@@ -767,8 +927,10 @@ export function planFetches(
     const last = Math.min(layout.count - 1, to)
     for (let index = first; index <= last; index += 1) {
       const row = layout.rowAt(index)
-      if (!row || row.kind !== 'node' || row.entry !== undefined || !row.parent || !row.step) continue
+      if (!row || row.kind !== 'node' || !row.parent || !row.step) continue
       const parent = row.parent
+      // 已经取到的不再取，除非是插入、删除之后待核对的那几格
+      if (row.entry !== undefined && !(parent.kind === 'array' && parent.recheck.has(row.childId as number))) continue
       if (parent.windowError !== null) continue
       if (parent.kind === 'array' && typeof row.childId === 'number') {
         const block = Math.floor(row.childId / ARRAY_BLOCK)

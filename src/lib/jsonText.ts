@@ -145,6 +145,19 @@ export function positionAt(text: string, offset: number): TextPosition {
   return { line, column: end - lineStart + 1 }
 }
 
+/** 编辑器的行列 → UTF-16 下标（`positionAt` 的反过来），超出就夹到行尾、文本末尾。文本框选中出错的位置用。 */
+export function offsetOf(text: string, position: TextPosition): number {
+  let lineStart = 0
+  for (let line = 1; line < position.line; line += 1) {
+    const next = text.indexOf('\n', lineStart)
+    if (next < 0) return text.length
+    lineStart = next + 1
+  }
+  const lineEnd = text.indexOf('\n', lineStart)
+  const end = lineEnd < 0 ? text.length : lineEnd
+  return Math.min(end, lineStart + Math.max(0, position.column - 1))
+}
+
 function codePointBytes(codePoint: number): number {
   if (codePoint < 0x80) return 1
   if (codePoint < 0x800) return 2

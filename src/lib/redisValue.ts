@@ -148,10 +148,75 @@ export function detectShape(value: RedisValue, jsonProbeLimit = 64 * 1024): Valu
   return 'text'
 }
 
+const JSON_INDENT = '  '
+
+/**
+ * 把一段 JSON 排成两格缩进，不合法时返回 `null`。
+ *
+ * **只动词法单元之间的空白**：字符串、数字、`true` / `false` / `null` 按原文逐字照抄。
+ * 不能走 `JSON.stringify(JSON.parse(text))`：StringViewer 的「打开时格式化」把结果放进编辑缓冲，
+ * 保存时原样写回，而那条往返会改值——超过 2^53 的整数被舍入、`1.0` 变成 `1`、`é` 被反转义、
+ * 重复键只剩一个、整数形式的键被提到最前。`JSON.parse` 在这里只用来判合法。
+ */
 export function prettyJson(text: string): string | null {
   try {
-    return JSON.stringify(JSON.parse(text), null, 2)
+    JSON.parse(text)
   } catch {
     return null
   }
+
+  const out: string[] = []
+  let depth = 0
+  const newline = () => {
+    out.push('\n', JSON_INDENT.repeat(depth))
+  }
+  const skipSpace = (from: number) => {
+    let at = from
+    while (at < text.length && ' \t\n\r'.includes(text[at])) at++
+    return at
+  }
+
+  let i = 0
+  while (i < text.length) {
+    const ch = text[i]
+    if (ch === '"') {
+      // 字符串整段照抄；合法 JSON 里反斜杠后面总还有一个字符
+      const start = i
+      i++
+      while (text[i] !== '"') i += text[i] === '\\' ? 2 : 1
+      i++
+      out.push(text.slice(start, i))
+    } else if (ch === '{' || ch === '[') {
+      const next = skipSpace(i + 1)
+      if (text[next] === (ch === '{' ? '}' : ']')) {
+        out.push(ch === '{' ? '{}' : '[]')
+        i = next + 1
+      } else {
+        out.push(ch)
+        depth++
+        newline()
+        i++
+      }
+    } else if (ch === '}' || ch === ']') {
+      depth--
+      newline()
+      out.push(ch)
+      i++
+    } else if (ch === ',') {
+      out.push(',')
+      newline()
+      i++
+    } else if (ch === ':') {
+      out.push(': ')
+      i++
+    } else if (' \t\n\r'.includes(ch)) {
+      i++
+    } else {
+      // 数字与字面量：照抄到下一个分隔符
+      const start = i
+      while (i < text.length && !',:]} \t\n\r'.includes(text[i])) i++
+      out.push(text.slice(start, i))
+    }
+  }
+  return out.join('')
 }

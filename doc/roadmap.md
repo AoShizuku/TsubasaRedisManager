@@ -8,4 +8,4 @@
 
 ## 再下一版
 
-- **Redis 8 新类型从 JSON 开始**。见 backlog「Redis 8 新类型与能力」。
+- **Redis 8 新类型从 JSON 开始**。设计见 [proposals/json-viewer](proposals/json-viewer.md)；其余类型见 backlog「Redis 8 新类型与能力」。

@@ -120,7 +120,7 @@ Search、Vector Set 和五种概率结构；8.8 增加 Array
 
 | 优先级 | 能力 | 最小可用范围 |
 |---|---|---|
-| 高 | JSON | 懒加载树、JSONPath、路径级读写，避免整文档搬运 |
+| 高 | JSON | 已有提案：[proposals/json-viewer](proposals/json-viewer.md) |
 | 中高 | Time Series | 范围查询、降采样、标签 / 规则、折线图、追加样本 |
 | 中 | Vector Set | 成员、维度 / 属性、相似搜索、添加与删除 |
 | 中低 | Array | 稀疏下标浏览与 `ARSCAN`，不能复用 List 分页语义 |
@@ -223,5 +223,5 @@ Hash 查看器的批量设置只作用于勾选的已加载字段（[frontend/tt
 - **CLI 补全与语法提示**：基于运行时 `COMMAND DOCS`，覆盖 8.x 长尾命令，同时避免把第三方命令文档复制进仓库。
 - **Pub/Sub 发布**：现在只有订阅。
 - **Key 对比 / 分割视图**：比较 JSON、Hash 和不同环境。
-- **e2e 版本矩阵**：缺 Redis 8.x 单机 / 集群（现有实例以 `scripts/dev/e2e.ps1` 为准）；
-  做 JSON、Time Series 时再加 Redis Stack 7.x。
+- **e2e 版本矩阵**：缺 Redis 8.x 集群（现有实例以 `scripts/dev/e2e.ps1` 为准）；
+  JSON 要加的实例见 [proposals/json-viewer](proposals/json-viewer.md)「验证」。

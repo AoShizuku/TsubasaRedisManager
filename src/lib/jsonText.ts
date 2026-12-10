@@ -1,4 +1,5 @@
-import { bytesFromBase64 } from './redisText'
+import { prettyJson } from './redisValue'
+import { bytesFromBase64, bytesOf, isBinaryText } from './redisText'
 import type { RedisText } from '@/types/ipc'
 
 /**
@@ -207,4 +208,27 @@ export function utf8Length(text: string): number {
     } else bytes += 3
   }
   return bytes
+}
+
+/** 一份 JSON 原文怎么显示（查询结果）：排版过的文本、是不是截断过、有没有非 UTF-8 的字节。 */
+export interface JsonTextPresentation {
+  text: string
+  /** 截断时取回的与完整的字节数；没截断为 null */
+  truncated: { shown: number; total: number } | null
+  /** 含非 UTF-8 的字节：按 UTF-8 显示，非法字节成了 U+FFFD */
+  binary: boolean
+}
+
+/**
+ * 服务端回的一份 JSON 原文 → 显示。没截断时按「打开时格式化」设置用 `prettyJson` 排版（只动空白、不 `JSON.parse` 往返）；
+ * 截断的不排版：截断的 JSON 不是合法 JSON，`prettyJson` 也排不了，照原样显示并写明「显示前 N / 共 M」。
+ */
+export function presentJsonText(raw: RedisText, format: boolean): JsonTextPresentation {
+  const text = lossyText(raw)
+  const truncated = raw.totalBytes !== null ? { shown: bytesOf(raw).length, total: raw.totalBytes } : null
+  return {
+    text: !truncated && format ? (prettyJson(text) ?? text) : text,
+    truncated,
+    binary: isBinaryText(raw),
+  }
 }

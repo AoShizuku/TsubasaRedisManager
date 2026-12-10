@@ -581,6 +581,18 @@ pub async fn redis_json_delete(
     json::delete_node(state.inner(), &connection_id, &key, &path).await
 }
 
+/// 用户手输的 JSONPath 查询，原样发 `JSON.GET key <jsonPath>`；结果是服务端原文，超过上限截断。只读。
+#[tauri::command]
+pub async fn redis_json_query(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key_base64: String,
+    json_path: String,
+) -> AppResult<RedisText> {
+    let key = decode_key(&key_base64)?;
+    json::query(state.inner(), &connection_id, &key, &json_path).await
+}
+
 /// 面包屑与「复制路径」的路径文本。不连服务端。
 #[tauri::command]
 pub fn redis_json_display_path(path: Vec<json::JsonSegment>) -> AppResult<String> {

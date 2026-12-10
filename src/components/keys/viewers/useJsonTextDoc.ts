@@ -261,3 +261,12 @@ export function useJsonTextDoc(options: JsonTextDocOptions) {
 }
 
 export type JsonTextDoc = ReturnType<typeof useJsonTextDoc>
+
+/**
+ * `JsonTextEditor` 要的那一部分：内容、状态与几个计数器。文本视图、「以文本编辑」给的是整个 `JsonTextDoc`，
+ * 查询结果只给这几样（它只读，不定位、不标错、不格式化，对应的计数器从不变）。
+ */
+export type JsonEditorSource = Pick<
+  JsonTextDoc,
+  'text' | 'status' | 'contentTick' | 'focusTick' | 'focusRange' | 'problem' | 'formatTick' | 'editorReady'
+>

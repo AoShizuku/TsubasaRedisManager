@@ -41,6 +41,8 @@ const emit = defineEmits<{
   write: [request: JsonWriteRequest]
   /** 删除一个非根节点（确认由 JsonViewer 按设置做） */
   remove: [ref: JsonNodeRef]
+  /** 以这个节点的路径为起点查询：JsonViewer 切到查询视图 */
+  query: [ref: JsonNodeRef]
 }>()
 
 const settings = useSettingsStore()
@@ -549,6 +551,9 @@ function captureRow(event: MouseEvent) {
     </MenuItem>
     <MenuItem icon="refresh" :disabled="!ctxRef" @select="ctxRef && tree.refreshNode(ctxRef)">
       {{ t.json.refreshNode }}
+    </MenuItem>
+    <MenuItem icon="search" :disabled="!ctxRef" @select="ctxRef && emit('query', ctxRef)">
+      {{ t.json.query.menu }}
     </MenuItem>
     <!-- 只读会话下同一个入口叫「以文本查看」，编辑器只读 -->
     <MenuItem icon="file-text" :disabled="!ctxRow || !editTargetOf(ctxRow)" @select="ctxRow && editText(ctxRow)">

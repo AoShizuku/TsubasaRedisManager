@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { locateTopLevelKey, lossyText, offsetOf, positionAt, positionFromByteColumn, utf8Length } from './jsonText'
+import {
+  locateTopLevelKey,
+  lossyText,
+  offsetOf,
+  positionAt,
+  positionFromByteColumn,
+  presentJsonText,
+  utf8Length,
+} from './jsonText'
 import { prettyJson } from './redisValue'
 
 const utf8 = (text: string) => new TextEncoder().encode(text)
@@ -140,5 +148,30 @@ describe('offsetOf', () => {
     }
     expect(offsetOf(text, { line: 1, column: 99 })).toBe(2)
     expect(offsetOf(text, { line: 9, column: 1 })).toBe(text.length)
+  })
+})
+
+describe('presentJsonText', () => {
+  const raw = '[{"n":12345678901234567890,"f":1.0}]'
+
+  it('没截断：按设置排版，只动空白，大整数与 1.0 原样', () => {
+    expect(presentJsonText({ text: raw, base64: null, totalBytes: null }, true)).toEqual({
+      text: '[\n  {\n    "n": 12345678901234567890,\n    "f": 1.0\n  }\n]',
+      truncated: null,
+      binary: false,
+    })
+    expect(presentJsonText({ text: raw, base64: null, totalBytes: null }, false).text).toBe(raw)
+  })
+
+  it('截断了：不排版，写明取回的与完整的字节数', () => {
+    const shown = presentJsonText({ text: '[{"a":"中', base64: null, totalBytes: 9_000_000 }, true)
+    expect(shown.text).toBe('[{"a":"中')
+    expect(shown.truncated).toEqual({ shown: 10, total: 9_000_000 })
+  })
+
+  it('含非 UTF-8：按 UTF-8 显示、标成二进制', () => {
+    const shown = presentJsonText({ text: null, base64: btoa('["\xff"]'), totalBytes: null }, true)
+    expect(shown.binary).toBe(true)
+    expect(shown.text).toBe('[\n  "\uFFFD"\n]')
   })
 })

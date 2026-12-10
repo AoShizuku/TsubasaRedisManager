@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 import Seg from '@/components/ui/Seg.vue'
+import JsonQueryView from './JsonQueryView.vue'
 import JsonTextDialog from './JsonTextDialog.vue'
 import JsonTextView from './JsonTextView.vue'
 import JsonTreeView from './JsonTreeView.vue'
 import JsonWriteDialog from './JsonWriteDialog.vue'
+import { useJsonQuery } from './useJsonQuery'
 import { useJsonTextDoc } from './useJsonTextDoc'
 import { useJsonTree } from './useJsonTree'
 import { jsonDisplayPath } from '@/api/redis'
@@ -18,10 +20,10 @@ import { t } from '@/i18n'
 import type { JsonMeta } from '@/types/ipc'
 
 /**
- * JSON 查看器：文本与树两种视图。见 doc/frontend/json-viewer.md「两种视图」。
+ * JSON 查看器：文本、树两种视图，外加只读的 JSONPath 查询。见 doc/frontend/json-viewer.md「两种视图」「查询」。
  *
- * 两个视图各自的状态（树的展开与选中、文本的草稿）都在这里持有，视图第一次打开时才读，之后用 v-show 切换：
- * 来回切不重读、不丢草稿，所以切换本身不需要确认。
+ * 各视图的状态（树的展开与选中、文本的草稿、查询的输入与结果）都在这里持有，视图第一次打开时才读或挂载，
+ * 之后用 v-show 切换：来回切不重读、不丢草稿，所以切换本身不需要确认。
  */
 const props = defineProps<{
   sessionId: string
@@ -53,6 +55,12 @@ const textDoc = useJsonTextDoc({
   onVanished: () => emit('vanished'),
 })
 
+const query = useJsonQuery({
+  sessionId: props.sessionId,
+  keyName: props.keyName,
+  onVanished: () => emit('vanished'),
+})
+
 /**
  * 根的文本为什么打不开：估计大小超过上限，不发 GET。估计拿不到（`memory` 为 null）时不挡，
  * 只靠取回之后的复核（`redis.json_text_too_large`）。
@@ -63,12 +71,13 @@ const textBlocked = computed(() => {
   return t.json.view.textBlocked(formatBytes(budget.memory), formatBytes(budget.limit))
 })
 
-type View = 'text' | 'tree'
+type View = 'text' | 'tree' | 'query'
 
 /** 默认视图由元信息决定，只在打开时定一次：元信息之后刷新（写入之后）不把用户切走 */
 const view = ref<View>(props.meta?.defaultView === 'text' && !textBlocked.value ? 'text' : 'tree')
 const treeOpened = ref(false)
 const textOpened = ref(false)
+const queryOpened = ref(false)
 /** 文本视图整份写回过：树上的结构已经对不上，下次切回树时重读 */
 let treeStale = false
 
@@ -81,12 +90,13 @@ const viewOptions = computed(() => [
     title: textBlocked.value ?? undefined,
   },
   { value: 'tree', label: t.json.view.tree },
+  { value: 'query', label: t.json.view.query },
 ])
 
 const viewModel = computed({
   get: () => view.value,
   set: (value: string) => {
-    view.value = value === 'text' ? 'text' : 'tree'
+    view.value = value === 'text' || value === 'query' ? value : 'tree'
   },
 })
 
@@ -102,13 +112,22 @@ watch(
         treeStale = false
         void tree.load()
       }
-    } else {
+    } else if (current === 'text') {
       textOpened.value = true
       void textDoc.ensureLoaded()
+    } else {
+      // 查询不预先发任何命令：用户按了执行才查
+      queryOpened.value = true
     }
   },
   { immediate: true },
 )
+
+/** 树上「以此路径查询…」：切到查询视图，把这个节点的路径（文本来自后端）填进输入框，不自动执行 */
+function onQueryFrom(ref: JsonNodeRef) {
+  view.value = 'query'
+  void query.startFrom(ref)
+}
 
 /* ── 以文本编辑 ─────────────────────────────────────── */
 
@@ -146,12 +165,14 @@ function onSubtreeSaved(ref: JsonNodeRef) {
   ui.notify('ok', t.common.saved)
   void tree.refreshNode(ref)
   textDoc.markStale()
+  query.markStale()
   emit('changedInPlace')
 }
 
 /** 整份写回成功：树过时，元信息刷新 */
 function onRootSaved() {
   if (treeOpened.value) treeStale = true
+  query.markStale()
   emit('changedInPlace')
 }
 
@@ -168,6 +189,7 @@ const writeRequest = shallowRef<JsonWriteRequest | null>(null)
 /** 任何一处写成功之后：整份文本过时（有草稿时由文本视图如实提示），元信息刷新、预览页转正。 */
 function afterAnyWrite() {
   textDoc.markStale()
+  query.markStale()
   emit('changedInPlace')
 }
 
@@ -222,6 +244,7 @@ async function onRemove(ref: JsonNodeRef) {
     @edit-text="onEditText"
     @write="writeRequest = $event"
     @remove="onRemove"
+    @query="onQueryFrom"
   >
     <template #lead>
       <Seg v-model="viewModel" :options="viewOptions" />
@@ -240,6 +263,13 @@ async function onRemove(ref: JsonNodeRef) {
       <Seg v-model="viewModel" :options="viewOptions" />
     </template>
   </JsonTextView>
+
+  <!-- 查询只读，只读会话下照常可用 -->
+  <JsonQueryView v-if="queryOpened" v-show="view === 'query'" :query="query" :selection="tree.selection.value">
+    <template #lead>
+      <Seg v-model="viewModel" :options="viewOptions" />
+    </template>
+  </JsonQueryView>
 
   <JsonTextDialog
     v-if="editTarget"

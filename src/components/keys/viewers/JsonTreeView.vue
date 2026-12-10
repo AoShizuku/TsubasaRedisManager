@@ -29,6 +29,7 @@ const emit = defineEmits<{
   editText: [target: JsonEditTarget]
   write: [request: JsonWriteRequest]
   remove: [ref: JsonNodeRef]
+  query: [ref: JsonNodeRef]
 }>()
 
 defineSlots<{
@@ -153,6 +154,7 @@ const drawerEmptyText = computed(() => {
       @edit-text="emit('editText', $event)"
       @write="emit('write', $event)"
       @remove="emit('remove', $event)"
+      @query="emit('query', $event)"
     />
 
     <!-- 只读显示：抽屉本来就没有保存路径。截断契约照旧（totalBytes 非空即截断，抽屉写明并给「加载完整值」） -->

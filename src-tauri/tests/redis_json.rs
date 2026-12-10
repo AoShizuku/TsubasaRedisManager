@@ -21,8 +21,8 @@ use tsubasa_redis_manager_lib::services::connection::{
 };
 use tsubasa_redis_manager_lib::services::json::{
     add_field, delete_node, get_array_window, get_node, get_object_keys, get_object_window,
-    get_text, get_text_budget, insert_array_item, set_value, JsonArrayWindow, JsonEntry, JsonInput,
-    JsonObjectKeys, JsonSegment, JsonValue,
+    get_text, get_text_budget, insert_array_item, query, set_value, JsonArrayWindow, JsonEntry,
+    JsonInput, JsonObjectKeys, JsonSegment, JsonValue,
 };
 use tsubasa_redis_manager_lib::services::task::scan_and_annotate_one_page;
 use tsubasa_redis_manager_lib::services::values::{
@@ -1035,6 +1035,13 @@ async fn reader_reads_the_tree(admin: &Server, reader: &Server, key: &str) -> Re
         get_text_budget(state, id, key, &path)
             .await
             .map_err(|err| format!("budget of {path:?}: {err:?}"))?;
+    }
+    // JSONPath 查询
+    let found = query(state, id, key, "$.obj.a")
+        .await
+        .map_err(|err| format!("query: {err:?}"))?;
+    if found.text.as_deref() != Some("[1]") {
+        return Err(format!("query: {found:?}"));
     }
     // 只读会话的写入在后端就被拦下
     let before = admin.cli(&format!("JSON.GET {key} $.obj")).await?;
@@ -2507,6 +2514,127 @@ async fn field_names_are_deleted_and_added_at_the_right_field_or_refused() {
         let result = field_name_deletes_and_adds(&server, &key).await;
         let cleanup = delete_keys(&server.state, &server.id, &[&key]).await;
         let flavor = server.flavor;
+        server.close().await;
+        if let Err(err) = result {
+            failures.push(format!("{flavor:?}: {err}"));
+        }
+        if let Err(err) = cleanup {
+            failures.push(format!("{flavor:?}: cleanup failed: {err:?}"));
+        }
+    }
+    report(failures);
+}
+
+/* ── 查询（doc/backend/json.md「查询」）────────────────── */
+
+async fn queries(server: &Server, reader: &Server, prefix: &str) -> Result<(), String> {
+    let (state, id) = (&server.state, server.id.as_str());
+    let key = format!("{prefix}doc");
+    let big = format!("{prefix}big");
+    server
+        .json_set(
+            &key,
+            b"$",
+            br#"{"a":{"x":1},"b":[{"x":2},{"x":"three"}],"n":1.0}"#,
+        )
+        .await?;
+
+    // 服务端原文：与直接发同一条 JSON.GET 逐字节一致；只读会话同样能查
+    for path in ["$.a", "$..x", "$.b[*].x", ".a", ".", "$", "$.nope", "$.n"] {
+        let expected = raw_get(server, &key, path).await?;
+        for session in [server, reader] {
+            let text = query(&session.state, &session.id, &key, path)
+                .await
+                .map_err(|err| format!("{path}: {err:?}"))?;
+            if text.text.as_deref().map(str::as_bytes) != Some(expected.as_slice())
+                || text.total_bytes.is_some()
+            {
+                return Err(format!(
+                    "{path}: {text:?}, server says {}",
+                    String::from_utf8_lossy(&expected)
+                ));
+            }
+        }
+    }
+    // 服务端拒绝：原文进 detail
+    for path in ["$[", ".nope"] {
+        match query(state, id, &key, path).await {
+            Err(err) if code_of(&err) == "redis.command_failed" => {
+                if err.payload().detail.is_none_or(|detail| detail.is_empty()) {
+                    return Err(format!("{path}: no detail"));
+                }
+            }
+            other => return Err(format!("{path}: {other:?}")),
+        }
+    }
+    // 空串各家意思不同（RedisJSON 语法错误，别家整份文档）：不发
+    expect_code(
+        "empty",
+        query(state, id, &key, "").await,
+        "redis.invalid_command",
+    )?;
+
+    // 大结果：截断，带回总字节数
+    let huge = "h".repeat(9 * 1024 * 1024);
+    server
+        .json_set(&big, b"$", format!(r#"{{"big":"{huge}"}}"#).as_bytes())
+        .await?;
+    let total = raw_get(server, &big, "$.big").await?.len() as u64;
+    let text = query(state, id, &big, "$.big")
+        .await
+        .map_err(|err| format!("big: {err:?}"))?;
+    if text.total_bytes != Some(total)
+        || text.text.as_ref().map(String::len) != Some(8 * 1024 * 1024)
+    {
+        return Err(format!(
+            "big: total {:?} (server {total}), text {:?} bytes",
+            text.total_bytes,
+            text.text.as_ref().map(String::len)
+        ));
+    }
+
+    // 非 UTF-8 的字符串（只有 valkey-json 收）：base64
+    if server.flavor == Flavor::ValkeyBundle {
+        let mut set = redis::cmd("JSON.SET");
+        set.arg(&big).arg("$").arg(&b"{\"bin\":\"a\xff\xfeb\"}"[..]);
+        server.raw(set).await?;
+        let expected = raw_get(server, &big, "$.bin").await?;
+        let text = query(state, id, &big, "$.bin")
+            .await
+            .map_err(|err| format!("bin: {err:?}"))?;
+        if text.text.is_some() || text.base64 != Some(b64(&expected)) {
+            return Err(format!("bin: {text:?}"));
+        }
+    }
+
+    // key 被换成 STRING、被删
+    for (what, line) in [
+        ("replaced by a string", format!("SET {key} plain")),
+        ("deleted", format!("DEL {key}")),
+    ] {
+        server.cli(&line).await?;
+        expect_code(
+            what,
+            query(state, id, &key, "$.a").await,
+            "redis.json_key_changed",
+        )?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[serial]
+#[ignore = "requires the e2e.ps1 server matrix"]
+async fn queries_return_the_server_text() {
+    let mut failures = Vec::new();
+    for flavor in Flavor::ALL {
+        let server = Server::open(flavor, false).await;
+        let reader = Server::open(flavor, true).await;
+        let prefix = format!("json:e2e:query:{}:", uuid::Uuid::new_v4());
+        let result = queries(&server, &reader, &prefix).await;
+        let doomed = [format!("{prefix}doc"), format!("{prefix}big")];
+        let cleanup = delete_keys(&server.state, &server.id, &doomed).await;
+        reader.close().await;
         server.close().await;
         if let Err(err) = result {
             failures.push(format!("{flavor:?}: {err}"));

@@ -1278,6 +1278,56 @@ fn read_text(cell: Option<&redis::Value>) -> AppResult<Option<Vec<u8>>> {
     }
 }
 
+/* ── 查询 ─────────────────────────────────────────────── */
+
+/// 用户手输的 JSONPath 查询：`JSON.GET key <jsonPath>`，路径**原样**作为一个参数发出，不改写、不拦截——
+/// 和 `json_path` 拼的路径是两回事，同 `escapeGlob`「程序拼的转义，用户输的原样」。
+///
+/// 结果就是服务端回的原文，不解析、不重排：`$` 开头的路径回「每个匹配一项」的数组，旧式路径（`.a`）回值本身。
+/// RedisJSON 不返回每个匹配项的路径，结果对不回树上的节点，所以只读；它是一份展示用的文本，超过 `FULL_VALUE_LIMIT`
+/// 就截断（`totalBytes` 非空），非 UTF-8 给 base64。同「加载完整值」，上限只保护 IPC、不保护网络。
+///
+/// 空串不发：它在 RedisJSON 上是语法错误，在 valkey-json 与 Dragonfly 上却是整份文档，各家意思不同，报 `redis.invalid_command`。
+/// 服务端以错误拒绝（语法错误、旧式路径不存在……）报 `redis.command_failed`，`detail` 是服务端原文。
+pub async fn query(
+    state: &AppState,
+    connection_id: &str,
+    key: impl AsRef<[u8]>,
+    json_path: &str,
+) -> AppResult<RedisText> {
+    let key = key.as_ref();
+    check_query(json_path)?;
+    let runtime = session_runtime(state, connection_id).await?;
+    let mut executor = runtime.executor.lock().await;
+    let mut batch = Batch::new(key);
+    batch.push("JSON.GET", key, Some(json_path.as_bytes()));
+    let reply = batch.send(&mut executor, key).await?;
+    query_result(reply.get(1))
+}
+
+fn check_query(json_path: &str) -> AppResult<()> {
+    if json_path.is_empty() {
+        return Err(AppError::InvalidCommand(
+            "The JSONPath query is empty".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// 查询那一格 → 展示用的文本。服务端的错误原样进 `detail`（权限拒绝照常是 `PermissionDenied`）；
+/// nil 是 key 在 `TYPE key` 之后没了。
+fn query_result(cell: Option<&redis::Value>) -> AppResult<RedisText> {
+    match cell {
+        Some(redis::Value::ServerError(error)) => {
+            Err(AppError::from_server_error("JSON.GET", error))
+        }
+        None | Some(redis::Value::Nil) => Err(fault(ErrorCode::JsonKeyChanged)),
+        Some(reply) => optional_bytes(Some(reply))
+            .map(|bytes| text_from_bytes_limited(&bytes, FULL_VALUE_LIMIT))
+            .ok_or_else(|| unexpected("JSON.GET", reply)),
+    }
+}
+
 /* ── 写 ───────────────────────────────────────────────── */
 
 /// 根路径整份写回。**一律走这段脚本，不按实现区分**：valkey-json 与 Dragonfly 的根路径 `JSON.SET` 会清掉 key 的 TTL，
@@ -2757,6 +2807,50 @@ mod tests {
         for name in ["plain", "a.b", "@type", "中文", "", "it's", "x\\y"] {
             assert!(creatable(name.as_bytes()), "{name:?}");
         }
+    }
+
+    /* 查询 */
+
+    #[test]
+    fn query_results_are_the_server_text_truncated_for_ipc() {
+        // 多处匹配、旧式路径：原文照给，不解析
+        for reply in [r#"[1,2,"three"]"#, r#"{"x":1}"#, "[]", "1.0"] {
+            let text = query_result(Some(&bulk(reply))).unwrap();
+            assert_eq!(text.text.as_deref(), Some(reply));
+            assert_eq!(text.total_bytes, None);
+        }
+        // 非 UTF-8（valkey-json）：base64
+        let text = query_result(Some(&Value::BulkString(b"[\"a\xffb\"]".to_vec()))).unwrap();
+        assert_eq!(text.text, None);
+        assert!(text.base64.is_some());
+        // 超过上限：截断，带回总字节数
+        let big = format!("[\"{}\"]", "x".repeat(FULL_VALUE_LIMIT));
+        let text = query_result(Some(&bulk(&big))).unwrap();
+        assert_eq!(text.total_bytes, Some(big.len() as u64));
+        assert_eq!(text.text.map(|text| text.len()), Some(FULL_VALUE_LIMIT));
+    }
+
+    #[test]
+    fn query_errors_carry_the_server_text() {
+        let payload = query_result(Some(&error("ERR syntax error")))
+            .unwrap_err()
+            .payload();
+        assert_eq!(payload.code, "redis.command_failed");
+        assert!(payload.detail.unwrap().contains("syntax error"));
+        assert!(matches!(
+            query_result(Some(&error(
+                "NOPERM User reader has no permissions to run the 'json.get' command"
+            ))),
+            Err(AppError::PermissionDenied { .. })
+        ));
+        assert_eq!(
+            code(query_result(Some(&Value::Nil))),
+            "redis.json_key_changed"
+        );
+        // 空串各家意思不同，不发；只有空白的照样发（那是用户写的）
+        assert_eq!(code(check_query("")), "redis.invalid_command");
+        assert!(check_query(" ").is_ok());
+        assert!(check_query(".").is_ok());
     }
 
     #[test]

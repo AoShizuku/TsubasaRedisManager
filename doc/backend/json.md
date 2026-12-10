@@ -1,9 +1,9 @@
 # JSON
 
-覆盖：`src-tauri/src/services/json.rs`、`src-tauri/src/services/json_input.rs`、`src-tauri/src/services/values.rs`（`ValueRef::Json`）、`src-tauri/src/models.rs`（`JsonMeta::new`、`JsonTextBudget`）、`src-tauri/src/commands/redis.rs`（`redis_json_*`）、`src-tauri/tests/redis_json.rs`（树、文本视图与写回）
+覆盖：`src-tauri/src/services/json.rs`、`src-tauri/src/services/json_input.rs`、`src-tauri/src/services/values.rs`（`ValueRef::Json`）、`src-tauri/src/models.rs`（`JsonMeta::new`、`JsonTextBudget`）、`src-tauri/src/commands/redis.rs`（`redis_json_*`）、`src-tauri/tests/redis_json.rs`（树、文本视图、写与查询）
 
 JSON key 的 `TYPE` 是 `ReJSON-RL`，类型 id 是 `json`；类型识别与元信息头见 [ipc-contract](ipc-contract.md)「类型识别」。
-这里是查看器的读写路径：树、文本视图与写回。它有自己的分页语义——定位符是**路径**，对象按字段名、数组按下标——
+这里是查看器的读写路径：树、文本视图与写回、JSONPath 查询。它有自己的分页语义——定位符是**路径**，对象按字段名、数组按下标——
 和别的五种类型都不一样（[ipc-contract](ipc-contract.md)「参数形状按分页语义」）。
 
 四种服务端的路径方言、回复形状、对 ACL 的归类都不一样。下面每一条都是对着真服务端测出来的，
@@ -387,6 +387,40 @@ e2e（`tests/redis_json.rs`）：四种写之后 TTL 都在；新增与插入的
 上面每一种「没写进去」判成对的 code，文档不变；只读会话的写在后端就被拦下（服务端的 `JSON.SET` / `ARRINSERT` / `ARRAPPEND` / `DEL`
 调用次数不变）；字段名矩阵逐个删除再新增，整份比对，只动了目标字段，否则是看得出来的拒绝。
 
+## 查询
+
+`redis_json_query(jsonPath)`：用户手输的 JSONPath，原样发 `JSON.GET key <jsonPath>`（`json::query`），一批两格：`TYPE key`，再是这条 `GET`。
+
+- **用户输的原样发，不改写、不拦截**：不套「路径」里的拼法，也不挡首尾空白之类的名字——那些规则管的是程序拼的路径，
+  同 `escapeGlob`「程序拼的转义，用户输的原样」。**不保证跨实现语义一致**：同一条路径在四家上可能意思不同（见下表与「路径方言」：
+  转义在 Stack 7.2 上读写解释不一致，Dragonfly 修剪首尾空白，valkey-json 的双引号串按 JSON 解释……）。
+- **结果就是服务端的原文**，不解析、不重排：`$` 开头的路径回「每个匹配一项」的数组，旧式路径（`.a`）回值本身。
+  RedisJSON 不返回每个匹配项的路径，结果对不回树上的节点，所以**只读**，前端在只读的编辑器里显示。
+- 是展示用的文本，超过 `FULL_VALUE_LIMIT` 就截断（`totalBytes` 非空），非 UTF-8 给 base64。同「加载完整值」，上限只保护 IPC、不保护网络，
+  `GET` 照样把整个结果搬回来。
+- `TYPE key` 不是 JSON 报 `redis.json_key_changed`；服务端以错误拒绝（语法错误、旧式路径不存在……）报 `redis.command_failed`，
+  `detail` 是服务端原文。
+- **空串不发**，报 `redis.invalid_command`：它在 RedisJSON 上是语法错误，在 valkey-json 与 Dragonfly 上却是整份文档，各家意思不同。
+  只有空白的照样发，那是用户写的。
+- 走 `session_runtime`：查询是读，只读会话与只读 ACL 用户都能用。集群下 `PipelineTarget::Key`。
+
+各家的回复（RESP2，文档 `{"a":{"x":1},"b":[{"x":2},{"x":"three"}],"n":1.0}`）：
+
+| 路径 | Redis 8.12 / Stack 7.2 | valkey-json | Dragonfly |
+|---|---|---|---|
+| `$.a` | `[{"x":1}]` | 同左 | 同左 |
+| `$..x`（多处匹配） | `[1,2,"three"]` | 同左 | 同左 |
+| `.a`、`.`（旧式） | 值本身：`{"x":1}`、整份文档 | 同左 | 同左 |
+| `$.nope` | `[]` | `[]` | `[]` |
+| `.nope` | `ERR Path … does not exist` | `NONEXISTENT JSON path does not exist` | `ERR invalid JSON path` |
+| `$[`（语法错误） | 解析器的报错，带位置 | `SYNTAXERR Expression token cannot be empty` | `ERR syntax error` |
+| `..` | 语法错误 | **整份文档** | `ERR syntax error` |
+| 空串 | 语法错误 | **整份文档** | **整份文档** |
+
+e2e（`tests/redis_json.rs`）：`$.a`、`$..x`、`$.b[*].x`、`.a`、`.`、`$`、`$.nope` 的结果与直接发同一条 `JSON.GET` 逐字节一致，
+可写会话、只读会话、只读 ACL 用户都能查；语法错误与旧式路径不存在报 `command_failed` 带原文；9 MiB 的结果截断并带 `totalBytes`；
+valkey-json 上的非 UTF-8 结果给 base64；key 被换成 STRING、被删报 `json_key_changed`；空串报 `invalid_command`。
+
 ## 错误
 
 code 在 `error_codes.rs`，`ipc.ts` 的 `ErrorArgsByCode` 镜像：
@@ -418,7 +452,10 @@ code 在 `error_codes.rs`，`ipc.ts` 的 `ErrorArgsByCode` 镜像：
   服务端以错误拒绝的，由回复判断。「路径」里拼不得的名字是例外：那里服务端不拒绝，而是读错写错，回复不能当证据。
 - **在路径里转义**（`\'`、`\\`），或者换引号、换写法去「救」拼不得的名字。转义在 Stack 7.2 上读写解释不一致（「路径方言」），
   按实现选写法就是第二份拼接规则。这类节点走「无法按路径访问」，经父节点的文本读写。
-- **多路径 `JSON.GET`。** 回复是以路径为键的对象，各家的键序不一样，还多一层解析；分开发 pipeline 就够了。
+- **多路径 `JSON.GET`**（读路径与查询都不支持）。回复是以路径为键的对象，各家的键序不一样（实测 Redis 8 回 `{"$.n":…,"$.a":…}`，
+  别家按参数顺序），还多一层解析；分开发 pipeline 就够了。
+- **把查询结果对回树上的节点，或在结果上编辑。** RedisJSON 不返回每个匹配项的路径，对回去只能靠猜；查询结果只读。
+- **改写或拦截用户手输的 JSONPath**（套「路径」的拼法、挡首尾空白）。那些规则管程序拼的路径；用户写什么就发什么，各家怎么解释见「查询」。
 - **为不支持切片的服务端准备逐下标的退路。** 四家都支持 `P[a:b]`；不支持的服务端会以错误拒绝切片，
   报 `redis.command_failed`（`detail` 是服务端原文），不会静默读空。没有服务端能验证的退路不写。
 - **按实现判断根路径写回保不保留 TTL**（只在 valkey-json 与 Dragonfly 上走脚本）。脚本在每家上都对，判断只会多一份要维护的登记，

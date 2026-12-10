@@ -5,15 +5,15 @@ import type { EditorHandle } from '@/lib/monaco'
 import { loadMonaco } from '@/lib/monacoLoader'
 import { useSettingsStore } from '@/stores/settings'
 import { t } from '@/i18n'
-import type { JsonTextDoc } from './useJsonTextDoc'
+import type { JsonEditorSource } from './useJsonTextDoc'
 
 /**
- * JSON 文本的 Monaco 编辑器。内容、草稿、保存都在 `useJsonTextDoc`；这里只管编辑器本身，
+ * JSON 文本的 Monaco 编辑器（文本视图、「以文本编辑」、查询结果共用）。内容、草稿、保存都在 `useJsonTextDoc`；这里只管编辑器本身，
  * 按 doc 的计数器整份换内容、选中一段、标错误、格式化。
  *
  * Monaco 按需动态加载（`lib/monacoLoader.ts`），加载期间用静态回退视图先把文本摆出来，同 `StringViewer`。
  */
-const props = defineProps<{ doc: JsonTextDoc; readOnly: boolean }>()
+const props = defineProps<{ doc: JsonEditorSource; readOnly: boolean }>()
 
 const settings = useSettingsStore()
 

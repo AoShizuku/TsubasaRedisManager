@@ -1,9 +1,9 @@
 # JSON 查看器
 
-覆盖：`src/components/keys/viewers/JsonViewer.vue`、`src/components/keys/viewers/JsonTreeView.vue`、`src/components/keys/viewers/JsonTree.vue`、`src/components/keys/viewers/JsonCrumbs.vue`、`src/components/keys/viewers/useJsonTree.ts`、`src/components/keys/viewers/JsonTextView.vue`、`src/components/keys/viewers/JsonTextDialog.vue`、`src/components/keys/viewers/JsonTextEditor.vue`、`src/components/keys/viewers/useJsonTextDoc.ts`、`src/components/keys/viewers/JsonWriteDialog.vue`、`src/components/keys/viewers/useJsonWriteForm.ts`、`src/lib/jsonTree.ts`、`src/lib/jsonText.ts`、`src/lib/jsonWrite.ts`、`src/lib/virtualScroll.ts`、`src/lib/monaco.ts`（`select`、`setMarker`）、`src/styles/json.css`、`src/i18n/*/json.ts`、`src/components/keys/KeyTab.vue`（`json` 的分发）、`src/components/keys/viewers/ValueDrawer.vue`（`emptyText`、`actions` 插槽、取回 0 字节时的说法）、`src/components/ui/Dlg.vue`（`fixedLayers`）
+覆盖：`src/components/keys/viewers/JsonViewer.vue`、`src/components/keys/viewers/JsonTreeView.vue`、`src/components/keys/viewers/JsonTree.vue`、`src/components/keys/viewers/JsonCrumbs.vue`、`src/components/keys/viewers/useJsonTree.ts`、`src/components/keys/viewers/JsonTextView.vue`、`src/components/keys/viewers/JsonTextDialog.vue`、`src/components/keys/viewers/JsonTextEditor.vue`、`src/components/keys/viewers/useJsonTextDoc.ts`、`src/components/keys/viewers/JsonWriteDialog.vue`、`src/components/keys/viewers/useJsonWriteForm.ts`、`src/components/keys/viewers/JsonQueryView.vue`、`src/components/keys/viewers/useJsonQuery.ts`、`src/lib/jsonTree.ts`、`src/lib/jsonText.ts`、`src/lib/jsonWrite.ts`、`src/lib/virtualScroll.ts`、`src/lib/monaco.ts`（`select`、`setMarker`）、`src/styles/json.css`、`src/i18n/*/json.ts`、`src/components/keys/KeyTab.vue`（`json` 的分发）、`src/components/keys/viewers/ValueDrawer.vue`（`emptyText`、`actions` 插槽、取回 0 字节时的说法）、`src/components/ui/Dlg.vue`（`fixedLayers`）
 
 JSON key 有两种视图：**文本**（整份文档的 JSON 文本，可以整份写回）与**树**（按节点懒加载，滚得动 100 万项的数组）。
-树上任意节点都可以「以文本编辑」，也可以按节点修改值、新增字段、插入元素、删除。读写路径、路径方言、每一格的结论、宽对象的门槛、写入的校验都在后端，
+树上任意节点都可以「以文本编辑」，也可以按节点修改值、新增字段、插入元素、删除。另有只读的 JSONPath **查询**。读写路径、路径方言、每一格的结论、宽对象的门槛、写入的校验都在后端，
 见 [backend/json](../backend/json.md)；这里是前端怎么把它们摆出来。
 
 写入口在只读会话下置灰或换成只读的说法（「以文本查看」），只读依据只认会话，
@@ -11,8 +11,9 @@ JSON key 有两种视图：**文本**（整份文档的 JSON 文本，可以整�
 
 ## 两种视图
 
-工具条最左边是「文本 / 树」切换。两个视图的状态都由 `JsonViewer` 持有，视图第一次打开时才读，之后用 `v-show` 切换：
-树的展开、选中、滚动位置，文本的草稿，来回切都还在。**视图切换本身从不丢东西，所以不需要确认。**
+工具条最左边是「文本 / 树 / 查询」切换（查询见「查询」）。各视图的状态都由 `JsonViewer` 持有，视图第一次打开时才读或挂载，
+之后用 `v-show` 切换：树的展开、选中、滚动位置，文本的草稿，查询的输入与结果，来回切都还在。
+**视图切换本身从不丢东西，所以不需要确认。**
 
 ### 草稿在哪里会丢
 
@@ -177,7 +178,7 @@ JSON key 有两种视图：**文本**（整份文档的 JSON 文本，可以整�
   （容器还在，那一格没了）。沿路径逐段核对。折叠时当前节点在被折叠的子树里，就移到被折叠的节点上。
   否则面包屑指着一个树上找不到的节点，抽屉也永远「正在读取」。
 - 面包屑放不下时，当前节点那一段不收缩（太长的名字仍按自身的最大宽度截），先缩、先截的是靠根的各段。
-- 右键菜单整棵树一个，右键落在哪一行在捕获阶段先记下（同 Key 树的分段命中）：「复制路径」「刷新此节点」「以文本编辑…」
+- 右键菜单整棵树一个，右键落在哪一行在捕获阶段先记下（同 Key 树的分段命中）：「复制路径」「刷新此节点」「以此路径查询…」「以文本编辑…」
   （只读会话下叫「以文本查看…」），再往下是写入口，见「写」。
 
 ## 值抽屉
@@ -321,6 +322,27 @@ Monaco 按需动态加载，加载期间先用静态回退视图把文本摆出�
 - **父节点也打不开**（预检超限，或取回后 `redis.json_text_too_large`）：如实说这个字段在这个服务端上访问不到，而不只是「太大」——
   它没有别的路可走。
 
+## 查询
+
+第三个视图「查询」：输入 JSONPath，按 Enter 或「执行」，结果在只读的 Monaco 里显示（`JsonQueryView` + `useJsonQuery`，
+编辑器与文本视图是同一个 `JsonTextEditor`，按需加载）。放成单独的视图而不是树下面的面板：查询与树、文本视图互不打扰，
+切过去再回来，树的展开、文本的草稿、查询的输入与结果都在。只读会话下照常可用。
+
+- **路径原样发送**：`queryJson` 把输入框里的原文发成 `JSON.GET key <path>`，前端不解析、不补全、不转义、不修剪——
+  程序拼的路径一律来自后端，用户输的原样（同 `escapeGlob`「程序拼的转义，用户输的原样」）。只有全是空白时不发。
+- **起点**：查询视图的「用选中节点的路径」、树的右键菜单「以此路径查询…」把节点的路径填进输入框，文本来自 `jsonDisplayPath`；
+  填完不自动执行，用户可以随意改。
+- **结果只读**：RedisJSON 不返回每个匹配项的路径，结果对不回树上的节点，所以不能在这里改，也不和树联动。
+  `$` 开头的路径回所有匹配值组成的数组，旧式路径回值本身；照服务端原文显示。
+- **排版与截断**：没截断时按「打开时格式化」设置用 `prettyJson` 排版（只动空白、不 `JSON.parse`，同文本视图）；
+  超过上限后端截断（`totalBytes` 非空），截断的 JSON 不是合法 JSON，不排版，写明「取回了前 N / 共 M」。
+  这是一份展示用的文本，不会写回，所以截断可以接受——和文本视图「超限就整份拒绝」不同。
+- 含非 UTF-8 的结果同文本视图：按 UTF-8 显示、非法字节成了 U+FFFD，写明。
+- 结果上方标着它是哪条路径查出来的：输入框之后再改，结果不会被误认成新路径的。文档在这之后写过（任何一处写成功），
+  结果标成过时，重新执行就是最新的。
+- **错误**：语法错误等是 `redis.command_failed`，照写句子与服务端原文（`AppFault.text`）；`redis.json_key_changed` 发 `vanished`。
+  连着执行几次，只认最后一次：先发的后到就丢掉。
+
 ## 排版不依赖服务端
 
 文本的排版一律是前端的 `prettyJson`（打开时）与 Monaco 的格式化器（按钮），不用 `JSON.GET … INDENT / NEWLINE / SPACE`：
@@ -354,3 +376,6 @@ Monaco 按需动态加载，加载期间先用静态回退视图把文本摆出�
 - **多处匹配的写入**（一条 JSONPath 一次改多处）：结果对不回树上的节点，用户看不到自己改了什么。
 - **前端校验写入的 JSON。** 校验只在后端一处（单个值、重复键、行列），前端再做一份只会两边说法不一。
 - **新增字段后在本地把名字插进名单。** 新字段排在哪由服务端定（插入序或字典序），前端猜就是第二份规则；重取名单。
+- **把查询结果对回树上的节点。** RedisJSON 不返回每个匹配项的路径，按值去猜哪一项是哪个节点会猜错（同样的值可以出现很多次）。
+- **编辑查询结果。** 结果对不回节点，写回去就不知道写到了哪里；多处匹配的写入同样不做（见上）。
+- **前端解析、补全或改写 JSONPath。** 用户输的原样发送，各家的方言由服务端自己认；前端再解析一遍就是第二份方言。

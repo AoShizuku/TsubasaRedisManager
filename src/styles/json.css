@@ -83,5 +83,15 @@
 .jwrite-text { min-height: 140px; font-size: var(--fs-data); }
 .jwrite-hint { font-size: var(--fs-11); color: var(--fg-4); }
 
+/* ── 查询视图 ─────────────────────────────────────────── */
+.jquery-input { max-width: 520px; }
+/* 结果上方的一行：这份结果是哪条路径查出来的、多大 */
+.jquery-result { flex: none; display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 14px;
+                 border-bottom: 1px solid var(--bd); font-size: var(--fs-11); }
+.jquery-path { font-family: var(--ff-mono-user); font-size: var(--fs-data); color: var(--fg);
+               min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jquery-result .num { font-variant-numeric: tabular-nums; }
+.jquery-hint { max-width: 520px; text-align: center; }
+
 /* 根节点读不出来时的原因：外部原文可能很长 */
 .json-load-error { max-width: 520px; text-align: center; overflow-wrap: anywhere; }

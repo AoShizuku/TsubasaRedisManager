@@ -60,6 +60,7 @@ export default {
   view: {
     text: '文本',
     tree: '树',
+    query: '查询',
     /** 根的估计大小超过以文本打开的上限：「文本」置灰的原因 */
     textBlocked: (memory: string, limit: string) => `文档约 ${memory}，超过以文本打开的上限 ${limit}，请在树里查看`,
     textUnavailable: (reason: string) => `「文本」不可用：${reason}`,
@@ -156,6 +157,26 @@ export default {
     /** 字符串里有回车符：文本框会把它换成换行 */
     crString: '这个字符串里有回车符（\\r），文本框会把它换成换行、保存就丢了。已改用 JSON 写法，回车符写成 \\r。',
     crPasted: '粘贴的内容里有回车符（\\r），文本框已把它换成换行。要保留回车符，请改用 JSON 写法写成 \\r。',
+  },
+
+  /** JSONPath 查询（只读）。JSONPath 不翻译 */
+  query: {
+    placeholder: 'JSONPath，例如 $..price',
+    run: '执行',
+    useSelection: '用选中节点的路径',
+    useSelectionTitle: '把树上选中节点的路径填进输入框，可以接着改',
+    /** 树的右键菜单 */
+    menu: '以此路径查询…',
+    hint: '输入 JSONPath，按 Enter 执行。路径原样发给服务端：以 $ 开头的路径回所有匹配值组成的数组，旧式路径（如 .a）回值本身。',
+    readonlyNote: '查询结果只读：服务端不返回每个匹配项的路径，结果对不回树上的节点。',
+    /** 结果上方：这份结果是哪条路径查出来的（路径另起等宽显示） */
+    result: '结果',
+    failed: '查询失败',
+    pathFailed: '取路径失败',
+    truncated: (shown: string, total: string) =>
+      `结果太大，只取回了前 ${shown}（共 ${total}）。截断的 JSON 不是合法的 JSON，所以没有排版。`,
+    binary: '结果里有不是 UTF-8 的字符串，显示时换成了 �。',
+    stale: '这份结果是在文档改动之前查的，重新执行可以看到最新的结果。',
   },
 
   /** 值抽屉 */

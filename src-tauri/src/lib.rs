@@ -74,6 +74,7 @@ pub fn run() {
             commands::redis::redis_json_add_field,
             commands::redis::redis_json_array_insert,
             commands::redis::redis_json_delete,
+            commands::redis::redis_json_query,
             commands::redis::redis_get_hll_count,
             commands::redis::redis_inspect_hll,
             commands::redis::redis_add_hll_elements,

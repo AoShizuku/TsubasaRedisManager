@@ -439,6 +439,15 @@ export function deleteJsonNode(connectionId: string, key: KeyId, path: JsonSegme
   return call('redis_json_delete', { connectionId, keyBase64: keyIdBase64(key), path })
 }
 
+/**
+ * JSONPath 查询：用户手输的路径**原样**发 `JSON.GET key <path>`（同 `escapeGlob`「程序拼的转义，用户输的原样」）。
+ * RedisJSON 不返回每个匹配项的路径，结果对不回树上的节点，所以只读；它是一份展示用的文本，
+ * 超过上限就截断（`totalBytes` 非空）。语法错误等走 `redis.command_failed`，`detail` 是服务端原文。
+ */
+export function queryJson(connectionId: string, key: KeyId, jsonPath: string): Promise<RedisText> {
+  return call('redis_json_query', { connectionId, keyBase64: keyIdBase64(key), jsonPath })
+}
+
 /** 面包屑与「复制路径」的路径文本：名字是 ASCII 标识符写 `.name`，否则写 `['…']`。不连服务端。 */
 export function jsonDisplayPath(path: JsonSegment[]): Promise<string> {
   return call('redis_json_display_path', { path })

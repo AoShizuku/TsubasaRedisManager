@@ -49,6 +49,7 @@ const json: Messages['json'] = {
   view: {
     text: 'Text',
     tree: 'Tree',
+    query: 'Query',
     textBlocked: (memory, limit) =>
       `The document is about ${memory}, over the ${limit} limit for opening as text; browse it in the tree instead`,
     textUnavailable: (reason) => `"Text" is unavailable: ${reason}`,
@@ -145,6 +146,24 @@ const json: Messages['json'] = {
       "This string contains carriage returns (\\r), which the text box would turn into line breaks and lose on save. Switched to JSON, where they're written as \\r.",
     crPasted:
       "The pasted text contained carriage returns (\\r), which the text box turned into line breaks. To keep them, use JSON and write them as \\r.",
+  },
+
+  query: {
+    placeholder: 'JSONPath, e.g. $..price',
+    run: 'Run',
+    useSelection: 'Use selected path',
+    useSelectionTitle: 'Fill in the path of the node selected in the tree; you can keep editing it',
+    menu: 'Query from this path…',
+    hint: 'Type a JSONPath and press Enter. The path is sent to the server as typed: paths starting with $ return an array of all matches, legacy paths (like .a) return the value itself.',
+    readonlyNote:
+      "Query results are read-only: the server doesn't return the path of each match, so results can't be mapped back to nodes in the tree.",
+    result: 'Result',
+    failed: 'Query failed',
+    pathFailed: "Couldn't get the path",
+    truncated: (shown, total) =>
+      `The result is too large; only the first ${shown} of ${total} was fetched. Truncated JSON isn't valid JSON, so it isn't formatted.`,
+    binary: "The result has strings that aren't UTF-8; they're shown as �.",
+    stale: 'This result was fetched before the document changed; run the query again to see the latest.',
   },
 
   drawer: {

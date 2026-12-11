@@ -1556,7 +1556,7 @@ async fn run_batch_delete_task(run: BatchDeleteRun) {
     }
 
     let notice = batch_delete_completed_notice(progress, dry_run);
-    if let Ok(snapshot) = mark_batch_delete_completed(&state, &task_id, notice).await {
+    if let Ok(snapshot) = mark_task_completed_with_notice(&state, &task_id, notice).await {
         emit_task_event(&sink, progress_event(&snapshot, vec![]));
     }
 }
@@ -1657,7 +1657,7 @@ async fn run_batch_ttl_task(run: BatchTtlRun) {
     }
 
     let notice = batch_ttl_completed_notice(progress, dry_run);
-    if let Ok(snapshot) = mark_batch_ttl_completed(&state, &task_id, notice).await {
+    if let Ok(snapshot) = mark_task_completed_with_notice(&state, &task_id, notice).await {
         emit_task_event(&sink, progress_event(&snapshot, vec![]));
     }
 }
@@ -2508,7 +2508,7 @@ async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
     }
 
     if max_results == 0 {
-        if let Ok(snapshot) = mark_memory_analysis_completed(&state, &task_id).await {
+        if let Ok(snapshot) = mark_task_completed_with_notice(&state, &task_id, None).await {
             emit_task_event(&sink, progress_event(&snapshot, vec![]));
         }
         return;
@@ -2592,7 +2592,7 @@ async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
 
         cursor = next_cursor;
         if cursor == "0" || emitted >= max_results {
-            if let Ok(snapshot) = mark_memory_analysis_completed(&state, &task_id).await {
+            if let Ok(snapshot) = mark_task_completed_with_notice(&state, &task_id, None).await {
                 emit_task_event(&sink, progress_event(&snapshot, vec![]));
             }
             return;
@@ -2929,59 +2929,12 @@ pub async fn mark_task_completed(state: &AppState, task_id: &str) -> AppResult<T
     Ok(snapshot(record))
 }
 
-/// 批量删除完成。摘要只有试算才有 —— 见 `batch_delete_completed_notice`。
-async fn mark_batch_delete_completed(
-    state: &AppState,
-    task_id: &str,
-    notice: Option<TaskNotice>,
-) -> AppResult<TaskStatusSnapshot> {
-    let mut tasks = state.tasks.lock().await;
-    let record = tasks
-        .get_mut(task_id)
-        .ok_or_else(|| AppError::TaskNotFound(task_id.into()))?;
-    if record.status != TaskStatus::Failed {
-        record.status = TaskStatus::Completed;
-        record.notice = notice;
-    }
-    Ok(snapshot(record))
-}
-
-async fn mark_memory_analysis_completed(
-    state: &AppState,
-    task_id: &str,
-) -> AppResult<TaskStatusSnapshot> {
-    let mut tasks = state.tasks.lock().await;
-    let record = tasks
-        .get_mut(task_id)
-        .ok_or_else(|| AppError::TaskNotFound(task_id.into()))?;
-    if record.status != TaskStatus::Failed {
-        record.status = TaskStatus::Completed;
-    }
-    Ok(snapshot(record))
-}
-
-/// 导出 / 导入完成，带摘要。与 `mark_batch_delete_completed` 同一规则：
-/// 失败不被覆盖；取消晚于最后一批到达时以完成为准 —— 活已经干完了，
-/// 文件已经改名落地，状态得对得上磁盘。
+/// 活干完了：除非已经失败，一律置完成、带上完成摘要（可以为空）。
+///
+/// 取消晚于最后一批到达时以完成为准——活已经干完了，状态要对得上库里与磁盘上
+/// （导出的文件已经改名落地）。批量删除、批量 TTL、导入导出、位图计数、内存分析用。
+/// 与 `mark_task_completed` 不同：那边终态（包括取消）不被覆盖，扫描、Monitor、订阅用。
 async fn mark_task_completed_with_notice(
-    state: &AppState,
-    task_id: &str,
-    notice: Option<TaskNotice>,
-) -> AppResult<TaskStatusSnapshot> {
-    let mut tasks = state.tasks.lock().await;
-    let record = tasks
-        .get_mut(task_id)
-        .ok_or_else(|| AppError::TaskNotFound(task_id.into()))?;
-    if record.status != TaskStatus::Failed {
-        record.status = TaskStatus::Completed;
-        record.notice = notice;
-    }
-    Ok(snapshot(record))
-}
-
-/// 批量 TTL 完成。和上面两个的差别是它要带一句摘要 ——
-/// 「未变更」这个第三态只能靠摘要说清楚。
-async fn mark_batch_ttl_completed(
     state: &AppState,
     task_id: &str,
     notice: Option<TaskNotice>,
@@ -4046,21 +3999,21 @@ mod tests {
         command_import_line_action, command_import_skipped_in_transaction_summary,
         export_commit_decision, export_completed_notice, format_key_dump_csv_line, get_task_status,
         import_completed_notice, import_failure_summary, key_dump_from_replies,
-        mark_batch_delete_completed, mark_batch_ttl_completed, mark_memory_analysis_completed,
-        mark_task_completed, mark_task_counts, mark_task_failed, mark_task_failed_event,
-        mark_task_progress, memory_result_item_for_error, memory_result_item_for_success,
-        monitor_progress_event_for_snapshot, monitor_setup_decision, normalize_scan_count,
-        normalize_scan_pattern, normalize_subscription_options, own_error_reason,
-        parse_key_dump_csv_line, parse_monitor_line, part_path, progress_event,
-        progress_event_for_key_record, progress_event_for_keys, pubsub_event_item,
-        pubsub_progress_event_for_snapshot, redis_error_reason, register_task,
-        require_connection_name, reversed_cursor_fraction, scan_pacing_delay, set_task_paused,
-        should_honor_cancel_after_memory_key, should_include_memory_result,
-        should_keep_waiting_while_paused, subscription_stream_end_status, task_cancel_token,
-        task_pause_flag, ttl_reply_outcome, validate_ttl_spec, BatchTtlProgress,
-        CommandImportLineAction, ExportCommitDecision, KeyDump, KeyProgressUpdate,
-        MonitorSetupDecision, PartFile, RestoreErrorClass, ScanProgressEstimator, TaskCounts,
-        TransferCounts, TransferTally, TtlReplyOutcome, TtlSpec, SCAN_TASK_PACING_CAP,
+        mark_task_completed, mark_task_completed_with_notice, mark_task_counts, mark_task_failed,
+        mark_task_failed_event, mark_task_progress, memory_result_item_for_error,
+        memory_result_item_for_success, monitor_progress_event_for_snapshot,
+        monitor_setup_decision, normalize_scan_count, normalize_scan_pattern,
+        normalize_subscription_options, own_error_reason, parse_key_dump_csv_line,
+        parse_monitor_line, part_path, progress_event, progress_event_for_key_record,
+        progress_event_for_keys, pubsub_event_item, pubsub_progress_event_for_snapshot,
+        redis_error_reason, register_task, require_connection_name, reversed_cursor_fraction,
+        scan_pacing_delay, set_task_paused, should_honor_cancel_after_memory_key,
+        should_include_memory_result, should_keep_waiting_while_paused,
+        subscription_stream_end_status, task_cancel_token, task_pause_flag, ttl_reply_outcome,
+        validate_ttl_spec, BatchTtlProgress, CommandImportLineAction, ExportCommitDecision,
+        KeyDump, KeyProgressUpdate, MonitorSetupDecision, PartFile, RestoreErrorClass,
+        ScanProgressEstimator, TaskCounts, TransferCounts, TransferTally, TtlReplyOutcome, TtlSpec,
+        SCAN_TASK_PACING_CAP,
     };
     use crate::error::{AppError, ErrorCode};
     use crate::models::{
@@ -5719,9 +5672,10 @@ mod tests {
             unchanged: 1,
             failed: 0,
         };
-        let snapshot = mark_batch_ttl_completed(&state, &started.task_id, Some(summary.clone()))
-            .await
-            .unwrap();
+        let snapshot =
+            mark_task_completed_with_notice(&state, &started.task_id, Some(summary.clone()))
+                .await
+                .unwrap();
         assert_eq!(snapshot.status, TaskStatus::Completed);
         assert_eq!(snapshot.notice, Some(summary.clone()));
         assert_eq!(snapshot.message.as_deref(), Some("Set 3 keys, 1 unchanged"));
@@ -5735,7 +5689,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let snapshot = mark_batch_ttl_completed(&state, &failed.task_id, Some(summary))
+        let snapshot = mark_task_completed_with_notice(&state, &failed.task_id, Some(summary))
             .await
             .unwrap();
         assert_eq!(snapshot.status, TaskStatus::Failed);
@@ -5779,8 +5733,9 @@ mod tests {
         assert_eq!(snapshot.failed, 0);
     }
 
+    /// 「活干完了」的完成：取消晚于最后一批到达时以完成为准。
     #[tokio::test]
-    async fn batch_delete_completion_can_complete_from_cancelled_after_work_is_done() {
+    async fn finished_work_completes_from_cancelled() {
         let state = AppState::default();
         let started = register_task(
             &state,
@@ -5791,7 +5746,7 @@ mod tests {
         .await;
         cancel_task(&state, &started.task_id).await.unwrap();
 
-        let snapshot = mark_batch_delete_completed(&state, &started.task_id, None)
+        let snapshot = mark_task_completed_with_notice(&state, &started.task_id, None)
             .await
             .unwrap();
 
@@ -5809,7 +5764,7 @@ mod tests {
         )
         .await;
 
-        let snapshot = mark_batch_delete_completed(
+        let snapshot = mark_task_completed_with_notice(
             &state,
             &started.task_id,
             Some(TaskNotice::Matched { keys: 12_431 }),
@@ -5822,7 +5777,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn batch_delete_completion_does_not_overwrite_failed() {
+    async fn finished_work_does_not_overwrite_failed() {
         let state = AppState::default();
         let started = register_task(
             &state,
@@ -5839,52 +5794,7 @@ mod tests {
         .await
         .unwrap();
 
-        let snapshot = mark_batch_delete_completed(&state, &started.task_id, None)
-            .await
-            .unwrap();
-
-        assert_eq!(snapshot.status, TaskStatus::Failed);
-        assert_eq!(failed_code(&snapshot), Some("redis.task_failed"));
-    }
-
-    #[tokio::test]
-    async fn memory_analysis_completion_can_complete_from_cancelled_after_work_is_done() {
-        let state = AppState::default();
-        let started = register_task(
-            &state,
-            "conn-1".into(),
-            "local".into(),
-            "memory_analysis".into(),
-        )
-        .await;
-        cancel_task(&state, &started.task_id).await.unwrap();
-
-        let snapshot = mark_memory_analysis_completed(&state, &started.task_id)
-            .await
-            .unwrap();
-
-        assert_eq!(snapshot.status, TaskStatus::Completed);
-    }
-
-    #[tokio::test]
-    async fn memory_analysis_completion_does_not_overwrite_failed() {
-        let state = AppState::default();
-        let started = register_task(
-            &state,
-            "conn-1".into(),
-            "local".into(),
-            "memory_analysis".into(),
-        )
-        .await;
-        mark_task_failed(
-            &state,
-            &started.task_id,
-            &AppError::TaskFailed("memory failed".into()),
-        )
-        .await
-        .unwrap();
-
-        let snapshot = mark_memory_analysis_completed(&state, &started.task_id)
+        let snapshot = mark_task_completed_with_notice(&state, &started.task_id, None)
             .await
             .unwrap();
 

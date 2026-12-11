@@ -16,6 +16,20 @@
 e2e：`tests/redis_task_runs.rs` 经 `start_*` 驱动批量删除、批量 TTL、扫描、内存分析、位图计数、导出导入、Monitor 与订阅，
 断言终态、计数、完成摘要与取消行为。sink 只由任务持有，任务跑完它随之释放，测试据此知道任务结束了。
 
+## 取消与完成
+
+`redis_cancel_task` 当场把任务标成已取消（`cancel_task`），主循环在下一个检查点看到取消标志才收手；
+检查点在每一批、每一页之前，在途的那一批照常落地，它的计数照常记进已取消的任务。
+
+活干到头时有两种完成，按任务分：
+
+- **以完成为准**（`mark_task_completed_with_notice`）：批量删除、批量 TTL、导入导出、位图计数、内存分析。
+  除非已经失败，一律置完成并带上完成摘要——取消晚于最后一批到达时，活已经干完了，状态要对得上库里与磁盘上。
+- **终态不被覆盖**（`mark_task_completed`）：扫描、Monitor、订阅。已经取消或失败的保持原样。
+
+e2e：`tests/redis_task_runs.rs` 的 `a_batch_delete_cancelled_before_its_first_chunk_deletes_nothing`、
+`a_cancel_that_arrives_during_the_last_chunk_still_completes_the_batch`。
+
 ## 完成摘要与失败原因
 
 快照与事件上那句给人看的话是结构化的 `notice`（`TaskNotice`），句子由前端按 `kind` 出（`src/i18n/*/tasks.ts`）；
@@ -249,7 +263,7 @@ pipeline 开着 `ignore_errors`：某个 key 的 `DUMP` 被 ACL 拒掉只记这�
 
 - **取消或失败删掉 `.part`。** 取消的导出不留文件；目标路径上原有的文件在改名之前一直原样不动。
 - 改名之前最后查一次取消（`export_commit_decision`）。取消晚于这一刻到达时以完成为准：文件已经落地，
-  状态要对得上磁盘（`mark_task_completed_with_notice`，与批量删除同一规则）。
+  状态要对得上磁盘，见「取消与完成」。
 
 e2e：`tests/redis_import_export.rs` 的 `pattern_and_explicit_export_dumps_bytes_and_ttls_verbatim`、
 `a_cancelled_export_leaves_no_file_and_keeps_the_old_target`，集群路由见

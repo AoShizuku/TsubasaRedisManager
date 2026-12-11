@@ -7,7 +7,6 @@ use crate::services::capabilities::{
     Capabilities, Capability, CapabilityChangeEvent, CapabilityId, CapabilityReason,
     CapabilityState,
 };
-use crate::services::config::ConnectionMode;
 use crate::services::executor::RedisExecutor;
 
 pub type RedisExecutorHandle = Arc<Mutex<RedisExecutor>>;
@@ -54,7 +53,6 @@ pub type CapabilitySink = Arc<dyn Fn(CapabilityChangeEvent) + Send + Sync>;
 pub struct RedisSession {
     pub connection_name: String,
     pub readonly: bool,
-    pub mode: ConnectionMode,
     pub config: ConnectionConfig,
     pub runtime: RedisSessionRuntimeHandle,
 }
@@ -91,38 +89,4 @@ pub struct AppState {
     pub sessions: Arc<Mutex<HashMap<String, RedisSession>>>,
     pub tasks: Arc<Mutex<HashMap<String, TaskRecord>>>,
     pub capability_sink: Arc<OnceLock<CapabilitySink>>,
-}
-
-impl AppState {
-    pub fn clone_for_task(&self) -> Self {
-        self.clone()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::models::ConnectionConfig;
-
-    use super::{RedisExecutorHandle, RedisSessionRuntime, RedisSessionRuntimeHandle};
-
-    #[test]
-    fn redis_session_runtime_handles_are_cloneable_and_own_resources() {
-        fn assert_clone<T: Clone>() {}
-        fn assert_runtime_fields(runtime: &RedisSessionRuntime) {
-            let _: &RedisExecutorHandle = &runtime.executor;
-            let _: &Vec<super::SessionResource> = &runtime.resources;
-        }
-
-        assert_clone::<RedisSessionRuntimeHandle>();
-        let _ = assert_runtime_fields;
-    }
-
-    #[test]
-    fn redis_session_exposes_config_for_dedicated_tasks() {
-        fn assert_config_field(session: &super::RedisSession) -> &ConnectionConfig {
-            &session.config
-        }
-
-        let _ = assert_config_field;
-    }
 }

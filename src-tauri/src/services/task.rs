@@ -213,7 +213,7 @@ pub async fn start_memory_analysis_task(
     let cancel = task_cancel_token(state, &task_id).await?;
     emit_task_event(&app, progress_event(&snapshot, vec![]));
 
-    let state = state.clone_for_task();
+    let state = state.clone();
     let pattern = normalize_scan_pattern(options.pattern);
     let count = normalize_scan_count(options.count);
     let min_size = options.min_size;
@@ -278,7 +278,7 @@ pub async fn start_batch_delete_task(
     let cancel = task_cancel_token(state, &task_id).await?;
     emit_task_event(&app, progress_event(&snapshot, vec![]));
 
-    let state = state.clone_for_task();
+    let state = state.clone();
     let task_id_for_task = task_id.clone();
     let scan_count = normalize_scan_count(options.count);
     tauri::async_runtime::spawn(async move {
@@ -353,7 +353,7 @@ pub async fn start_batch_ttl_task(
     let cancel = task_cancel_token(state, &task_id).await?;
     emit_task_event(&app, progress_event(&snapshot, vec![]));
 
-    let state = state.clone_for_task();
+    let state = state.clone();
     let task_id_for_task = task_id.clone();
     let scan_count = normalize_scan_count(options.count);
     tauri::async_runtime::spawn(async move {
@@ -407,7 +407,7 @@ pub async fn start_import_keys_task(
             }],
         ),
     );
-    let state = state.clone_for_task();
+    let state = state.clone();
     let task_id_for_task = task_id.clone();
     tauri::async_runtime::spawn(async move {
         run_import_keys_task(
@@ -450,7 +450,7 @@ pub async fn start_import_commands_task(
             }],
         ),
     );
-    let state = state.clone_for_task();
+    let state = state.clone();
     let task_id_for_task = task_id.clone();
     tauri::async_runtime::spawn(async move {
         run_import_commands_task(
@@ -503,7 +503,7 @@ pub async fn start_export_keys_task(
             }],
         ),
     );
-    let state = state.clone_for_task();
+    let state = state.clone();
     let task_id_for_task = task_id.clone();
     let scope = ExportScope {
         keys: explicit_keys,
@@ -543,7 +543,7 @@ pub async fn start_monitor_task(
     let cancel = task_cancel_token(state, &task_id).await?;
     emit_task_event(&app, progress_event(&snapshot, vec![]));
 
-    let state = state.clone_for_task();
+    let state = state.clone();
     let task_id_for_task = task_id.clone();
     tauri::async_runtime::spawn(async move {
         run_monitor_task(app, state, task_id_for_task, config, cancel).await;
@@ -576,7 +576,7 @@ pub async fn start_subscription_task(
     let cancel = task_cancel_token(state, &task_id).await?;
     emit_task_event(&app, progress_event(&snapshot, vec![]));
 
-    let state = state.clone_for_task();
+    let state = state.clone();
     let task_id_for_task = task_id.clone();
     tauri::async_runtime::spawn(async move {
         run_subscription_task(app, state, task_id_for_task, config, kind, values, cancel).await;
@@ -605,7 +605,7 @@ async fn start_scan_task(
     let paused = task_pause_flag(state, &task_id).await?;
     emit_task_event(&app, progress_event(&snapshot, vec![]));
 
-    let state = state.clone_for_task();
+    let state = state.clone();
     let pattern = normalize_scan_pattern(options.pattern);
     let count = normalize_scan_count(options.count);
     let with_ttl = options.with_ttl.unwrap_or(false);
@@ -2693,7 +2693,7 @@ pub async fn start_bitcount_task(
     let cancel = task_cancel_token(state, &task_id).await?;
     emit_task_event(&app, progress_event(&snapshot, vec![]));
 
-    let state = state.clone_for_task();
+    let state = state.clone();
     let task_id_for_task = task_id.clone();
     tauri::async_runtime::spawn(async move {
         run_bitcount_task(

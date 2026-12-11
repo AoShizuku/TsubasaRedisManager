@@ -52,12 +52,6 @@ async fn open_connection_with_timeout(
     let plan = build_connection_plan(&config)?;
     let connection_name = plan.connection_name.clone();
     let readonly = plan.readonly;
-    if !is_supported_connection_mode(&plan.mode) {
-        return Err(AppError::ConnectionConfigInvalid(format!(
-            "Connection mode {:?} is not implemented yet",
-            plan.mode
-        )));
-    }
     let mut resources = Vec::new();
     let mut effective_config = config.clone();
     if uses_seed_ssh_tunnel(&plan.mode) {
@@ -128,7 +122,17 @@ async fn open_connection_with_timeout(
             build_cluster_ssh_executor(&config, &effective_config, &mut resources, response_timeout)
                 .await?
         }
-        _ => build_standalone_executor_with_timeout(&effective_config, response_timeout).await?,
+        // 哨兵在上面已经解析成主节点、改写了 effective_config，之后与单机同一条路
+        ConnectionMode::Standalone
+        | ConnectionMode::StandaloneTls
+        | ConnectionMode::StandaloneSsh
+        | ConnectionMode::StandaloneTlsOverSsh
+        | ConnectionMode::Sentinel
+        | ConnectionMode::SentinelTls
+        | ConnectionMode::SentinelSsh
+        | ConnectionMode::SentinelTlsOverSsh => {
+            build_standalone_executor_with_timeout(&effective_config, response_timeout).await?
+        }
     };
 
     ping_executor(&mut executor).await?;
@@ -140,7 +144,6 @@ async fn open_connection_with_timeout(
         RedisSession {
             connection_name: connection_name.clone(),
             readonly,
-            mode: plan.mode,
             config: config.clone(),
             runtime: Arc::new(RedisSessionRuntime {
                 executor: Arc::new(Mutex::new(executor)),
@@ -185,24 +188,6 @@ async fn probe_server(executor: &mut RedisExecutor) -> (ServerIdentity, Capabili
     (server, capabilities)
 }
 
-fn is_supported_connection_mode(mode: &ConnectionMode) -> bool {
-    matches!(
-        mode,
-        ConnectionMode::Standalone
-            | ConnectionMode::StandaloneTls
-            | ConnectionMode::StandaloneSsh
-            | ConnectionMode::StandaloneTlsOverSsh
-            | ConnectionMode::Cluster
-            | ConnectionMode::ClusterTls
-            | ConnectionMode::ClusterSsh
-            | ConnectionMode::ClusterTlsOverSsh
-            | ConnectionMode::Sentinel
-            | ConnectionMode::SentinelTls
-            | ConnectionMode::SentinelSsh
-            | ConnectionMode::SentinelTlsOverSsh
-    )
-}
-
 fn uses_seed_ssh_tunnel(mode: &ConnectionMode) -> bool {
     matches!(
         mode,
@@ -230,10 +215,6 @@ fn is_sentinel_ssh_mode(mode: &ConnectionMode) -> bool {
         mode,
         ConnectionMode::SentinelSsh | ConnectionMode::SentinelTlsOverSsh
     )
-}
-
-fn uses_resolved_sentinel_master_ssh_tunnel(mode: &ConnectionMode) -> bool {
-    is_sentinel_ssh_mode(mode)
 }
 
 fn require_ssh_options(config: &ConnectionConfig) -> AppResult<&SshOptions> {
@@ -880,7 +861,7 @@ pub async fn open_dedicated_client(config: &ConnectionConfig) -> AppResult<Dedic
                 sentinel::resolve_master(connection, &sentinel_options.master_name).await?
             }
         };
-        if uses_resolved_sentinel_master_ssh_tunnel(&plan.mode) {
+        if is_sentinel_ssh_mode(&plan.mode) {
             let ssh_options = require_ssh_options(config)?;
             let tunnel = ssh::open_tunnel(
                 ssh_options,
@@ -1178,11 +1159,9 @@ pub(crate) fn parse_scan_response(value: redis::Value) -> AppResult<(String, Vec
 mod tests {
     use super::{
         build_cluster_seed_url, build_cluster_ssh_seed_urls, build_connection_info,
-        decode_cluster_scan_cursor, encode_cluster_scan_cursor, execute_cli,
-        is_supported_connection_mode, open_dedicated_client, parse_scan_response, read_json_meta,
-        reject_dedicated_tls_servername_override, sentinel_connection_strategy,
-        tls_servername_resolver, uses_resolved_sentinel_master_ssh_tunnel, ConnectionMode,
-        SentinelConnectionStrategy,
+        decode_cluster_scan_cursor, encode_cluster_scan_cursor, execute_cli, open_dedicated_client,
+        parse_scan_response, read_json_meta, reject_dedicated_tls_servername_override,
+        sentinel_connection_strategy, tls_servername_resolver, SentinelConnectionStrategy,
     };
     use crate::error::AppError;
     use crate::models::{ConnectionConfig, JsonKind, SentinelOptions, SshOptions, SslOptions};
@@ -1568,22 +1547,6 @@ mod tests {
     }
 
     #[test]
-    fn sentinel_ssh_modes_tunnel_resolved_master_for_dedicated_clients() {
-        assert!(uses_resolved_sentinel_master_ssh_tunnel(
-            &ConnectionMode::SentinelSsh
-        ));
-        assert!(uses_resolved_sentinel_master_ssh_tunnel(
-            &ConnectionMode::SentinelTlsOverSsh
-        ));
-        assert!(!uses_resolved_sentinel_master_ssh_tunnel(
-            &ConnectionMode::Sentinel
-        ));
-        assert!(!uses_resolved_sentinel_master_ssh_tunnel(
-            &ConnectionMode::SentinelTls
-        ));
-    }
-
-    #[test]
     fn scan_response_keeps_non_utf8_keys_as_bytes() {
         let value = redis::Value::Array(vec![
             redis::Value::BulkString(b"17".to_vec()),
@@ -1693,20 +1656,5 @@ mod tests {
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].ip().to_string(), "127.0.0.1");
         assert_eq!(resolved[0].port(), 49152);
-    }
-
-    #[test]
-    fn supports_cluster_and_sentinel_ssh_modes_after_task_8() {
-        assert!(is_supported_connection_mode(
-            &ConnectionMode::StandaloneTlsOverSsh
-        ));
-        assert!(is_supported_connection_mode(&ConnectionMode::ClusterSsh));
-        assert!(is_supported_connection_mode(
-            &ConnectionMode::ClusterTlsOverSsh
-        ));
-        assert!(is_supported_connection_mode(&ConnectionMode::SentinelSsh));
-        assert!(is_supported_connection_mode(
-            &ConnectionMode::SentinelTlsOverSsh
-        ));
     }
 }

@@ -1,6 +1,6 @@
 # 任务
 
-覆盖：`src-tauri/src/services/task.rs`（事件出口 `TaskEventSink`；批量删除、批量 TTL、试算；位图计数：`start_bitcount_task`、`count_bits_in_chunks`；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`start_import_keys_task`、`import_keys_from_file`、`classify_restore_error`、`start_import_commands_task`、`import_commands_from_file`、`TransferCounts`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`ImportKeysTaskOptions`、`TaskEventItem::Key`、`TaskEventItem::BitCount`、`estimated_progress`、`TaskNotice`、`TaskFailure`、`FailureReason`）、`src/api/notices.ts`、`src-tauri/tests/redis_import_export.rs`、`src-tauri/tests/redis_bitmap.rs`、`src-tauri/tests/redis_binary_keys.rs`、`src-tauri/tests/redis_task_runs.rs`、`src-tauri/src/commands/redis.rs`（`task_event_sink`）、`src/components/shell/StatusBar.vue`（`taskLabel`、近似进度）、`src/i18n/*/shell.ts`（`taskType`）
+覆盖：`src-tauri/src/services/task.rs`（事件出口 `TaskEventSink`；计数 `TaskCounts`；批量删除、批量 TTL、试算；位图计数：`start_bitcount_task`、`count_bits_in_chunks`；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`start_import_keys_task`、`import_keys_from_file`、`classify_restore_error`、`start_import_commands_task`、`import_commands_from_file`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`ImportKeysTaskOptions`、`TaskEventItem::Key`、`TaskEventItem::BitCount`、`estimated_progress`、`TaskNotice`、`TaskFailure`、`FailureReason`）、`src/api/notices.ts`、`src-tauri/tests/redis_import_export.rs`、`src-tauri/tests/redis_bitmap.rs`、`src-tauri/tests/redis_binary_keys.rs`、`src-tauri/tests/redis_task_runs.rs`、`src-tauri/src/commands/redis.rs`（`task_event_sink`）、`src/components/shell/StatusBar.vue`（`taskLabel`、近似进度）、`src/i18n/*/shell.ts`（`taskType`）
 
 长耗时、可取消、带进度的操作是**任务**：`redis_start_*` 注册一个任务、立即返回 `task_id`，
 之后的进度与结局都走 `redis://task-progress` 事件，快照是 `TaskStatusSnapshot`。
@@ -55,7 +55,7 @@ e2e：`tests/redis_task_runs.rs` 经 `start_*` 驱动批量删除、批量 TTL�
 
 ## 进度口径
 
-所有任务共用 `TaskStatusSnapshot` 的三个计数 `processed` / `succeeded` / `failed`。
+所有任务共用 `TaskStatusSnapshot` 的三个计数 `processed` / `succeeded` / `failed`，任务里是同一个 `TaskCounts`。
 **不为某一个任务加字段去污染所有任务**，所以每个任务要把自己的语义映射到这三个数上，
 而且界面上的数字必须对得上。
 
@@ -79,7 +79,7 @@ e2e：`tests/redis_task_runs.rs` 经 `start_*` 驱动批量删除、批量 TTL�
 
 ### 导出与导入：已跳过是第三态
 
-导出与导入（`TransferCounts`）沿用批量 TTL 的建模，第三态叫「已跳过」：
+导出与导入沿用批量 TTL 的建模（同一个 `TaskCounts`，第三态是它的 `skipped`），第三态叫「已跳过」：
 
 | 字段 | 导出 | 导入 |
 |---|---|---|

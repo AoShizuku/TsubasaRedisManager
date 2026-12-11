@@ -31,6 +31,54 @@ pub type TaskCancelToken = Arc<AtomicBool>;
 /// 为什么它不是一个 `TaskStatus`，见 `set_task_paused`。
 pub type TaskPauseFlag = Arc<AtomicBool>;
 
+/// 任务的三个计数，与 `TaskStatusSnapshot` 的 `processed` / `succeeded` / `failed` 一一对应。
+///
+/// 所有任务共用这三个数，不为某一个任务加字段去污染所有任务（`doc/backend/tasks.md`「进度口径」）。
+/// 第三态——批量 TTL 的「未变更」、导出导入的「已跳过」——不单独记，是 `processed - succeeded - failed`
+/// （`skipped`），前端照这个算。
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskCounts {
+    pub processed: u64,
+    pub succeeded: u64,
+    pub failed: u64,
+}
+
+impl TaskCounts {
+    /// 第三态：既不是成功也不是失败的那些。
+    pub fn skipped(&self) -> u64 {
+        self.processed
+            .saturating_sub(self.succeeded)
+            .saturating_sub(self.failed)
+    }
+
+    fn succeed(&mut self) {
+        self.processed += 1;
+        self.succeeded += 1;
+    }
+
+    /// 第三态：只加 `processed`。
+    fn skip(&mut self) {
+        self.processed += 1;
+    }
+
+    fn fail(&mut self) {
+        self.processed += 1;
+        self.failed += 1;
+    }
+
+    fn add(&mut self, other: TaskCounts) {
+        self.processed += other.processed;
+        self.succeeded += other.succeeded;
+        self.failed += other.failed;
+    }
+}
+
+/// 导出 / 导入 / 位图计数的计数。就是 `TaskCounts`，名字留给 `TransferEnd` 与 e2e。
+pub type TransferCounts = TaskCounts;
+
+/// 批量 TTL 一批的计数。就是 `TaskCounts`，名字留给 `apply_ttl_*` 与 e2e。
+pub type BatchTtlProgress = TaskCounts;
+
 /// 扫描任务批间 pacing 的上限：页间睡「上一页的实测耗时」，封顶在此值。
 ///
 /// 串行 SCAN 对服务端的占用上界是 t_scan / (t_scan + RTT)：每页命令之间隔着
@@ -659,8 +707,7 @@ async fn run_scan_task(run: ScanRun) {
         paused,
     } = run;
     let mut cursor = "0".to_string();
-    let mut processed = 0_u64;
-    let mut succeeded = 0_u64;
+    let mut counts = TaskCounts::default();
     // 单机估算器零网络交互，首页持锁间隙顺手建；集群的要逐节点采集
     // DBSIZE 权重（按节点 DBSIZE 加权聚合，见 `doc/backend/tasks.md`「扫描任务：只报命中数」），
     // 挪到首页事件之后、executor 锁外短持锁进行 —— 晚一页就位可接受，
@@ -732,8 +779,9 @@ async fn run_scan_task(run: ScanRun) {
             }
         };
 
-        processed += entries.len() as u64;
-        succeeded += entries.len() as u64;
+        // 已返回的 key 数：processed 与 succeeded 是同一个数（doc/backend/tasks.md「扫描任务：只报命中数」）
+        counts.processed += entries.len() as u64;
+        counts.succeeded += entries.len() as u64;
         // 近似进度从**返回的**游标算：首个非零游标即暴露表的位宽。
         let estimated_progress = estimator
             .as_mut()
@@ -747,10 +795,7 @@ async fn run_scan_task(run: ScanRun) {
             &state,
             &task_id,
             KeyProgressUpdate {
-                processed,
-                succeeded,
-                failed: 0,
-                total: None,
+                counts,
                 estimated_progress,
             },
             entries,
@@ -1344,30 +1389,16 @@ enum TtlReplyOutcome {
     Failed,
 }
 
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BatchTtlProgress {
-    pub processed: u64,
-    pub succeeded: u64,
-    pub failed: u64,
-}
-
-impl BatchTtlProgress {
-    fn record(&mut self, outcome: TtlReplyOutcome) {
-        self.processed += 1;
+impl TaskCounts {
+    fn record_ttl_reply(&mut self, outcome: TtlReplyOutcome) {
         match outcome {
-            TtlReplyOutcome::Changed => self.succeeded += 1,
-            TtlReplyOutcome::Failed => self.failed += 1,
+            TtlReplyOutcome::Changed => self.succeed(),
+            TtlReplyOutcome::Failed => self.fail(),
             // 「未变更」不单独记 —— `TaskStatusSnapshot` 只有三个计数，
             // 不为一个任务加字段去污染所有任务。前端算
             // `processed - succeeded - failed` 得到它。
-            TtlReplyOutcome::Unchanged => {}
+            TtlReplyOutcome::Unchanged => self.skip(),
         }
-    }
-
-    fn add(&mut self, other: BatchTtlProgress) {
-        self.processed += other.processed;
-        self.succeeded += other.succeeded;
-        self.failed += other.failed;
     }
 }
 
@@ -1381,20 +1412,6 @@ struct MemoryAnalysisRun {
     min_size: Option<u64>,
     max_results: usize,
     cancel: TaskCancelToken,
-}
-
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
-struct BatchDeleteProgress {
-    processed: u64,
-    succeeded: u64,
-    failed: u64,
-}
-
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
-struct MemoryAnalysisProgress {
-    processed: u64,
-    succeeded: u64,
-    failed: u64,
 }
 
 /// 批量删除的分块大小：**一条** `DEL` 的参数个数。
@@ -1425,9 +1442,13 @@ fn batch_delete_chunk_size(has_node: bool) -> usize {
     }
 }
 
-fn record_batch_delete_success(progress: &mut BatchDeleteProgress, chunk_len: usize, deleted: u64) {
-    progress.processed += chunk_len as u64;
-    progress.succeeded += deleted;
+/// 删掉一块的计数：块里每个 key 都算尝试过，`DEL` 回的数是真删掉的。
+fn deleted_counts(chunk_len: usize, deleted: u64) -> TaskCounts {
+    TaskCounts {
+        processed: chunk_len as u64,
+        succeeded: deleted,
+        failed: 0,
+    }
 }
 
 fn should_honor_cancel_after_memory_key(
@@ -1449,7 +1470,7 @@ async fn run_batch_delete_task(run: BatchDeleteRun) {
         scan_count,
         cancel,
     } = run;
-    let mut progress = BatchDeleteProgress::default();
+    let mut progress = TaskCounts::default();
 
     // 勾选来的显式列表。集群下它跨槽位，没有统一落点 —— 传 `None`，
     // `delete_key_chunk` 据此退化成逐 key。
@@ -1460,16 +1481,8 @@ async fn run_batch_delete_task(run: BatchDeleteRun) {
 
         match delete_chunk_for_connection(&state, &connection_id, &chunk, None, dry_run).await {
             Ok(count) => {
-                record_batch_delete_success(&mut progress, chunk.len(), count);
-                emit_progress_counts(
-                    &sink,
-                    &state,
-                    &task_id,
-                    progress.processed,
-                    progress.succeeded,
-                    progress.failed,
-                )
-                .await;
+                progress.add(deleted_counts(chunk.len(), count));
+                emit_progress_counts(&sink, &state, &task_id, progress, vec![]).await;
             }
             Err(error) => {
                 emit_failed_for_error(&sink, &state, &task_id, &error).await;
@@ -1524,16 +1537,8 @@ async fn run_batch_delete_task(run: BatchDeleteRun) {
                         .await
                     {
                         Ok(count) => {
-                            record_batch_delete_success(&mut progress, chunk.len(), count);
-                            emit_progress_counts(
-                                &sink,
-                                &state,
-                                &task_id,
-                                progress.processed,
-                                progress.succeeded,
-                                progress.failed,
-                            )
-                            .await;
+                            progress.add(deleted_counts(chunk.len(), count));
+                            emit_progress_counts(&sink, &state, &task_id, progress, vec![]).await;
                         }
                         Err(error) => {
                             emit_failed_for_error(&sink, &state, &task_id, &error).await;
@@ -1580,15 +1585,7 @@ async fn run_batch_ttl_task(run: BatchTtlRun) {
         match apply_ttl_for_connection(&state, &connection_id, &chunk, None, &spec, dry_run).await {
             Ok(outcome) => {
                 progress.add(outcome);
-                emit_progress_counts(
-                    &sink,
-                    &state,
-                    &task_id,
-                    progress.processed,
-                    progress.succeeded,
-                    progress.failed,
-                )
-                .await;
+                emit_progress_counts(&sink, &state, &task_id, progress, vec![]).await;
             }
             Err(error) => {
                 emit_failed_for_error(&sink, &state, &task_id, &error).await;
@@ -1642,15 +1639,7 @@ async fn run_batch_ttl_task(run: BatchTtlRun) {
                     {
                         Ok(outcome) => {
                             progress.add(outcome);
-                            emit_progress_counts(
-                                &sink,
-                                &state,
-                                &task_id,
-                                progress.processed,
-                                progress.succeeded,
-                                progress.failed,
-                            )
-                            .await;
+                            emit_progress_counts(&sink, &state, &task_id, progress, vec![]).await;
                         }
                         Err(error) => {
                             emit_failed_for_error(&sink, &state, &task_id, &error).await;
@@ -1738,7 +1727,7 @@ pub async fn apply_ttl_batch<K: AsRef<[u8]>>(
                 }
                 Err(_) => TtlReplyOutcome::Failed,
             };
-            progress.record(outcome);
+            progress.record_ttl_reply(outcome);
         }
         return Ok(progress);
     }
@@ -1773,7 +1762,7 @@ pub async fn apply_ttl_batch<K: AsRef<[u8]>>(
 
     let mut progress = BatchTtlProgress::default();
     for index in 0..keys.len() {
-        progress.record(ttl_reply_outcome(replies.get(index)));
+        progress.record_ttl_reply(ttl_reply_outcome(replies.get(index)));
     }
     Ok(progress)
 }
@@ -2084,38 +2073,12 @@ struct TaskProgressReporter<'a> {
 
 impl ReportProgress for TaskProgressReporter<'_> {
     async fn report(&mut self, counts: TransferCounts) {
-        emit_progress_counts(
-            self.sink,
-            self.state,
-            self.task_id,
-            counts.processed,
-            counts.succeeded,
-            counts.failed,
-        )
-        .await;
+        emit_progress_counts(self.sink, self.state, self.task_id, counts, vec![]).await;
     }
 }
 
-/// 导出 / 导入的计数，直接落进 `TaskStatusSnapshot` 的三个数。
-///
-/// 「已跳过」不单独记，是 `processed - succeeded - failed` —— 与批量 TTL 的「未变更」
-/// 同一个建模（`doc/backend/tasks.md`「批量 TTL：未变更是第三态」），不为一个任务加字段。
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TransferCounts {
-    pub processed: u64,
-    pub succeeded: u64,
-    pub failed: u64,
-}
-
-impl TransferCounts {
-    pub fn skipped(&self) -> u64 {
-        self.processed
-            .saturating_sub(self.succeeded)
-            .saturating_sub(self.failed)
-    }
-}
-
-/// 计数加上第一条失败的原因（进完成摘要）。
+/// 计数加上第一条失败的原因（进完成摘要）。「已跳过」是第三态，与批量 TTL 的「未变更」
+/// 同一个建模（`doc/backend/tasks.md`「导出与导入：已跳过是第三态」）。
 #[derive(Default, Debug)]
 struct TransferTally {
     counts: TransferCounts,
@@ -2124,18 +2087,16 @@ struct TransferTally {
 
 impl TransferTally {
     fn succeed(&mut self) {
-        self.counts.processed += 1;
-        self.counts.succeeded += 1;
+        self.counts.succeed();
     }
 
     /// 第三态：既不是成功也不是失败，只加 `processed`。
     fn skip(&mut self) {
-        self.counts.processed += 1;
+        self.counts.skip();
     }
 
     fn fail(&mut self, summary: impl FnOnce() -> TaskFailure) {
-        self.counts.processed += 1;
-        self.counts.failed += 1;
+        self.counts.fail();
         if self.first_failure.is_none() {
             self.first_failure = Some(summary());
         }
@@ -2539,9 +2500,7 @@ async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
         cancel,
     } = run;
     let mut cursor = "0".to_string();
-    let mut processed = 0_u64;
-    let mut succeeded = 0_u64;
-    let mut failed = 0_u64;
+    let mut counts = TaskCounts::default();
     let mut emitted = 0_usize;
 
     if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
@@ -2590,10 +2549,9 @@ async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
 
             let size = memory_usage_for_connection(&state, &connection_id, &key).await;
 
-            processed += 1;
             match size {
                 Ok(size) => {
-                    succeeded += 1;
+                    counts.succeed();
                     if let Some(item) =
                         memory_result_item_for_success(&key, size, min_size, emitted, max_results)
                     {
@@ -2608,7 +2566,7 @@ async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
                         emit_failed_for_error(&sink, &state, &task_id, &error).await;
                         return;
                     }
-                    failed += 1;
+                    counts.fail();
                     if let Some(item) =
                         memory_result_item_for_error(&key, min_size, emitted, max_results)
                     {
@@ -2624,35 +2582,13 @@ async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
                 if should_honor_cancel_after_memory_key(has_more_current_keys, has_more_scan_pages)
                 {
                     let _ = cancel_task(&state, &task_id).await;
-                    emit_memory_progress(
-                        &sink,
-                        &state,
-                        &task_id,
-                        MemoryAnalysisProgress {
-                            processed,
-                            succeeded,
-                            failed,
-                        },
-                        items,
-                    )
-                    .await;
+                    emit_progress_counts(&sink, &state, &task_id, counts, items).await;
                     return;
                 }
             }
         }
 
-        emit_memory_progress(
-            &sink,
-            &state,
-            &task_id,
-            MemoryAnalysisProgress {
-                processed,
-                succeeded,
-                failed,
-            },
-            items,
-        )
-        .await;
+        emit_progress_counts(&sink, &state, &task_id, counts, items).await;
 
         cursor = next_cursor;
         if cursor == "0" || emitted >= max_results {
@@ -2811,14 +2747,13 @@ pub async fn count_bits_in_chunks(
             let mut executor = runtime.executor.lock().await;
             executor.query_raw_detailed(command).await
         };
-        counts.processed += 1;
         match reply {
             Ok(value) => {
-                counts.succeeded += 1;
+                counts.succeed();
                 ones += redis_values::optional_value::<u64>(Some(&value)).unwrap_or(0);
             }
             Err(error) if error.code().is_some() => {
-                counts.failed += 1;
+                counts.fail();
                 if first_failure.is_none() {
                     first_failure = Some(TaskFailure {
                         line: None,
@@ -2961,10 +2896,8 @@ pub async fn mark_task_progress(
 
 #[derive(Clone, Copy)]
 struct KeyProgressUpdate {
-    processed: u64,
-    succeeded: u64,
-    failed: u64,
-    total: Option<u64>,
+    /// MATCH 下拿不到「已检查了多少个」，所以没有分母：`total` 恒为空。
+    counts: TaskCounts,
     /// 扫描任务的近似进度（0..=1）。`ScanProgressEstimator` 自身持有高水位，
     /// 一旦观测成功过就不会再给 `None`，所以这里可以直接落进 record。
     estimated_progress: Option<f64>,
@@ -3208,10 +3141,10 @@ fn progress_event_for_key_record(
     if !transition_task_status(record, TaskStatus::Progress) {
         return None;
     }
-    record.processed = update.processed;
-    record.succeeded = update.succeeded;
-    record.failed = update.failed;
-    record.total = update.total;
+    record.processed = update.counts.processed;
+    record.succeeded = update.counts.succeeded;
+    record.failed = update.counts.failed;
+    record.total = None;
     record.estimated_progress = update.estimated_progress;
     let snapshot = snapshot(record);
     progress_event_for_keys(&snapshot, keys)
@@ -3506,10 +3439,7 @@ pub(crate) fn current_unix_seconds() -> i64 {
 /// 也就不会有批量 TTL 那种"成功 87 是不是漏了 13"的困惑（`doc/backend/tasks.md`「进度口径」）。
 ///
 /// 试算反过来：命中数是它唯一的产物，必须说出来。
-fn batch_delete_completed_notice(
-    progress: BatchDeleteProgress,
-    dry_run: bool,
-) -> Option<TaskNotice> {
+fn batch_delete_completed_notice(progress: TaskCounts, dry_run: bool) -> Option<TaskNotice> {
     dry_run.then_some(TaskNotice::Matched {
         keys: progress.processed,
     })
@@ -3526,10 +3456,7 @@ fn batch_ttl_completed_notice(progress: BatchTtlProgress, dry_run: bool) -> Opti
         });
     }
 
-    let unchanged = progress
-        .processed
-        .saturating_sub(progress.succeeded)
-        .saturating_sub(progress.failed);
+    let unchanged = progress.skipped();
     (unchanged > 0 || progress.failed > 0).then_some(TaskNotice::TtlApplied {
         succeeded: progress.succeeded,
         unchanged,
@@ -4039,36 +3966,10 @@ async fn emit_progress_counts(
     sink: &TaskEventSink,
     state: &AppState,
     task_id: &str,
-    processed: u64,
-    succeeded: u64,
-    failed: u64,
-) {
-    if let Ok(snapshot) = mark_task_counts(state, task_id, processed, succeeded, failed).await {
-        if matches!(
-            snapshot.status,
-            TaskStatus::Progress | TaskStatus::Cancelled
-        ) {
-            emit_task_event(sink, progress_event(&snapshot, vec![]));
-        }
-    }
-}
-
-async fn emit_memory_progress(
-    sink: &TaskEventSink,
-    state: &AppState,
-    task_id: &str,
-    progress: MemoryAnalysisProgress,
+    counts: TaskCounts,
     items: Vec<TaskEventItem>,
 ) {
-    if let Ok(snapshot) = mark_task_counts(
-        state,
-        task_id,
-        progress.processed,
-        progress.succeeded,
-        progress.failed,
-    )
-    .await
-    {
+    if let Ok(snapshot) = mark_task_counts(state, task_id, counts).await {
         if matches!(
             snapshot.status,
             TaskStatus::Progress | TaskStatus::Cancelled
@@ -4078,16 +3979,14 @@ async fn emit_memory_progress(
     }
 }
 
-/// 记一次计数进度。批量删除 / 内存分析 / 批量 TTL 共用。
+/// 记一次计数进度。批量删除、批量 TTL、内存分析、导出导入共用。
 ///
-/// 这三家原本各有一份逐字相同的实现。终态（完成 / 失败）不再被进度覆盖，
-/// 取消态保持取消 —— 否则一个还在飞的 chunk 回来会把任务"复活"成进行中。
+/// 终态（完成 / 失败）不被进度覆盖，取消态保持取消 ——
+/// 否则一个还在飞的 chunk 回来会把任务"复活"成进行中。
 async fn mark_task_counts(
     state: &AppState,
     task_id: &str,
-    processed: u64,
-    succeeded: u64,
-    failed: u64,
+    counts: TaskCounts,
 ) -> AppResult<TaskStatusSnapshot> {
     let mut tasks = state.tasks.lock().await;
     let record = tasks
@@ -4099,9 +3998,9 @@ async fn mark_task_counts(
     if record.status != TaskStatus::Cancelled {
         record.status = TaskStatus::Progress;
     }
-    record.processed = processed;
-    record.succeeded = succeeded;
-    record.failed = failed;
+    record.processed = counts.processed;
+    record.succeeded = counts.succeeded;
+    record.failed = counts.failed;
     record.total = None;
     Ok(snapshot(record))
 }
@@ -4154,15 +4053,14 @@ mod tests {
         normalize_scan_pattern, normalize_subscription_options, own_error_reason,
         parse_key_dump_csv_line, parse_monitor_line, part_path, progress_event,
         progress_event_for_key_record, progress_event_for_keys, pubsub_event_item,
-        pubsub_progress_event_for_snapshot, record_batch_delete_success, redis_error_reason,
-        register_task, require_connection_name, reversed_cursor_fraction, scan_pacing_delay,
-        set_task_paused, should_honor_cancel_after_memory_key, should_include_memory_result,
+        pubsub_progress_event_for_snapshot, redis_error_reason, register_task,
+        require_connection_name, reversed_cursor_fraction, scan_pacing_delay, set_task_paused,
+        should_honor_cancel_after_memory_key, should_include_memory_result,
         should_keep_waiting_while_paused, subscription_stream_end_status, task_cancel_token,
-        task_pause_flag, ttl_reply_outcome, validate_ttl_spec, BatchDeleteProgress,
-        BatchTtlProgress, CommandImportLineAction, ExportCommitDecision, KeyDump,
-        KeyProgressUpdate, MonitorSetupDecision, PartFile, RestoreErrorClass,
-        ScanProgressEstimator, TransferCounts, TransferTally, TtlReplyOutcome, TtlSpec,
-        SCAN_TASK_PACING_CAP,
+        task_pause_flag, ttl_reply_outcome, validate_ttl_spec, BatchTtlProgress,
+        CommandImportLineAction, ExportCommitDecision, KeyDump, KeyProgressUpdate,
+        MonitorSetupDecision, PartFile, RestoreErrorClass, ScanProgressEstimator, TaskCounts,
+        TransferCounts, TransferTally, TtlReplyOutcome, TtlSpec, SCAN_TASK_PACING_CAP,
     };
     use crate::error::{AppError, ErrorCode};
     use crate::models::{
@@ -5364,10 +5262,11 @@ mod tests {
         let event = progress_event_for_key_record(
             record,
             KeyProgressUpdate {
-                processed: 1,
-                succeeded: 1,
-                failed: 0,
-                total: None,
+                counts: TaskCounts {
+                    processed: 1,
+                    succeeded: 1,
+                    failed: 0,
+                },
                 estimated_progress: None,
             },
             vec![KeyEntry {
@@ -5602,10 +5501,10 @@ mod tests {
     #[test]
     fn batch_ttl_progress_counts_unchanged_as_neither_success_nor_failure() {
         let mut progress = BatchTtlProgress::default();
-        progress.record(TtlReplyOutcome::Changed);
-        progress.record(TtlReplyOutcome::Changed);
-        progress.record(TtlReplyOutcome::Unchanged);
-        progress.record(TtlReplyOutcome::Failed);
+        progress.record_ttl_reply(TtlReplyOutcome::Changed);
+        progress.record_ttl_reply(TtlReplyOutcome::Changed);
+        progress.record_ttl_reply(TtlReplyOutcome::Unchanged);
+        progress.record_ttl_reply(TtlReplyOutcome::Failed);
 
         assert_eq!(progress.processed, 4);
         assert_eq!(progress.succeeded, 2);
@@ -5736,7 +5635,7 @@ mod tests {
 
     #[test]
     fn batch_delete_completed_notice_only_speaks_for_the_dry_run() {
-        let progress = BatchDeleteProgress {
+        let progress = TaskCounts {
             processed: 12_431,
             succeeded: 0,
             failed: 0,
@@ -5749,7 +5648,7 @@ mod tests {
         // 真跑靠计数说话，不必再来一句
         assert_eq!(
             batch_delete_completed_notice(
-                BatchDeleteProgress {
+                TaskCounts {
                     processed: 12_431,
                     succeeded: 12_400,
                     failed: 0,
@@ -5843,22 +5742,6 @@ mod tests {
         assert_eq!(failed_code(&snapshot), Some("redis.task_failed"));
     }
 
-    #[test]
-    fn records_successful_delete_chunk_counts_before_later_cancellation() {
-        let mut progress = BatchDeleteProgress::default();
-
-        record_batch_delete_success(&mut progress, 3, 2);
-
-        assert_eq!(
-            progress,
-            BatchDeleteProgress {
-                processed: 3,
-                succeeded: 2,
-                failed: 0,
-            }
-        );
-    }
-
     /// 有落点那条路发的是 5000 条独立的单 key `DEL`（同节点也不能合成一条，
     /// 跨槽位会被拒），请求体积与解析开销高一个量级，所以块要更小。
     #[test]
@@ -5878,9 +5761,17 @@ mod tests {
         .await;
         cancel_task(&state, &started.task_id).await.unwrap();
 
-        let snapshot = mark_task_counts(&state, &started.task_id, 3, 2, 0)
-            .await
-            .unwrap();
+        let snapshot = mark_task_counts(
+            &state,
+            &started.task_id,
+            TaskCounts {
+                processed: 3,
+                succeeded: 2,
+                failed: 0,
+            },
+        )
+        .await
+        .unwrap();
 
         assert_eq!(snapshot.status, TaskStatus::Cancelled);
         assert_eq!(snapshot.processed, 3);
@@ -6013,9 +5904,17 @@ mod tests {
         .await;
         cancel_task(&state, &started.task_id).await.unwrap();
 
-        let snapshot = mark_task_counts(&state, &started.task_id, 1, 1, 0)
-            .await
-            .unwrap();
+        let snapshot = mark_task_counts(
+            &state,
+            &started.task_id,
+            TaskCounts {
+                processed: 1,
+                succeeded: 1,
+                failed: 0,
+            },
+        )
+        .await
+        .unwrap();
         let event = progress_event(
             &snapshot,
             vec![TaskEventItem::Memory {
@@ -6055,9 +5954,17 @@ mod tests {
         .await
         .unwrap();
 
-        let snapshot = mark_task_counts(&state, &started.task_id, 1, 1, 0)
-            .await
-            .unwrap();
+        let snapshot = mark_task_counts(
+            &state,
+            &started.task_id,
+            TaskCounts {
+                processed: 1,
+                succeeded: 1,
+                failed: 0,
+            },
+        )
+        .await
+        .unwrap();
 
         assert_eq!(snapshot.status, TaskStatus::Failed);
         assert_eq!(failed_code(&snapshot), Some("redis.task_failed"));
@@ -6235,10 +6142,11 @@ mod tests {
         let event = progress_event_for_key_record(
             record,
             KeyProgressUpdate {
-                processed: 1,
-                succeeded: 1,
-                failed: 0,
-                total: None,
+                counts: TaskCounts {
+                    processed: 1,
+                    succeeded: 1,
+                    failed: 0,
+                },
                 estimated_progress: Some(0.25),
             },
             vec![],

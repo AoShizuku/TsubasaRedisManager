@@ -1,6 +1,6 @@
 # 新建与克隆
 
-覆盖：`src-tauri/src/services/key_write.rs`、`src-tauri/src/services/clone_task.rs`、`src-tauri/src/services/connection.rs`（`open_transfer_runtime`）、`src-tauri/src/services/task.rs`（`cancel_task` 的克隆分支）、`src-tauri/src/models.rs`（`ClonePhase`、`CloneTaskSnapshot`、`TaskEventItem::Clone`）、`src/api/notices.ts`（`cloneText`）
+覆盖：`src-tauri/src/services/key_write.rs`、`src-tauri/src/services/clone_task.rs`、`src-tauri/src/services/connection.rs`（`open_transfer_runtime`）、`src-tauri/src/services/task/registry.rs`（`cancel_task` 的克隆分支）、`src-tauri/src/models.rs`（`ClonePhase`、`CloneTaskSnapshot`、`TaskEventItem::Clone`）、`src/api/notices.ts`（`cloneText`）
 
 两条写路径，共同的底线是**不覆盖**、**不经过查看器**。对话框与克隆结果的消费见
 [frontend/key-write-dialog](../frontend/key-write-dialog.md)。

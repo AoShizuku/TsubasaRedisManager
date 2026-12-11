@@ -1,6 +1,6 @@
 # 集群
 
-覆盖：`src-tauri/src/services/executor.rs`（`PipelineTarget`）、`src-tauri/src/services/task.rs`（`KeyBatch`、`ScanPage`、`scan_one_page_with_nodes`、`scan_cluster_one_page`、`delete_key_chunk`、`apply_ttl_batch`、`dump_key_chunk`、分块常量）、`src-tauri/src/services/connection.rs`（`annotate_keys`、`encode_cluster_scan_cursor`、`decode_cluster_scan_cursor`、`scan_cluster_keys`）
+覆盖：`src-tauri/src/services/executor.rs`（`PipelineTarget`）、`src-tauri/src/services/task/scan_page.rs`（`KeyBatch`、`ScanPage`、`scan_one_page_with_nodes`、`scan_cluster_one_page`）、`src-tauri/src/services/task/batch.rs`（`delete_key_chunk`、`apply_ttl_batch`、分块常量）、`src-tauri/src/services/task/export.rs`（`dump_key_chunk`、`EXPORT_CHUNK`）、`src-tauri/src/services/connection.rs`（`annotate_keys`、`encode_cluster_scan_cursor`、`decode_cluster_scan_cursor`、`scan_cluster_keys`）
 
 ## Pipeline 必须说明落点
 

@@ -19,7 +19,7 @@ Redis 连接、协议细节与长耗时任务都在后端。
 | `src-tauri/src/services/values.rs` | 按类型划分的语义化取值 / 写入命令，功能路径的主入口 |
 | `src-tauri/src/services/executor.rs` | 连接抽象与 pipeline，`PipelineTarget` 管集群落点 |
 | `src-tauri/src/services/capabilities.rs` | 服务端身份与能力注册表，建连时探测、运行时降级 |
-| `src-tauri/src/services/task.rs` | 长耗时任务：扫描、批量删除 / TTL、导入导出、Monitor、订阅、内存分析 |
+| `src-tauri/src/services/task.rs`、`task/` | 长耗时任务：扫描、批量删除 / TTL、导入导出、Monitor、订阅、内存分析。按任务分文件，共用的任务上下文与注册表在 `context.rs`、`registry.rs`；`task.rs` 是模块根，再导出对外的入口 |
 | `src-tauri/src/services/key_write.rs`、`clone_task.rs` | 新建 Key 与跨连接克隆 |
 | `doc/fe_ref/` | 静态 HTML 视觉原型，浏览器直接打开；只表达视觉，行为以本目录文档为准 |
 

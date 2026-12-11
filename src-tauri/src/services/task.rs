@@ -10,6 +10,7 @@ use crate::state::{AppState, RedisExecutorHandle, RedisSessionRuntimeHandle, Tas
 use futures_util::StreamExt;
 use redis::FromRedisValue;
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -227,8 +228,146 @@ async fn ensure_session_writable(
     Ok(())
 }
 
-fn emit_task_event(sink: &TaskEventSink, event: TaskProgressEvent) {
-    sink(event);
+/// 一个已登记任务的运行上下文：事件出口、任务 id、它所在的连接、取消与暂停标志。
+///
+/// `spawn_task` 登记任务后造好它，交给主循环。主循环的检查点、进度与结局都经它：
+/// 每个方法先改注册表里的那条记录，再按改完的快照发事件。
+struct TaskCtx {
+    sink: TaskEventSink,
+    state: AppState,
+    task_id: String,
+    /// 任务所在的会话。Monitor / 订阅走专用连接，用不到它。
+    connection_id: String,
+    cancel: TaskCancelToken,
+    /// 只有扫描任务等它（`wait_while_paused`）；每个任务都取一份，取它没有副作用。
+    paused: TaskPauseFlag,
+}
+
+impl TaskCtx {
+    async fn attach(
+        sink: TaskEventSink,
+        state: &AppState,
+        task_id: String,
+        connection_id: String,
+    ) -> AppResult<Self> {
+        let cancel = task_cancel_token(state, &task_id).await?;
+        let paused = task_pause_flag(state, &task_id).await?;
+        Ok(Self {
+            sink,
+            state: state.clone(),
+            task_id,
+            connection_id,
+            cancel,
+            paused,
+        })
+    }
+
+    fn emit(&self, snapshot: &TaskStatusSnapshot, items: Vec<TaskEventItem>) {
+        (self.sink)(progress_event(snapshot, items));
+    }
+
+    fn cancel_requested(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// 检查点：取消已经到了就发取消快照、返回 `true`，调用方据此收手。
+    async fn stop_if_cancelled(&self) -> bool {
+        if !self.cancel_requested() {
+            return false;
+        }
+        self.emit_cancelled().await;
+        true
+    }
+
+    /// 以取消收场：置已取消（已是终态则保持原样），发快照。
+    async fn emit_cancelled(&self) {
+        if let Ok(snapshot) = cancel_task(&self.state, &self.task_id).await {
+            self.emit(&snapshot, vec![]);
+        }
+    }
+
+    /// 暂停中就等，恢复或取消就返回。只在扫描循环的页间调用 ——
+    /// 不持有 executor 锁，暂停不影响同会话的交互命令。
+    async fn wait_while_paused(&self) {
+        while self.paused.load(Ordering::SeqCst) && !self.cancel_requested() {
+            tokio::time::sleep(TASK_PAUSE_POLL_INTERVAL).await;
+        }
+    }
+
+    /// 记一次计数进度并发事件（`mark_task_counts`）。已取消的任务照样记数、照样发——
+    /// 在途的那一批落地了，计数要对得上库里；已完成、已失败的不动，也不发。
+    async fn report(&self, counts: TaskCounts, items: Vec<TaskEventItem>) {
+        if let Ok(snapshot) = mark_task_counts(&self.state, &self.task_id, counts).await {
+            if matches!(
+                snapshot.status,
+                TaskStatus::Progress | TaskStatus::Cancelled
+            ) {
+                self.emit(&snapshot, items);
+            }
+        }
+    }
+
+    /// 扫描任务一页的进度：带这一页的 key 与近似进度，终态（含取消）不再发。
+    /// 状态迁移与发事件在同一次持有注册表锁的过程中完成。
+    async fn report_keys(&self, update: KeyProgressUpdate, keys: Vec<KeyEntry>) {
+        let mut tasks = self.state.tasks.lock().await;
+        let Some(record) = tasks.get_mut(&self.task_id) else {
+            return;
+        };
+        if let Some(event) = progress_event_for_key_record(record, update, keys) {
+            (self.sink)(event);
+        }
+    }
+
+    /// 任务判失败并发事件。会话中途没了（`ConnectionNotFound`）也走这里：
+    /// 失败原因只带句子（`mark_task_failed`），连接 id 不进快照。
+    async fn fail(&self, error: &AppError) {
+        if let Ok(snapshot) = mark_task_failed(&self.state, &self.task_id, error).await {
+            self.emit(&snapshot, vec![]);
+        }
+    }
+
+    /// 终态不被覆盖的完成（`mark_task_completed`）：扫描、Monitor、订阅。
+    async fn complete(&self) {
+        if let Ok(snapshot) = mark_task_completed(&self.state, &self.task_id).await {
+            self.emit(&snapshot, vec![]);
+        }
+    }
+
+    /// 以完成为准的完成（`mark_task_completed_with_notice`）：批量、导入导出、位图计数、内存分析。
+    async fn finish(&self, notice: Option<TaskNotice>, items: Vec<TaskEventItem>) {
+        if let Ok(snapshot) =
+            mark_task_completed_with_notice(&self.state, &self.task_id, notice).await
+        {
+            self.emit(&snapshot, items);
+        }
+    }
+}
+
+/// 登记任务、发首个事件（`Started` 快照，导入导出带上文件路径），把主循环交给运行时，
+/// 立刻返回 `task_id`。
+///
+/// 各 `start_*` 在入口里做完自己的前置校验（只读、能力、参数、取连接名）再调它，
+/// 校验不过的不登记任务。
+async fn spawn_task<Fut>(
+    sink: TaskEventSink,
+    state: &AppState,
+    connection_id: String,
+    connection_name: String,
+    task_type: String,
+    first_items: Vec<TaskEventItem>,
+    run: impl FnOnce(TaskCtx) -> Fut,
+) -> AppResult<crate::models::TaskStarted>
+where
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let snapshot = register_task(state, connection_id.clone(), connection_name, task_type).await;
+    let ctx = TaskCtx::attach(sink, state, snapshot.task_id.clone(), connection_id).await?;
+    ctx.emit(&snapshot, first_items);
+    tokio::spawn(run(ctx));
+    Ok(crate::models::TaskStarted {
+        task_id: snapshot.task_id,
+    })
 }
 
 pub async fn start_load_all_keys_task(
@@ -256,39 +395,22 @@ pub async fn start_memory_analysis_task(
     options: crate::models::MemoryAnalysisTaskOptions,
 ) -> AppResult<crate::models::TaskStarted> {
     let connection_name = require_connection_name(state, &connection_id).await?;
-    let snapshot = register_task(
+    let run = MemoryAnalysisRun {
+        pattern: normalize_scan_pattern(options.pattern),
+        count: normalize_scan_count(options.count),
+        min_size: options.min_size,
+        max_results: options.max_results.unwrap_or(200_000),
+    };
+    spawn_task(
+        sink,
         state,
-        connection_id.clone(),
+        connection_id,
         connection_name,
         "memory_analysis".into(),
+        vec![],
+        move |ctx| run_memory_analysis_task(ctx, run),
     )
-    .await;
-    let task_id = snapshot.task_id.clone();
-    let cancel = task_cancel_token(state, &task_id).await?;
-    emit_task_event(&sink, progress_event(&snapshot, vec![]));
-
-    let state = state.clone();
-    let pattern = normalize_scan_pattern(options.pattern);
-    let count = normalize_scan_count(options.count);
-    let min_size = options.min_size;
-    let max_results = options.max_results.unwrap_or(200_000);
-    let task_id_for_task = task_id.clone();
-    tokio::spawn(async move {
-        run_memory_analysis_task(MemoryAnalysisRun {
-            sink,
-            state,
-            task_id: task_id_for_task,
-            connection_id,
-            pattern,
-            count,
-            min_size,
-            max_results,
-            cancel,
-        })
-        .await;
-    });
-
-    Ok(crate::models::TaskStarted { task_id })
+    .await
 }
 
 pub async fn start_batch_delete_task(
@@ -321,36 +443,22 @@ pub async fn start_batch_delete_task(
         ));
     }
 
-    let snapshot = register_task(
+    let run = BatchDeleteRun {
+        explicit_keys,
+        patterns,
+        dry_run,
+        scan_count: normalize_scan_count(options.count),
+    };
+    spawn_task(
+        sink,
         state,
-        connection_id.clone(),
+        connection_id,
         connection_name,
         batch_task_type("batch_delete", dry_run),
+        vec![],
+        move |ctx| run_batch_delete_task(ctx, run),
     )
-    .await;
-    let task_id = snapshot.task_id.clone();
-    let cancel = task_cancel_token(state, &task_id).await?;
-    emit_task_event(&sink, progress_event(&snapshot, vec![]));
-
-    let state = state.clone();
-    let task_id_for_task = task_id.clone();
-    let scan_count = normalize_scan_count(options.count);
-    tokio::spawn(async move {
-        run_batch_delete_task(BatchDeleteRun {
-            sink,
-            state,
-            task_id: task_id_for_task,
-            connection_id,
-            explicit_keys,
-            patterns,
-            dry_run,
-            scan_count,
-            cancel,
-        })
-        .await;
-    });
-
-    Ok(crate::models::TaskStarted { task_id })
+    .await
 }
 
 pub async fn start_batch_ttl_task(
@@ -396,37 +504,23 @@ pub async fn start_batch_ttl_task(
         ));
     }
 
-    let snapshot = register_task(
+    let run = BatchTtlRun {
+        explicit_keys,
+        patterns,
+        spec,
+        dry_run,
+        scan_count: normalize_scan_count(options.count),
+    };
+    spawn_task(
+        sink,
         state,
-        connection_id.clone(),
+        connection_id,
         connection_name,
         batch_task_type("batch_ttl", dry_run),
+        vec![],
+        move |ctx| run_batch_ttl_task(ctx, run),
     )
-    .await;
-    let task_id = snapshot.task_id.clone();
-    let cancel = task_cancel_token(state, &task_id).await?;
-    emit_task_event(&sink, progress_event(&snapshot, vec![]));
-
-    let state = state.clone();
-    let task_id_for_task = task_id.clone();
-    let scan_count = normalize_scan_count(options.count);
-    tokio::spawn(async move {
-        run_batch_ttl_task(BatchTtlRun {
-            sink,
-            state,
-            task_id: task_id_for_task,
-            connection_id,
-            explicit_keys,
-            patterns,
-            spec,
-            dry_run,
-            scan_count,
-            cancel,
-        })
-        .await;
-    });
-
-    Ok(crate::models::TaskStarted { task_id })
+    .await
 }
 
 pub async fn start_import_keys_task(
@@ -443,39 +537,18 @@ pub async fn start_import_keys_task(
     }
     ensure_session_writable(state, &connection_id, "RESTORE").await?;
     let connection_name = require_connection_name(state, &connection_id).await?;
-    let snapshot = register_task(
+    spawn_task(
+        sink,
         state,
-        connection_id.clone(),
+        connection_id,
         connection_name,
         "import_keys".into(),
+        vec![TaskEventItem::File {
+            path: file_path.clone(),
+        }],
+        move |ctx| run_import_keys_task(ctx, file_path, replace),
     )
-    .await;
-    let task_id = snapshot.task_id.clone();
-    let cancel = task_cancel_token(state, &task_id).await?;
-    emit_task_event(
-        &sink,
-        progress_event(
-            &snapshot,
-            vec![TaskEventItem::File {
-                path: file_path.clone(),
-            }],
-        ),
-    );
-    let state = state.clone();
-    let task_id_for_task = task_id.clone();
-    tokio::spawn(async move {
-        run_import_keys_task(
-            sink,
-            state,
-            task_id_for_task,
-            connection_id,
-            file_path,
-            replace,
-            cancel,
-        )
-        .await;
-    });
-    Ok(crate::models::TaskStarted { task_id })
+    .await
 }
 
 pub async fn start_import_commands_task(
@@ -486,38 +559,18 @@ pub async fn start_import_commands_task(
 ) -> AppResult<crate::models::TaskStarted> {
     ensure_session_writable(state, &connection_id, "COMMAND FILE IMPORT").await?;
     let connection_name = require_connection_name(state, &connection_id).await?;
-    let snapshot = register_task(
+    spawn_task(
+        sink,
         state,
-        connection_id.clone(),
+        connection_id,
         connection_name,
         "import_commands".into(),
+        vec![TaskEventItem::File {
+            path: file_path.clone(),
+        }],
+        move |ctx| run_import_commands_task(ctx, file_path),
     )
-    .await;
-    let task_id = snapshot.task_id.clone();
-    let cancel = task_cancel_token(state, &task_id).await?;
-    emit_task_event(
-        &sink,
-        progress_event(
-            &snapshot,
-            vec![TaskEventItem::File {
-                path: file_path.clone(),
-            }],
-        ),
-    );
-    let state = state.clone();
-    let task_id_for_task = task_id.clone();
-    tokio::spawn(async move {
-        run_import_commands_task(
-            sink,
-            state,
-            task_id_for_task,
-            connection_id,
-            file_path,
-            cancel,
-        )
-        .await;
-    });
-    Ok(crate::models::TaskStarted { task_id })
+    .await
 }
 
 pub async fn start_export_keys_task(
@@ -539,44 +592,24 @@ pub async fn start_export_keys_task(
         ));
     }
     let connection_name = require_connection_name(state, &connection_id).await?;
-    let snapshot = register_task(
-        state,
-        connection_id.clone(),
-        connection_name,
-        "export_keys".into(),
-    )
-    .await;
-    let task_id = snapshot.task_id.clone();
-    let cancel = task_cancel_token(state, &task_id).await?;
-    emit_task_event(
-        &sink,
-        progress_event(
-            &snapshot,
-            vec![TaskEventItem::File {
-                path: options.output_path.clone(),
-            }],
-        ),
-    );
-    let state = state.clone();
-    let task_id_for_task = task_id.clone();
     let scope = ExportScope {
         keys: explicit_keys,
         patterns,
         scan_count: normalize_scan_count(options.count),
     };
-    tokio::spawn(async move {
-        run_export_keys_task(
-            sink,
-            state,
-            task_id_for_task,
-            connection_id,
-            scope,
-            options.output_path,
-            cancel,
-        )
-        .await;
-    });
-    Ok(crate::models::TaskStarted { task_id })
+    let output_path = options.output_path;
+    spawn_task(
+        sink,
+        state,
+        connection_id,
+        connection_name,
+        "export_keys".into(),
+        vec![TaskEventItem::File {
+            path: output_path.clone(),
+        }],
+        move |ctx| run_export_keys_task(ctx, scope, output_path),
+    )
+    .await
 }
 
 pub async fn start_monitor_task(
@@ -586,24 +619,16 @@ pub async fn start_monitor_task(
 ) -> AppResult<crate::models::TaskStarted> {
     let config = connection::session_config(state, &connection_id).await?;
     let connection_name = require_connection_name(state, &connection_id).await?;
-    let snapshot = register_task(
+    spawn_task(
+        sink,
         state,
-        connection_id.clone(),
+        connection_id,
         connection_name,
         "monitor".into(),
+        vec![],
+        move |ctx| run_monitor_task(ctx, config),
     )
-    .await;
-    let task_id = snapshot.task_id.clone();
-    let cancel = task_cancel_token(state, &task_id).await?;
-    emit_task_event(&sink, progress_event(&snapshot, vec![]));
-
-    let state = state.clone();
-    let task_id_for_task = task_id.clone();
-    tokio::spawn(async move {
-        run_monitor_task(sink, state, task_id_for_task, config, cancel).await;
-    });
-
-    Ok(crate::models::TaskStarted { task_id })
+    .await
 }
 
 pub async fn start_subscription_task(
@@ -619,24 +644,16 @@ pub async fn start_subscription_task(
         crate::models::SubscriptionKind::Subscribe => "subscribe",
         crate::models::SubscriptionKind::Psubscribe => "psubscribe",
     };
-    let snapshot = register_task(
+    spawn_task(
+        sink,
         state,
-        connection_id.clone(),
+        connection_id,
         connection_name,
         task_type.into(),
+        vec![],
+        move |ctx| run_subscription_task(ctx, config, kind, values),
     )
-    .await;
-    let task_id = snapshot.task_id.clone();
-    let cancel = task_cancel_token(state, &task_id).await?;
-    emit_task_event(&sink, progress_event(&snapshot, vec![]));
-
-    let state = state.clone();
-    let task_id_for_task = task_id.clone();
-    tokio::spawn(async move {
-        run_subscription_task(sink, state, task_id_for_task, config, kind, values, cancel).await;
-    });
-
-    Ok(crate::models::TaskStarted { task_id })
+    .await
 }
 
 async fn start_scan_task(
@@ -647,64 +664,34 @@ async fn start_scan_task(
     options: crate::models::KeyScanTaskOptions,
 ) -> AppResult<crate::models::TaskStarted> {
     let connection_name = require_connection_name(state, &connection_id).await?;
-    let snapshot = register_task(
+    let run = ScanRun {
+        pattern: normalize_scan_pattern(options.pattern),
+        count: normalize_scan_count(options.count),
+        with_ttl: options.with_ttl.unwrap_or(false),
+    };
+    spawn_task(
+        sink,
         state,
-        connection_id.clone(),
+        connection_id,
         connection_name,
         task_type.into(),
+        vec![],
+        move |ctx| run_scan_task(ctx, run),
     )
-    .await;
-    let task_id = snapshot.task_id.clone();
-    let cancel = task_cancel_token(state, &task_id).await?;
-    let paused = task_pause_flag(state, &task_id).await?;
-    emit_task_event(&sink, progress_event(&snapshot, vec![]));
-
-    let state = state.clone();
-    let pattern = normalize_scan_pattern(options.pattern);
-    let count = normalize_scan_count(options.count);
-    let with_ttl = options.with_ttl.unwrap_or(false);
-    let task_id_for_task = task_id.clone();
-    tokio::spawn(async move {
-        run_scan_task(ScanRun {
-            sink,
-            state,
-            task_id: task_id_for_task,
-            connection_id,
-            pattern,
-            count,
-            with_ttl,
-            cancel,
-            paused,
-        })
-        .await;
-    });
-
-    Ok(crate::models::TaskStarted { task_id })
+    .await
 }
 
 struct ScanRun {
-    sink: TaskEventSink,
-    state: AppState,
-    task_id: String,
-    connection_id: String,
     pattern: Option<String>,
     count: usize,
     with_ttl: bool,
-    cancel: TaskCancelToken,
-    paused: TaskPauseFlag,
 }
 
-async fn run_scan_task(run: ScanRun) {
+async fn run_scan_task(ctx: TaskCtx, run: ScanRun) {
     let ScanRun {
-        sink,
-        state,
-        task_id,
-        connection_id,
         pattern,
         count,
         with_ttl,
-        cancel,
-        paused,
     } = run;
     let mut cursor = "0".to_string();
     let mut counts = TaskCounts::default();
@@ -715,28 +702,22 @@ async fn run_scan_task(run: ScanRun) {
     let mut estimator: Option<ScanProgressEstimator> = None;
 
     loop {
-        if cancel.load(Ordering::SeqCst) {
-            if let Ok(snapshot) = cancel_task(&state, &task_id).await {
-                emit_task_event(&sink, progress_event(&snapshot, vec![]));
-            }
+        if ctx.stop_if_cancelled().await {
             return;
         }
 
         // 窗口隐藏时前端把任务暂停（`redis_set_task_paused`），恢复后从当前
         // 游标继续。等待发生在页间、executor 锁之外 —— 暂停中的任务不挡
         // 交互命令。等待期间的取消由紧随其后的检查兜住。
-        wait_while_paused(&paused, &cancel).await;
-        if cancel.load(Ordering::SeqCst) {
-            if let Ok(snapshot) = cancel_task(&state, &task_id).await {
-                emit_task_event(&sink, progress_event(&snapshot, vec![]));
-            }
+        ctx.wait_while_paused().await;
+        if ctx.stop_if_cancelled().await {
             return;
         }
 
-        let runtime = match require_session_runtime(&state, &connection_id).await {
+        let runtime = match require_session_runtime(&ctx.state, &ctx.connection_id).await {
             Ok(runtime) => runtime,
             Err(error) => {
-                emit_failed_for_error(&sink, &state, &task_id, &error).await;
+                ctx.fail(&error).await;
                 return;
             }
         };
@@ -762,19 +743,14 @@ async fn run_scan_task(run: ScanRun) {
             (page, started.elapsed())
         };
 
-        if cancel.load(Ordering::SeqCst) {
-            if let Ok(snapshot) = cancel_task(&state, &task_id).await {
-                emit_task_event(&sink, progress_event(&snapshot, vec![]));
-            }
+        if ctx.stop_if_cancelled().await {
             return;
         }
 
         let (next_cursor, entries) = match page {
             Ok(page) => page,
             Err(error) => {
-                if let Ok(event) = mark_task_failed_event(&state, &task_id, &error).await {
-                    emit_task_event(&sink, event);
-                }
+                ctx.fail(&error).await;
                 return;
             }
         };
@@ -790,10 +766,7 @@ async fn run_scan_task(run: ScanRun) {
         // 不发事件，前端的「约 P%」就停在上一页。页间 pacing 等量于页耗时，
         // 本机全空页的最坏情况也就几百条/秒，仍低于 Monitor 的千条级，
         // 这个频道扛得住。
-        let _ = emit_task_key_progress_event(
-            &sink,
-            &state,
-            &task_id,
+        ctx.report_keys(
             KeyProgressUpdate {
                 counts,
                 estimated_progress,
@@ -806,9 +779,7 @@ async fn run_scan_task(run: ScanRun) {
         match scan_pacing_delay(&cursor, page_cost) {
             // 游标归零 = 最后一页：立刻完成，不再 pacing。
             None => {
-                if let Ok(snapshot) = mark_task_completed(&state, &task_id).await {
-                    emit_task_event(&sink, progress_event(&snapshot, vec![]));
-                }
+                ctx.complete().await;
                 return;
             }
             Some(delay) => {
@@ -829,18 +800,6 @@ async fn run_scan_task(run: ScanRun) {
 /// 不睡，任务立刻完成。占空比与封顶的论证见 `SCAN_TASK_PACING_CAP`。
 fn scan_pacing_delay(next_cursor: &str, page_cost: Duration) -> Option<Duration> {
     (next_cursor != "0").then_some(page_cost.min(SCAN_TASK_PACING_CAP))
-}
-
-/// 暂停中就等，恢复或取消就返回。只在扫描循环的页间调用 ——
-/// 不持有 executor 锁，暂停不影响同会话的交互命令。
-async fn wait_while_paused(paused: &TaskPauseFlag, cancel: &TaskCancelToken) {
-    while should_keep_waiting_while_paused(paused, cancel) {
-        tokio::time::sleep(TASK_PAUSE_POLL_INTERVAL).await;
-    }
-}
-
-fn should_keep_waiting_while_paused(paused: &TaskPauseFlag, cancel: &TaskCancelToken) -> bool {
-    paused.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst)
 }
 
 /* ── 扫描进度的近似估算（doc/backend/tasks.md「扫描任务：只报命中数」）─────────────────
@@ -1072,26 +1031,20 @@ async fn cluster_estimator_inputs(
     }
 }
 
-async fn run_monitor_task(
-    sink: TaskEventSink,
-    state: AppState,
-    task_id: String,
-    config: crate::models::ConnectionConfig,
-    cancel: TaskCancelToken,
-) {
-    if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
+async fn run_monitor_task(ctx: TaskCtx, config: crate::models::ConnectionConfig) {
+    if ctx.stop_if_cancelled().await {
         return;
     }
 
     let dedicated_result = connection::open_dedicated_client(&config).await;
-    match monitor_setup_decision(&dedicated_result, &cancel) {
+    match monitor_setup_decision(&dedicated_result, &ctx.cancel) {
         MonitorSetupDecision::Cancelled => {
-            let _ = emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await;
+            let _ = ctx.stop_if_cancelled().await;
             return;
         }
         MonitorSetupDecision::Failed => {
             if let Err(error) = dedicated_result {
-                emit_failed_for_error(&sink, &state, &task_id, &error).await;
+                ctx.fail(&error).await;
             }
             return;
         }
@@ -1103,20 +1056,15 @@ async fn run_monitor_task(
     };
 
     let monitor_result = dedicated.client.get_async_monitor().await;
-    match monitor_setup_decision(&monitor_result, &cancel) {
+    match monitor_setup_decision(&monitor_result, &ctx.cancel) {
         MonitorSetupDecision::Cancelled => {
-            let _ = emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await;
+            let _ = ctx.stop_if_cancelled().await;
             return;
         }
         MonitorSetupDecision::Failed => {
             if let Err(error) = monitor_result {
-                emit_failed_for_error(
-                    &sink,
-                    &state,
-                    &task_id,
-                    &AppError::RedisConnectionFailed(error.to_string()),
-                )
-                .await;
+                ctx.fail(&AppError::RedisConnectionFailed(error.to_string()))
+                    .await;
             }
             return;
         }
@@ -1132,7 +1080,7 @@ async fn run_monitor_task(
     let mut succeeded = 0_u64;
 
     loop {
-        if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
+        if ctx.stop_if_cancelled().await {
             return;
         }
 
@@ -1140,14 +1088,14 @@ async fn run_monitor_task(
             line = stream.next() => {
                 match line {
                     Some(raw) => {
-                        if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
+                        if ctx.stop_if_cancelled().await {
                             return;
                         }
                         processed += 1;
                         succeeded += 1;
                         if let Ok(snapshot) = mark_task_progress(
-                            &state,
-                            &task_id,
+                            &ctx.state,
+                            &ctx.task_id,
                             processed,
                             succeeded,
                             0,
@@ -1158,20 +1106,12 @@ async fn run_monitor_task(
                             if let Some(event) =
                                 monitor_progress_event_for_snapshot(&snapshot, &raw)
                             {
-                                emit_task_event(&sink, event);
+                                (ctx.sink)(event);
                             }
                         }
                     }
                     None => {
-                        if let Ok(snapshot) = mark_task_completed(&state, &task_id).await {
-                            emit_task_event(
-                                &sink,
-                                progress_event(
-                                    &snapshot,
-                                    vec![],
-                                ),
-                            );
-                        }
+                        ctx.complete().await;
                         return;
                     }
                 }
@@ -1182,27 +1122,24 @@ async fn run_monitor_task(
 }
 
 async fn run_subscription_task(
-    sink: TaskEventSink,
-    state: AppState,
-    task_id: String,
+    ctx: TaskCtx,
     config: crate::models::ConnectionConfig,
     kind: crate::models::SubscriptionKind,
     values: Vec<String>,
-    cancel: TaskCancelToken,
 ) {
-    if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
+    if ctx.stop_if_cancelled().await {
         return;
     }
 
     let dedicated_result = connection::open_dedicated_client(&config).await;
-    match monitor_setup_decision(&dedicated_result, &cancel) {
+    match monitor_setup_decision(&dedicated_result, &ctx.cancel) {
         MonitorSetupDecision::Cancelled => {
-            let _ = emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await;
+            let _ = ctx.stop_if_cancelled().await;
             return;
         }
         MonitorSetupDecision::Failed => {
             if let Err(error) = dedicated_result {
-                emit_failed_for_error(&sink, &state, &task_id, &error).await;
+                ctx.fail(&error).await;
             }
             return;
         }
@@ -1214,20 +1151,15 @@ async fn run_subscription_task(
     };
 
     let pubsub_result = dedicated.client.get_async_pubsub().await;
-    match monitor_setup_decision(&pubsub_result, &cancel) {
+    match monitor_setup_decision(&pubsub_result, &ctx.cancel) {
         MonitorSetupDecision::Cancelled => {
-            let _ = emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await;
+            let _ = ctx.stop_if_cancelled().await;
             return;
         }
         MonitorSetupDecision::Failed => {
             if let Err(error) = pubsub_result {
-                emit_failed_for_error(
-                    &sink,
-                    &state,
-                    &task_id,
-                    &AppError::RedisConnectionFailed(error.to_string()),
-                )
-                .await;
+                ctx.fail(&AppError::RedisConnectionFailed(error.to_string()))
+                    .await;
             }
             return;
         }
@@ -1242,20 +1174,15 @@ async fn run_subscription_task(
         crate::models::SubscriptionKind::Subscribe => pubsub.subscribe(values.as_slice()).await,
         crate::models::SubscriptionKind::Psubscribe => pubsub.psubscribe(values.as_slice()).await,
     };
-    match monitor_setup_decision(&subscribe_result, &cancel) {
+    match monitor_setup_decision(&subscribe_result, &ctx.cancel) {
         MonitorSetupDecision::Cancelled => {
-            let _ = emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await;
+            let _ = ctx.stop_if_cancelled().await;
             return;
         }
         MonitorSetupDecision::Failed => {
             if let Err(error) = subscribe_result {
-                emit_failed_for_error(
-                    &sink,
-                    &state,
-                    &task_id,
-                    &AppError::RedisConnectionFailed(error.to_string()),
-                )
-                .await;
+                ctx.fail(&AppError::RedisConnectionFailed(error.to_string()))
+                    .await;
             }
             return;
         }
@@ -1268,7 +1195,7 @@ async fn run_subscription_task(
     let mut succeeded = 0_u64;
 
     loop {
-        if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
+        if ctx.stop_if_cancelled().await {
             return;
         }
 
@@ -1276,14 +1203,14 @@ async fn run_subscription_task(
             message = stream.next() => {
                 match message {
                     Some(message) => {
-                        if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
+                        if ctx.stop_if_cancelled().await {
                             return;
                         }
                         processed += 1;
                         succeeded += 1;
                         if let Ok(snapshot) = mark_task_progress(
-                            &state,
-                            &task_id,
+                            &ctx.state,
+                            &ctx.task_id,
                             processed,
                             succeeded,
                             0,
@@ -1305,25 +1232,16 @@ async fn run_subscription_task(
                                 &payload,
                             )
                             {
-                                emit_task_event(&sink, event);
+                                (ctx.sink)(event);
                             }
                         }
                     }
                     None => {
-                        if subscription_stream_end_status(&cancel) == TaskStatus::Cancelled {
-                            let _ =
-                                emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await;
+                        if subscription_stream_end_status(&ctx.cancel) == TaskStatus::Cancelled {
+                            let _ = ctx.stop_if_cancelled().await;
                             return;
                         }
-                        if let Ok(snapshot) = mark_task_completed(&state, &task_id).await {
-                            emit_task_event(
-                                &sink,
-                                progress_event(
-                                    &snapshot,
-                                    vec![],
-                                ),
-                            );
-                        }
+                        ctx.complete().await;
                         return;
                     }
                 }
@@ -1334,28 +1252,18 @@ async fn run_subscription_task(
 }
 
 struct BatchDeleteRun {
-    sink: TaskEventSink,
-    state: AppState,
-    task_id: String,
-    connection_id: String,
     explicit_keys: Vec<Vec<u8>>,
     patterns: Vec<String>,
     dry_run: bool,
     scan_count: usize,
-    cancel: TaskCancelToken,
 }
 
 struct BatchTtlRun {
-    sink: TaskEventSink,
-    state: AppState,
-    task_id: String,
-    connection_id: String,
     explicit_keys: Vec<Vec<u8>>,
     patterns: Vec<String>,
     spec: TtlSpec,
     dry_run: bool,
     scan_count: usize,
-    cancel: TaskCancelToken,
 }
 
 /// 要设的 TTL。三种模式与 `doc/frontend/ttl.md`「三个模式直接对应三条命令」一一对应。
@@ -1403,15 +1311,10 @@ impl TaskCounts {
 }
 
 struct MemoryAnalysisRun {
-    sink: TaskEventSink,
-    state: AppState,
-    task_id: String,
-    connection_id: String,
     pattern: Option<String>,
     count: usize,
     min_size: Option<u64>,
     max_results: usize,
-    cancel: TaskCancelToken,
 }
 
 /// 批量删除的分块大小：**一条** `DEL` 的参数个数。
@@ -1458,34 +1361,31 @@ fn should_honor_cancel_after_memory_key(
     has_more_current_keys || has_more_scan_pages
 }
 
-async fn run_batch_delete_task(run: BatchDeleteRun) {
+async fn run_batch_delete_task(ctx: TaskCtx, run: BatchDeleteRun) {
     let BatchDeleteRun {
-        sink,
-        state,
-        task_id,
-        connection_id,
         explicit_keys,
         patterns,
         dry_run,
         scan_count,
-        cancel,
     } = run;
     let mut progress = TaskCounts::default();
 
     // 勾选来的显式列表。集群下它跨槽位，没有统一落点 —— 传 `None`，
     // `delete_key_chunk` 据此退化成逐 key。
-    for chunk in chunk_keys(explicit_keys, batch_delete_chunk_size(false)) {
-        if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
+    for chunk in explicit_keys.chunks(batch_delete_chunk_size(false)) {
+        if ctx.stop_if_cancelled().await {
             return;
         }
 
-        match delete_chunk_for_connection(&state, &connection_id, &chunk, None, dry_run).await {
+        match delete_chunk_for_connection(&ctx.state, &ctx.connection_id, chunk, None, dry_run)
+            .await
+        {
             Ok(count) => {
                 progress.add(deleted_counts(chunk.len(), count));
-                emit_progress_counts(&sink, &state, &task_id, progress, vec![]).await;
+                ctx.report(progress, vec![]).await;
             }
             Err(error) => {
-                emit_failed_for_error(&sink, &state, &task_id, &error).await;
+                ctx.fail(&error).await;
                 return;
             }
         }
@@ -1494,7 +1394,7 @@ async fn run_batch_delete_task(run: BatchDeleteRun) {
     for pattern in patterns {
         let mut cursor = "0".to_string();
         loop {
-            if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
+            if ctx.stop_if_cancelled().await {
                 return;
             }
 
@@ -1502,22 +1402,22 @@ async fn run_batch_delete_task(run: BatchDeleteRun) {
             // 逐 key 一次往返 —— 树右键一个百万级前缀时那是不可用的。
             // 见 `doc/backend/cluster.md`「批量写：按节点整批或逐 key」。
             let page = scan_page_with_nodes_for_connection(
-                &state,
-                &connection_id,
+                &ctx.state,
+                &ctx.connection_id,
                 &cursor,
                 Some(&pattern),
                 scan_count,
             )
             .await;
 
-            if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
+            if ctx.stop_if_cancelled().await {
                 return;
             }
 
             let page = match page {
                 Ok(page) => page,
                 Err(error) => {
-                    emit_failed_for_error(&sink, &state, &task_id, &error).await;
+                    ctx.fail(&error).await;
                     return;
                 }
             };
@@ -1529,19 +1429,25 @@ async fn run_batch_delete_task(run: BatchDeleteRun) {
                     .as_ref()
                     .map(|(host, port)| (host.as_str(), *port));
                 for chunk in batch.keys.chunks(batch_delete_chunk_size(node.is_some())) {
-                    if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
+                    if ctx.stop_if_cancelled().await {
                         return;
                     }
 
-                    match delete_chunk_for_connection(&state, &connection_id, chunk, node, dry_run)
-                        .await
+                    match delete_chunk_for_connection(
+                        &ctx.state,
+                        &ctx.connection_id,
+                        chunk,
+                        node,
+                        dry_run,
+                    )
+                    .await
                     {
                         Ok(count) => {
                             progress.add(deleted_counts(chunk.len(), count));
-                            emit_progress_counts(&sink, &state, &task_id, progress, vec![]).await;
+                            ctx.report(progress, vec![]).await;
                         }
                         Err(error) => {
-                            emit_failed_for_error(&sink, &state, &task_id, &error).await;
+                            ctx.fail(&error).await;
                             return;
                         }
                     }
@@ -1556,39 +1462,34 @@ async fn run_batch_delete_task(run: BatchDeleteRun) {
     }
 
     let notice = batch_delete_completed_notice(progress, dry_run);
-    if let Ok(snapshot) = mark_task_completed_with_notice(&state, &task_id, notice).await {
-        emit_task_event(&sink, progress_event(&snapshot, vec![]));
-    }
+    ctx.finish(notice, vec![]).await;
 }
 
-async fn run_batch_ttl_task(run: BatchTtlRun) {
+async fn run_batch_ttl_task(ctx: TaskCtx, run: BatchTtlRun) {
     let BatchTtlRun {
-        sink,
-        state,
-        task_id,
-        connection_id,
         explicit_keys,
         patterns,
         spec,
         dry_run,
         scan_count,
-        cancel,
     } = run;
     let mut progress = BatchTtlProgress::default();
 
     // 勾选来的显式列表。集群下它跨槽位，没有统一落点 —— 传 `None`，
     // `apply_ttl_batch` 据此退化成逐 key。
-    for chunk in chunk_keys(explicit_keys, BATCH_TTL_CHUNK) {
-        if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
+    for chunk in explicit_keys.chunks(BATCH_TTL_CHUNK) {
+        if ctx.stop_if_cancelled().await {
             return;
         }
-        match apply_ttl_for_connection(&state, &connection_id, &chunk, None, &spec, dry_run).await {
+        match apply_ttl_for_connection(&ctx.state, &ctx.connection_id, chunk, None, &spec, dry_run)
+            .await
+        {
             Ok(outcome) => {
                 progress.add(outcome);
-                emit_progress_counts(&sink, &state, &task_id, progress, vec![]).await;
+                ctx.report(progress, vec![]).await;
             }
             Err(error) => {
-                emit_failed_for_error(&sink, &state, &task_id, &error).await;
+                ctx.fail(&error).await;
                 return;
             }
         }
@@ -1597,13 +1498,13 @@ async fn run_batch_ttl_task(run: BatchTtlRun) {
     for pattern in patterns {
         let mut cursor = "0".to_string();
         loop {
-            if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
+            if ctx.stop_if_cancelled().await {
                 return;
             }
 
             let page = match scan_page_with_nodes_for_connection(
-                &state,
-                &connection_id,
+                &ctx.state,
+                &ctx.connection_id,
                 &cursor,
                 Some(&pattern),
                 scan_count,
@@ -1612,7 +1513,7 @@ async fn run_batch_ttl_task(run: BatchTtlRun) {
             {
                 Ok(page) => page,
                 Err(error) => {
-                    emit_failed_for_error(&sink, &state, &task_id, &error).await;
+                    ctx.fail(&error).await;
                     return;
                 }
             };
@@ -1624,12 +1525,12 @@ async fn run_batch_ttl_task(run: BatchTtlRun) {
                     .as_ref()
                     .map(|(host, port)| (host.as_str(), *port));
                 for chunk in batch.keys.chunks(BATCH_TTL_CHUNK) {
-                    if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
+                    if ctx.stop_if_cancelled().await {
                         return;
                     }
                     match apply_ttl_for_connection(
-                        &state,
-                        &connection_id,
+                        &ctx.state,
+                        &ctx.connection_id,
                         chunk,
                         node,
                         &spec,
@@ -1639,10 +1540,10 @@ async fn run_batch_ttl_task(run: BatchTtlRun) {
                     {
                         Ok(outcome) => {
                             progress.add(outcome);
-                            emit_progress_counts(&sink, &state, &task_id, progress, vec![]).await;
+                            ctx.report(progress, vec![]).await;
                         }
                         Err(error) => {
-                            emit_failed_for_error(&sink, &state, &task_id, &error).await;
+                            ctx.fail(&error).await;
                             return;
                         }
                     }
@@ -1657,9 +1558,7 @@ async fn run_batch_ttl_task(run: BatchTtlRun) {
     }
 
     let notice = batch_ttl_completed_notice(progress, dry_run);
-    if let Ok(snapshot) = mark_task_completed_with_notice(&state, &task_id, notice).await {
-        emit_task_event(&sink, progress_event(&snapshot, vec![]));
-    }
+    ctx.finish(notice, vec![]).await;
 }
 
 pub async fn apply_ttl_for_connection<K: AsRef<[u8]>>(
@@ -1767,26 +1666,14 @@ pub async fn apply_ttl_batch<K: AsRef<[u8]>>(
     Ok(progress)
 }
 
-async fn run_import_keys_task(
-    sink: TaskEventSink,
-    state: AppState,
-    task_id: String,
-    connection_id: String,
-    file_path: String,
-    replace: bool,
-    cancel: TaskCancelToken,
-) {
+async fn run_import_keys_task(ctx: TaskCtx, file_path: String, replace: bool) {
     let end = import_keys_from_file(
-        &state,
-        &connection_id,
+        &ctx.state,
+        &ctx.connection_id,
         Path::new(&file_path),
         replace,
-        &cancel,
-        &mut TaskProgressReporter {
-            sink: &sink,
-            state: &state,
-            task_id: &task_id,
-        },
+        &ctx.cancel,
+        &mut TaskProgressReporter(&ctx),
     )
     .await;
     let notice = match &end {
@@ -1796,7 +1683,7 @@ async fn run_import_keys_task(
         } => import_completed_notice(*counts, first_failure.clone()),
         _ => None,
     };
-    finish_transfer_task(&sink, &state, &task_id, end, notice, file_path).await;
+    finish_transfer_task(&ctx, end, notice, file_path).await;
 }
 
 /// 一行 `RESTORE` 的结局。
@@ -1927,24 +1814,13 @@ fn import_completed_notice(
     })
 }
 
-async fn run_import_commands_task(
-    sink: TaskEventSink,
-    state: AppState,
-    task_id: String,
-    connection_id: String,
-    file_path: String,
-    cancel: TaskCancelToken,
-) {
+async fn run_import_commands_task(ctx: TaskCtx, file_path: String) {
     let end = import_commands_from_file(
-        &state,
-        &connection_id,
+        &ctx.state,
+        &ctx.connection_id,
         Path::new(&file_path),
-        &cancel,
-        &mut TaskProgressReporter {
-            sink: &sink,
-            state: &state,
-            task_id: &task_id,
-        },
+        &ctx.cancel,
+        &mut TaskProgressReporter(&ctx),
     )
     .await;
     let notice = match &end {
@@ -1954,7 +1830,7 @@ async fn run_import_commands_task(
         } => command_import_completed_notice(counts.failed, first_failure.clone()),
         _ => None,
     };
-    finish_transfer_task(&sink, &state, &task_id, end, notice, file_path).await;
+    finish_transfer_task(&ctx, end, notice, file_path).await;
 }
 
 /// 命令文件导入的主体：逐行读，每个非空行走一次 `execute_cli`（与 CLI 标签页同一条执行路径，
@@ -2020,26 +1896,14 @@ pub async fn import_commands_from_file(
     }
 }
 
-async fn run_export_keys_task(
-    sink: TaskEventSink,
-    state: AppState,
-    task_id: String,
-    connection_id: String,
-    scope: ExportScope,
-    output_path: String,
-    cancel: TaskCancelToken,
-) {
+async fn run_export_keys_task(ctx: TaskCtx, scope: ExportScope, output_path: String) {
     let end = export_keys_to_file(
-        &state,
-        &connection_id,
+        &ctx.state,
+        &ctx.connection_id,
         scope,
         Path::new(&output_path),
-        &cancel,
-        &mut TaskProgressReporter {
-            sink: &sink,
-            state: &state,
-            task_id: &task_id,
-        },
+        &ctx.cancel,
+        &mut TaskProgressReporter(&ctx),
     )
     .await;
     let notice = match &end {
@@ -2049,7 +1913,7 @@ async fn run_export_keys_task(
         } => export_completed_notice(*counts, first_failure.clone()),
         _ => None,
     };
-    finish_transfer_task(&sink, &state, &task_id, end, notice, output_path).await;
+    finish_transfer_task(&ctx, end, notice, output_path).await;
 }
 
 /// 导出 / 导入 / 位图计数的主体报进度的出口。任务里是 `TaskProgressReporter` /
@@ -2065,15 +1929,11 @@ impl ReportProgress for () {
     async fn report(&mut self, _counts: TransferCounts) {}
 }
 
-struct TaskProgressReporter<'a> {
-    sink: &'a TaskEventSink,
-    state: &'a AppState,
-    task_id: &'a str,
-}
+struct TaskProgressReporter<'a>(&'a TaskCtx);
 
 impl ReportProgress for TaskProgressReporter<'_> {
     async fn report(&mut self, counts: TransferCounts) {
-        emit_progress_counts(self.sink, self.state, self.task_id, counts, vec![]).await;
+        self.0.report(counts, vec![]).await;
     }
 }
 
@@ -2116,27 +1976,16 @@ pub enum TransferEnd {
 }
 
 async fn finish_transfer_task(
-    sink: &TaskEventSink,
-    state: &AppState,
-    task_id: &str,
+    ctx: &TaskCtx,
     end: TransferEnd,
     notice: Option<TaskNotice>,
     path: String,
 ) {
     match end {
-        TransferEnd::Cancelled(_) => {
-            if let Ok(snapshot) = cancel_task(state, task_id).await {
-                emit_task_event(sink, progress_event(&snapshot, vec![]));
-            }
-        }
-        TransferEnd::Failed(error) => emit_failed_for_error(sink, state, task_id, &error).await,
+        TransferEnd::Cancelled(_) => ctx.emit_cancelled().await,
+        TransferEnd::Failed(error) => ctx.fail(&error).await,
         TransferEnd::Completed { .. } => {
-            if let Ok(snapshot) = mark_task_completed_with_notice(state, task_id, notice).await {
-                emit_task_event(
-                    sink,
-                    progress_event(&snapshot, vec![TaskEventItem::File { path }]),
-                );
-            }
+            ctx.finish(notice, vec![TaskEventItem::File { path }]).await
         }
     }
 }
@@ -2487,50 +2336,48 @@ fn export_completed_notice(
     })
 }
 
-async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
+async fn run_memory_analysis_task(ctx: TaskCtx, run: MemoryAnalysisRun) {
     let MemoryAnalysisRun {
-        sink,
-        state,
-        task_id,
-        connection_id,
         pattern,
         count,
         min_size,
         max_results,
-        cancel,
     } = run;
     let mut cursor = "0".to_string();
     let mut counts = TaskCounts::default();
     let mut emitted = 0_usize;
 
-    if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
+    if ctx.stop_if_cancelled().await {
         return;
     }
 
     if max_results == 0 {
-        if let Ok(snapshot) = mark_task_completed_with_notice(&state, &task_id, None).await {
-            emit_task_event(&sink, progress_event(&snapshot, vec![]));
-        }
+        ctx.finish(None, vec![]).await;
         return;
     }
 
     loop {
-        if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
+        if ctx.stop_if_cancelled().await {
             return;
         }
 
-        let page =
-            scan_page_for_connection(&state, &connection_id, &cursor, pattern.as_deref(), count)
-                .await;
+        let page = scan_page_for_connection(
+            &ctx.state,
+            &ctx.connection_id,
+            &cursor,
+            pattern.as_deref(),
+            count,
+        )
+        .await;
 
-        if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
+        if ctx.stop_if_cancelled().await {
             return;
         }
 
         let (next_cursor, keys) = match page {
             Ok(page) => page,
             Err(error) => {
-                emit_failed_for_error(&sink, &state, &task_id, &error).await;
+                ctx.fail(&error).await;
                 return;
             }
         };
@@ -2543,11 +2390,11 @@ async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
                 break;
             }
 
-            if emit_cancelled_if_requested(&sink, &state, &task_id, &cancel).await {
+            if ctx.stop_if_cancelled().await {
                 return;
             }
 
-            let size = memory_usage_for_connection(&state, &connection_id, &key).await;
+            let size = memory_usage_for_connection(&ctx.state, &ctx.connection_id, &key).await;
 
             match size {
                 Ok(size) => {
@@ -2563,7 +2410,7 @@ async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
                     // 连接没了，后面每个 key 都会一样失败：任务判失败。
                     // 其余错误（ACL、这个 key 量不了）只记这一个 key。
                     if is_connection_not_found(&error) {
-                        emit_failed_for_error(&sink, &state, &task_id, &error).await;
+                        ctx.fail(&error).await;
                         return;
                     }
                     counts.fail();
@@ -2576,25 +2423,23 @@ async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
                 }
             }
 
-            if cancel.load(Ordering::SeqCst) {
+            if ctx.cancel_requested() {
                 let has_more_current_keys = key_index + 1 < key_count && emitted < max_results;
                 let has_more_scan_pages = has_more_scan_pages && emitted < max_results;
                 if should_honor_cancel_after_memory_key(has_more_current_keys, has_more_scan_pages)
                 {
-                    let _ = cancel_task(&state, &task_id).await;
-                    emit_progress_counts(&sink, &state, &task_id, counts, items).await;
+                    let _ = cancel_task(&ctx.state, &ctx.task_id).await;
+                    ctx.report(counts, items).await;
                     return;
                 }
             }
         }
 
-        emit_progress_counts(&sink, &state, &task_id, counts, items).await;
+        ctx.report(counts, items).await;
 
         cursor = next_cursor;
         if cursor == "0" || emitted >= max_results {
-            if let Ok(snapshot) = mark_task_completed_with_notice(&state, &task_id, None).await {
-                emit_task_event(&sink, progress_event(&snapshot, vec![]));
-            }
+            ctx.finish(None, vec![]).await;
             return;
         }
     }
@@ -2622,65 +2467,32 @@ pub async fn start_bitcount_task(
         let value = executor.query_raw(command).await?;
         redis_values::optional_value::<u64>(Some(&value)).unwrap_or(0)
     };
-    let snapshot = register_task(
+    spawn_task(
+        sink,
         state,
-        connection_id.clone(),
+        connection_id,
         connection_name,
         "bitcount".into(),
+        vec![],
+        move |ctx| run_bitcount_task(ctx, key, bytes),
     )
-    .await;
-    let task_id = snapshot.task_id.clone();
-    let cancel = task_cancel_token(state, &task_id).await?;
-    emit_task_event(&sink, progress_event(&snapshot, vec![]));
-
-    let state = state.clone();
-    let task_id_for_task = task_id.clone();
-    tokio::spawn(async move {
-        run_bitcount_task(
-            sink,
-            state,
-            task_id_for_task,
-            connection_id,
-            key,
-            bytes,
-            cancel,
-        )
-        .await;
-    });
-    Ok(crate::models::TaskStarted { task_id })
+    .await
 }
 
-async fn run_bitcount_task(
-    sink: TaskEventSink,
-    state: AppState,
-    task_id: String,
-    connection_id: String,
-    key: Vec<u8>,
-    bytes: u64,
-    cancel: TaskCancelToken,
-) {
+async fn run_bitcount_task(ctx: TaskCtx, key: Vec<u8>, bytes: u64) {
     let total = values::byte_chunks(0, bytes, values::BITMAP_CHUNK_BYTES).len() as u64;
     let end = count_bits_in_chunks(
-        &state,
-        &connection_id,
+        &ctx.state,
+        &ctx.connection_id,
         &key,
         bytes,
-        &cancel,
-        &mut ChunkProgressReporter {
-            sink: &sink,
-            state: &state,
-            task_id: &task_id,
-            total,
-        },
+        &ctx.cancel,
+        &mut ChunkProgressReporter { ctx: &ctx, total },
     )
     .await;
     match end {
-        BitCountEnd::Cancelled(_) => {
-            if let Ok(snapshot) = cancel_task(&state, &task_id).await {
-                emit_task_event(&sink, progress_event(&snapshot, vec![]));
-            }
-        }
-        BitCountEnd::Failed(error) => emit_failed_for_error(&sink, &state, &task_id, &error).await,
+        BitCountEnd::Cancelled(_) => ctx.emit_cancelled().await,
+        BitCountEnd::Failed(error) => ctx.fail(&error).await,
         BitCountEnd::Completed {
             ones,
             bytes,
@@ -2688,12 +2500,8 @@ async fn run_bitcount_task(
             first_failure,
         } => {
             let notice = bitcount_completed_notice(counts, first_failure);
-            if let Ok(snapshot) = mark_task_completed_with_notice(&state, &task_id, notice).await {
-                emit_task_event(
-                    &sink,
-                    progress_event(&snapshot, vec![TaskEventItem::BitCount { ones, bytes }]),
-                );
-            }
+            ctx.finish(notice, vec![TaskEventItem::BitCount { ones, bytes }])
+                .await;
         }
     }
 }
@@ -2788,17 +2596,15 @@ fn bitcount_completed_notice(
 
 /// 分块任务的进度出口：块数事先知道，所以带 `total`（`mark_task_counts` 恒写空）。
 struct ChunkProgressReporter<'a> {
-    sink: &'a TaskEventSink,
-    state: &'a AppState,
-    task_id: &'a str,
+    ctx: &'a TaskCtx,
     total: u64,
 }
 
 impl ReportProgress for ChunkProgressReporter<'_> {
     async fn report(&mut self, counts: TransferCounts) {
         let snapshot = {
-            let mut tasks = self.state.tasks.lock().await;
-            let Some(record) = tasks.get_mut(self.task_id) else {
+            let mut tasks = self.ctx.state.tasks.lock().await;
+            let Some(record) = tasks.get_mut(&self.ctx.task_id) else {
                 return;
             };
             // 终态与取消态不被还在飞的一块复活，同 `mark_task_counts`
@@ -2812,7 +2618,7 @@ impl ReportProgress for ChunkProgressReporter<'_> {
             record.total = Some(self.total);
             snapshot(record)
         };
-        emit_task_event(self.sink, progress_event(&snapshot, vec![]));
+        self.ctx.emit(&snapshot, vec![]);
     }
 }
 
@@ -2903,23 +2709,6 @@ struct KeyProgressUpdate {
     estimated_progress: Option<f64>,
 }
 
-async fn emit_task_key_progress_event(
-    sink: &TaskEventSink,
-    state: &AppState,
-    task_id: &str,
-    update: KeyProgressUpdate,
-    keys: Vec<KeyEntry>,
-) -> AppResult<()> {
-    let mut tasks = state.tasks.lock().await;
-    let record = tasks
-        .get_mut(task_id)
-        .ok_or_else(|| AppError::TaskNotFound(task_id.into()))?;
-    if let Some(event) = progress_event_for_key_record(record, update, keys) {
-        emit_task_event(sink, event);
-    }
-    Ok(())
-}
-
 pub async fn mark_task_completed(state: &AppState, task_id: &str) -> AppResult<TaskStatusSnapshot> {
     let mut tasks = state.tasks.lock().await;
     let record = tasks
@@ -2966,15 +2755,6 @@ pub async fn mark_task_failed(
         });
     }
     Ok(snapshot(record))
-}
-
-async fn mark_task_failed_event(
-    state: &AppState,
-    task_id: &str,
-    error: &AppError,
-) -> AppResult<TaskProgressEvent> {
-    let snapshot = mark_task_failed(state, task_id, error).await?;
-    Ok(progress_event(&snapshot, vec![]))
 }
 
 pub async fn task_cancel_token(state: &AppState, task_id: &str) -> AppResult<TaskCancelToken> {
@@ -3276,14 +3056,6 @@ fn redis_error_reason(error: &redis::RedisError) -> FailureReason {
         None => failure_reason_text(&error.to_string()),
     };
     FailureReason::Raw { text }
-}
-
-/// 分块。批量删除与批量 TTL 共用，但**块大小不同** —— 见 `BATCH_TTL_CHUNK`。
-pub fn chunk_keys<K: Clone>(keys: Vec<K>, chunk_size: usize) -> Vec<Vec<K>> {
-    let chunk_size = chunk_size.max(1);
-    keys.chunks(chunk_size)
-        .map(|chunk| chunk.to_vec())
-        .collect()
 }
 
 /// 批量任务（批量删除、批量 TTL、导出）的模式列表：逐个过 `batch_scan_pattern`，空的丢掉。
@@ -3821,7 +3593,7 @@ pub async fn delete_key_chunk<K: AsRef<[u8]>>(
         // pipeline 开着 `ignore_errors`：被 ACL 或 `rename-command` 拒掉的是
         // `Value::ServerError` 那一格，而不是整批失败。失败语义与逐 key 那条路
         // 保持一致 —— 只要有一格读不出整数就整批返回 `Err`，让调用方走
-        // `emit_failed_for_error` 把任务判失败并中止。
+        // `TaskCtx::fail` 把任务判失败并中止。
         let count: u64 = redis_values::optional_value::<i64>(replies.get(index))
             .map(|count| count.max(0) as u64)
             .ok_or_else(|| AppError::RedisCommandFailed("DEL failed".to_string()))?;
@@ -3915,23 +3687,6 @@ fn is_terminal_status(status: &TaskStatus) -> bool {
     )
 }
 
-async fn emit_progress_counts(
-    sink: &TaskEventSink,
-    state: &AppState,
-    task_id: &str,
-    counts: TaskCounts,
-    items: Vec<TaskEventItem>,
-) {
-    if let Ok(snapshot) = mark_task_counts(state, task_id, counts).await {
-        if matches!(
-            snapshot.status,
-            TaskStatus::Progress | TaskStatus::Cancelled
-        ) {
-            emit_task_event(sink, progress_event(&snapshot, items));
-        }
-    }
-}
-
 /// 记一次计数进度。批量删除、批量 TTL、内存分析、导出导入共用。
 ///
 /// 终态（完成 / 失败）不被进度覆盖，取消态保持取消 ——
@@ -3958,34 +3713,6 @@ async fn mark_task_counts(
     Ok(snapshot(record))
 }
 
-async fn emit_cancelled_if_requested(
-    sink: &TaskEventSink,
-    state: &AppState,
-    task_id: &str,
-    cancel: &TaskCancelToken,
-) -> bool {
-    if !cancel.load(Ordering::SeqCst) {
-        return false;
-    }
-    if let Ok(snapshot) = cancel_task(state, task_id).await {
-        emit_task_event(sink, progress_event(&snapshot, vec![]));
-    }
-    true
-}
-
-/// 任务判失败并发事件。会话中途没了（`ConnectionNotFound`）也走这里：
-/// 失败原因只带句子（`mark_task_failed`），连接 id 不进快照。
-async fn emit_failed_for_error(
-    sink: &TaskEventSink,
-    state: &AppState,
-    task_id: &str,
-    error: &AppError,
-) {
-    if let Ok(event) = mark_task_failed_event(state, task_id, error).await {
-        emit_task_event(sink, event);
-    }
-}
-
 fn is_connection_not_found(error: &AppError) -> bool {
     matches!(error, AppError::ConnectionNotFound(_))
 }
@@ -3994,32 +3721,31 @@ fn is_connection_not_found(error: &AppError) -> bool {
 mod tests {
     use super::{
         batch_delete_chunk_size, batch_delete_completed_notice, batch_patterns, batch_scan_pattern,
-        batch_task_type, batch_ttl_completed_notice, build_scan_command, cancel_task, chunk_keys,
+        batch_task_type, batch_ttl_completed_notice, build_scan_command, cancel_task,
         classify_restore_error, command_import_completed_notice, command_import_failure_summary,
         command_import_line_action, command_import_skipped_in_transaction_summary,
         export_commit_decision, export_completed_notice, format_key_dump_csv_line, get_task_status,
         import_completed_notice, import_failure_summary, key_dump_from_replies,
         mark_task_completed, mark_task_completed_with_notice, mark_task_counts, mark_task_failed,
-        mark_task_failed_event, mark_task_progress, memory_result_item_for_error,
-        memory_result_item_for_success, monitor_progress_event_for_snapshot,
-        monitor_setup_decision, normalize_scan_count, normalize_scan_pattern,
-        normalize_subscription_options, own_error_reason, parse_key_dump_csv_line,
-        parse_monitor_line, part_path, progress_event, progress_event_for_key_record,
-        progress_event_for_keys, pubsub_event_item, pubsub_progress_event_for_snapshot,
-        redis_error_reason, register_task, require_connection_name, reversed_cursor_fraction,
-        scan_pacing_delay, set_task_paused, should_honor_cancel_after_memory_key,
-        should_include_memory_result, should_keep_waiting_while_paused,
+        mark_task_progress, memory_result_item_for_error, memory_result_item_for_success,
+        monitor_progress_event_for_snapshot, monitor_setup_decision, normalize_scan_count,
+        normalize_scan_pattern, normalize_subscription_options, own_error_reason,
+        parse_key_dump_csv_line, parse_monitor_line, part_path, progress_event,
+        progress_event_for_key_record, progress_event_for_keys, pubsub_event_item,
+        pubsub_progress_event_for_snapshot, redis_error_reason, register_task,
+        require_connection_name, reversed_cursor_fraction, scan_pacing_delay, set_task_paused,
+        should_honor_cancel_after_memory_key, should_include_memory_result,
         subscription_stream_end_status, task_cancel_token, task_pause_flag, ttl_reply_outcome,
         validate_ttl_spec, BatchTtlProgress, CommandImportLineAction, ExportCommitDecision,
         KeyDump, KeyProgressUpdate, MonitorSetupDecision, PartFile, RestoreErrorClass,
-        ScanProgressEstimator, TaskCounts, TransferCounts, TransferTally, TtlReplyOutcome, TtlSpec,
-        SCAN_TASK_PACING_CAP,
+        ScanProgressEstimator, TaskCounts, TaskCtx, TaskEventSink, TransferCounts, TransferTally,
+        TtlReplyOutcome, TtlSpec, SCAN_TASK_PACING_CAP,
     };
     use crate::error::{AppError, ErrorCode};
     use crate::models::{
         ExportKeysTaskOptions, ImportKeysTaskOptions, KeyEntry, KeyScanTaskOptions,
-        SubscriptionKind, SubscriptionTaskOptions, TaskEventItem, TaskStatus, TaskStatusSnapshot,
-        TtlCondition, TtlMode,
+        SubscriptionKind, SubscriptionTaskOptions, TaskEventItem, TaskProgressEvent, TaskStatus,
+        TaskStatusSnapshot, TtlCondition, TtlMode,
     };
     use crate::models::{FailureReason, TaskFailure, TaskNotice};
     use crate::services::redis_values::text_from_bytes;
@@ -4851,21 +4577,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn pause_wait_requires_paused_and_not_cancelled() {
-        let paused = Arc::new(AtomicBool::new(true));
-        let cancel = Arc::new(AtomicBool::new(false));
-        assert!(should_keep_waiting_while_paused(&paused, &cancel));
-
-        // 暂停期间取消要立刻生效，不能等恢复
-        cancel.store(true, Ordering::SeqCst);
-        assert!(!should_keep_waiting_while_paused(&paused, &cancel));
-
-        cancel.store(false, Ordering::SeqCst);
-        paused.store(false, Ordering::SeqCst);
-        assert!(!should_keep_waiting_while_paused(&paused, &cancel));
-    }
-
     #[tokio::test]
     async fn set_task_paused_toggles_flag_without_changing_status() {
         let state = AppState::default();
@@ -5083,27 +4794,41 @@ mod tests {
         assert_eq!(failed_code(&snapshot), Some("redis.task_failed"));
     }
 
+    type RecordedEvents = Arc<std::sync::Mutex<Vec<TaskProgressEvent>>>;
+
+    /// 登记一个任务，接上一个把事件记下来的 sink。
+    async fn attached_ctx(state: &AppState, task_type: &str) -> (TaskCtx, RecordedEvents) {
+        let started = register_task(state, "conn-1".into(), "local".into(), task_type.into()).await;
+        let events: RecordedEvents = Arc::default();
+        let recorder = events.clone();
+        let sink: TaskEventSink = Arc::new(move |event| recorder.lock().unwrap().push(event));
+        let ctx = TaskCtx::attach(sink, state, started.task_id, "conn-1".into())
+            .await
+            .unwrap();
+        (ctx, events)
+    }
+
+    fn take_events(events: &RecordedEvents) -> Vec<TaskProgressEvent> {
+        std::mem::take(&mut *events.lock().unwrap())
+    }
+
+    fn only_event(events: &RecordedEvents) -> TaskProgressEvent {
+        let mut taken = take_events(events);
+        assert_eq!(taken.len(), 1, "expected exactly one event: {taken:?}");
+        taken.remove(0)
+    }
+
     /// 会话中途没了：失败原因是「连接已关闭」这句话，连接 id（`ConnectionNotFound` 的 detail）不进快照。
     #[tokio::test]
     async fn failed_scan_task_event_uses_failed_snapshot_and_message() {
         let state = AppState::default();
-        let started = register_task(
-            &state,
-            "conn-1".into(),
-            "local".into(),
-            "load_all_keys".into(),
-        )
-        .await;
+        let (ctx, events) = attached_ctx(&state, "load_all_keys").await;
 
-        let event = mark_task_failed_event(
-            &state,
-            &started.task_id,
-            &AppError::ConnectionNotFound("conn-1".into()),
-        )
-        .await
-        .unwrap();
+        ctx.fail(&AppError::ConnectionNotFound("conn-1".into()))
+            .await;
 
-        assert_eq!(event.task_id, started.task_id);
+        let event = only_event(&events);
+        assert_eq!(event.task_id, ctx.task_id);
         assert_eq!(event.connection_id, "conn-1");
         assert_eq!(event.connection_name, "local");
         assert_eq!(event.task_type, "load_all_keys");
@@ -5115,6 +4840,37 @@ mod tests {
         assert_eq!(error.code, "redis.connection_not_found");
         assert_eq!(error.detail, None);
         assert!(event.items.is_empty());
+    }
+
+    /// 检查点与两种完成：取消后检查点收手并发取消快照；以完成为准的 `finish` 把取消盖成完成，
+    /// 终态不被覆盖的 `complete` 保持取消。暂停中取消，等待立刻返回。
+    #[tokio::test]
+    async fn ctx_checkpoints_and_the_two_kinds_of_completion() {
+        let state = AppState::default();
+
+        let (ctx, events) = attached_ctx(&state, "batch_delete").await;
+        assert!(!ctx.stop_if_cancelled().await);
+        assert!(take_events(&events).is_empty());
+        cancel_task(&state, &ctx.task_id).await.unwrap();
+        assert!(ctx.stop_if_cancelled().await);
+        let event = only_event(&events);
+        assert_eq!(event.status, TaskStatus::Cancelled);
+        ctx.finish(None, vec![]).await;
+        let event = only_event(&events);
+        assert_eq!(event.status, TaskStatus::Completed);
+
+        let (ctx, events) = attached_ctx(&state, "search_keys").await;
+        cancel_task(&state, &ctx.task_id).await.unwrap();
+        ctx.complete().await;
+        let event = only_event(&events);
+        assert_eq!(event.status, TaskStatus::Cancelled);
+
+        let (ctx, _events) = attached_ctx(&state, "search_keys").await;
+        set_task_paused(&state, &ctx.task_id, true).await.unwrap();
+        cancel_task(&state, &ctx.task_id).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), ctx.wait_while_paused())
+            .await
+            .expect("a cancel during the pause ends the wait");
     }
 
     #[test]
@@ -5397,20 +5153,6 @@ mod tests {
         assert!(packed.contains("SCAN"));
         assert!(packed.contains("2000"));
         assert!(!packed.contains("MATCH"));
-    }
-
-    #[test]
-    fn chunks_delete_keys_in_bounded_batches() {
-        let keys: Vec<String> = vec!["a".into(), "b".into(), "c".into()];
-        let chunks = chunk_keys(keys, 2);
-
-        assert_eq!(
-            chunks,
-            vec![
-                vec!["a".to_string(), "b".to_string()],
-                vec!["c".to_string()]
-            ]
-        );
     }
 
     /* ── 批量 TTL ─────────────────────────────────────── */
@@ -5893,22 +5635,12 @@ mod tests {
     #[tokio::test]
     async fn failed_event_uses_normalized_app_error_message() {
         let state = AppState::default();
-        let started = register_task(
-            &state,
-            "conn-1".into(),
-            "local".into(),
-            "batch_delete".into(),
-        )
-        .await;
+        let (ctx, events) = attached_ctx(&state, "batch_delete").await;
 
-        let event = mark_task_failed_event(
-            &state,
-            &started.task_id,
-            &AppError::RedisCommandFailed("ERR wrongtype".into()),
-        )
-        .await
-        .unwrap();
+        ctx.fail(&AppError::RedisCommandFailed("ERR wrongtype".into()))
+            .await;
 
+        let event = only_event(&events);
         assert_eq!(event.status, TaskStatus::Failed);
         assert_eq!(event.message.as_deref(), Some("Redis command failed"));
     }

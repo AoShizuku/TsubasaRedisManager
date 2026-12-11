@@ -1,9 +1,11 @@
 # 任务
 
-覆盖：`src-tauri/src/services/task.rs`（事件出口 `TaskEventSink`；计数 `TaskCounts`；批量删除、批量 TTL、试算；位图计数：`start_bitcount_task`、`count_bits_in_chunks`；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`start_import_keys_task`、`import_keys_from_file`、`classify_restore_error`、`start_import_commands_task`、`import_commands_from_file`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`ImportKeysTaskOptions`、`TaskEventItem::Key`、`TaskEventItem::BitCount`、`estimated_progress`、`TaskNotice`、`TaskFailure`、`FailureReason`）、`src/api/notices.ts`、`src-tauri/tests/redis_import_export.rs`、`src-tauri/tests/redis_bitmap.rs`、`src-tauri/tests/redis_binary_keys.rs`、`src-tauri/tests/redis_task_runs.rs`、`src-tauri/src/commands/redis.rs`（`task_event_sink`）、`src/components/shell/StatusBar.vue`（`taskLabel`、近似进度）、`src/i18n/*/shell.ts`（`taskType`）
+覆盖：`src-tauri/src/services/task.rs`（事件出口 `TaskEventSink`；任务上下文 `TaskCtx` 与 `spawn_task`；计数 `TaskCounts`；批量删除、批量 TTL、试算；位图计数：`start_bitcount_task`、`count_bits_in_chunks`；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`start_import_keys_task`、`import_keys_from_file`、`classify_restore_error`、`start_import_commands_task`、`import_commands_from_file`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`ImportKeysTaskOptions`、`TaskEventItem::Key`、`TaskEventItem::BitCount`、`estimated_progress`、`TaskNotice`、`TaskFailure`、`FailureReason`）、`src/api/notices.ts`、`src-tauri/tests/redis_import_export.rs`、`src-tauri/tests/redis_bitmap.rs`、`src-tauri/tests/redis_binary_keys.rs`、`src-tauri/tests/redis_task_runs.rs`、`src-tauri/src/commands/redis.rs`（`task_event_sink`）、`src/components/shell/StatusBar.vue`（`taskLabel`、近似进度）、`src/i18n/*/shell.ts`（`taskType`）
 
 长耗时、可取消、带进度的操作是**任务**：`redis_start_*` 注册一个任务、立即返回 `task_id`，
 之后的进度与结局都走 `redis://task-progress` 事件，快照是 `TaskStatusSnapshot`。
+入口先做完各自的前置校验（只读、能力、参数），不过的直接报给调用方、不注册任务；过了才由 `spawn_task`
+注册、发首个事件、启动主循环。主循环的检查点、进度与结局都经 `TaskCtx`。
 界面上的批量对话框见 [frontend/batch](../frontend/batch.md)，导入导出对话框见 [frontend/import-export](../frontend/import-export.md)，
 集群下怎么发见 [cluster](cluster.md)。
 
@@ -18,14 +20,14 @@ e2e：`tests/redis_task_runs.rs` 经 `start_*` 驱动批量删除、批量 TTL�
 
 ## 取消与完成
 
-`redis_cancel_task` 当场把任务标成已取消（`cancel_task`），主循环在下一个检查点看到取消标志才收手；
+`redis_cancel_task` 当场把任务标成已取消（`cancel_task`），主循环在下一个检查点（`TaskCtx::stop_if_cancelled`）看到取消标志才收手；
 检查点在每一批、每一页之前，在途的那一批照常落地，它的计数照常记进已取消的任务。
 
 活干到头时有两种完成，按任务分：
 
-- **以完成为准**（`mark_task_completed_with_notice`）：批量删除、批量 TTL、导入导出、位图计数、内存分析。
+- **以完成为准**（`TaskCtx::finish`，`mark_task_completed_with_notice`）：批量删除、批量 TTL、导入导出、位图计数、内存分析。
   除非已经失败，一律置完成并带上完成摘要——取消晚于最后一批到达时，活已经干完了，状态要对得上库里与磁盘上。
-- **终态不被覆盖**（`mark_task_completed`）：扫描、Monitor、订阅。已经取消或失败的保持原样。
+- **终态不被覆盖**（`TaskCtx::complete`，`mark_task_completed`）：扫描、Monitor、订阅。已经取消或失败的保持原样。
 
 e2e：`tests/redis_task_runs.rs` 的 `a_batch_delete_cancelled_before_its_first_chunk_deletes_nothing`、
 `a_cancel_that_arrives_during_the_last_chunk_still_completes_the_batch`。

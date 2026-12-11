@@ -110,7 +110,7 @@ async function push(tail: boolean) {
  * 按下标删除，截断与非 UTF-8 的元素也能删：定位符是下标，不是元素内容。
  *
  * List 没有「按下标删除」这条命令，后端用 Lua 把「改写成哨兵 + LREM」包成原子操作
- * （`values.rs` 的 `DELETE_LIST_ITEM_SCRIPT`），所以确认框里不需要「可能删错元素」的免责声明。
+ * （`values/list.rs` 的 `DELETE_LIST_ITEM_SCRIPT`），所以确认框里不需要「可能删错元素」的免责声明。
  */
 async function removeItem(row: Row) {
   const ok = await ui.confirm({

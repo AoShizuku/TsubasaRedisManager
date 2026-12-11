@@ -16,7 +16,7 @@ pub fn ttl_command_name(mode: TtlMode) -> &'static str {
 
 /// 拼一条 TTL 命令。
 ///
-/// 单 key（`set_key_ttl`）与批量（`task::run_batch_ttl_task`）共用这一份 ——
+/// 单 key（`set_key_ttl`）与批量（`task::batch::run_batch_ttl_task`）共用这一份 ——
 /// 两边各拼一份的话，条件 flag 的位置、缺值的报错、`PERSIST` 不带参数这些
 /// 细节迟早会漂开。
 pub fn build_ttl_command(

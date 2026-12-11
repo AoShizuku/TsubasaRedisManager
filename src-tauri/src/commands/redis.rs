@@ -1116,7 +1116,7 @@ pub async fn redis_get_task_status(
 /// 暂停 / 恢复一个任务（窗口隐藏时暂停、显示时恢复的后端半边）。
 ///
 /// 暂停是**运行时标志**而不是新的任务状态，理由见
-/// `services/task.rs::set_task_paused`。目前只有扫描任务
+/// `services/task/registry.rs` 的 `set_task_paused`。目前只有扫描任务
 /// （`search_keys` / `load_all_keys`）在页间检查它。
 #[tauri::command]
 pub async fn redis_set_task_paused(

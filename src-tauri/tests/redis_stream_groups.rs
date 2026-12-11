@@ -3,7 +3,7 @@
 //! 恢复（XAUTOCLAIM … JUSTID、XNACK），以及带引用策略的删除（XACKDEL、XDELEX、XTRIM 的 KEEPREF / DELREF / ACKED）。
 //! 默认忽略，由 scripts/dev/e2e.ps1 运行。
 //!
-//! 纯函数部分（回复解析、命令拼装、开区间换算、分块）在 `services/values.rs` 有单元测试；
+//! 纯函数部分（回复解析、命令拼装、开区间换算、分块）在 `services/values/stream_groups.rs` 与 `stream_pel.rs` 有单元测试；
 //! 这里验的是只有真实服务端才说得清的事：各版本 XINFO 多出哪些字段、空 PEL 的汇总形状、
 //! 续页在不认 `(` 的 Redis 5 上照样走通、非 UTF-8 的组名与消费者名原样往返、最小闲置筛选的扫描上限与
 //! 已释放条目的判法、

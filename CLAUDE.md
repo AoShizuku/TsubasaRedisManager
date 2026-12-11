@@ -34,7 +34,7 @@ npm test             # 前端 vitest
 ```
 
 - **e2e 测试默认 `#[ignore]`，不要去掉** —— `npm run check` 必须在没有 Redis 的机器上也能跑。
-  改动 `services/values.rs` 或连接层之后跑一次 e2e。见 [development](doc/development.md)。
+  改动 `services/values.rs`（含 `values/`）或连接层之后跑一次 e2e。见 [development](doc/development.md)。
 - `vue-tsc` 开着 `noUnusedLocals` / `noUnusedParameters` / `erasableSyntaxOnly`，
   所以**不能用 enum、不能用参数属性**，改用 `as const` 对象 + 联合类型。
 
@@ -54,7 +54,7 @@ npm test             # 前端 vitest
 - 新功能从 `develop` 开 `feat/<主题>`，代码与文档在同一分支；多个目标逐个完成，通过验证后各自提交，
   不攒成一个大提交。bugfix 与纯文档（含 `doc/proposals/` 的提案）可直接提交到 `develop`。
 - 关卡按去向分级：直接提交 develop 前跑 `npm run check` 与 `npm test`，改到 `services/values.rs`
-  或连接层再跑相关 e2e；**功能分支合入 develop、发版快进 main 前**，对最终代码跑 `npm run check`、
+  （含 `values/`）或连接层再跑相关 e2e；**功能分支合入 develop、发版快进 main 前**，对最终代码跑 `npm run check`、
   `npm test` 与全量 `./scripts/dev/e2e.ps1`，必须全绿。rebase 或解决冲突后重跑。
 - **合入 develop、快进 main 由用户授权**，已有明确授权无须重复确认。合并前 fetch origin；
   目标分支是源分支祖先时快进，有分叉先 rebase 并重新验证，保持线性历史。合并并推送后删除本地与远程功能分支。
@@ -69,7 +69,7 @@ npm test             # 前端 vitest
 - **前端不发裸 Redis 命令。** 唯一例外是 CLI 标签页（`redis_execute_cli`）。功能路径走
   `services/values.rs` 的语义化命令或 `services/task.rs` 的任务。`src/api/` 是 Tauri 调用的
   唯一入口，里面**刻意没有**通用的「发一条命令」函数 —— 见 [ipc-contract](doc/backend/ipc-contract.md)「不做」。
-- `src/types/ipc.ts` 是 Rust `models.rs` 与 `values.rs` 的手工镜像，**改后端就要改这里**，没有生成器。
+- `src/types/ipc.ts` 是 Rust `models.rs` 与 `values.rs`（含 `values/`）的手工镜像，**改后端就要改这里**，没有生成器。
   错误 code 同样手工镜像：`error_codes.rs` 的 `ErrorCode` ↔ `ipc.ts` 的 `ErrorArgsByCode`（登记每个 code 的 `args`），
   新增 code 连同两份词典的 `errors` 一起改。已有的 code 不改名，前端按其中一些分支。
   见 [ipc-contract](doc/backend/ipc-contract.md)「错误」。

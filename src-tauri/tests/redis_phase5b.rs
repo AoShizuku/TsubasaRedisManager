@@ -245,7 +245,7 @@ async fn scan_only_matches_the_literal_prefix_when_glob_metacharacters_are_escap
 /// v0.3 之前批量删除有自己的一份 `format!("{pattern}*")`。用户输
 /// `...:home` 想精确删掉一个 key，实际执行的是 `...:home*`，
 /// `home:v2` 与 `homepage` 一起没了。**界面上写的模式必须就是真正执行的模式**，
-/// 理由见 `services/task.rs` 的 `batch_scan_pattern`。这一条只有在服务端上
+/// 理由见 `services/task/batch.rs` 的 `batch_scan_pattern`。这一条只有在服务端上
 /// 才有意义 —— 差别全在 `MATCH` 的实参里，本地怎么断言都是在断言自己。
 #[tokio::test]
 #[serial]

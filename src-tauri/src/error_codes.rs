@@ -135,7 +135,7 @@ error_codes! {
     HashKeepTtlUnavailable = "redis.hash_keep_ttl_unavailable" => "Cannot save without clearing the field TTL",
     HashRenameUnavailable = "redis.hash_rename_unavailable" => "Cannot rename without clearing the field TTL",
 
-    /* ── Stream（`values.rs`）─────────────────────────── */
+    /* ── Stream（`values/stream*.rs`）─────────────────── */
     /// args: `what`（`pending` / `autoclaim`）、`max`、`count`。
     StreamInvalidCount = "redis.stream_invalid_count" => "Invalid count",
     /// args: `form`（`add` / `entry` / `groupPosition` / `autoclaimStart`）、`id`。

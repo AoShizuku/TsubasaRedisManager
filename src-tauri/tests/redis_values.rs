@@ -1,6 +1,6 @@
 //! 语义化取值层的端到端测试。
 //!
-//! 这一层的纯函数部分（回复解析、UTF-8 截断边界）在 `services/values.rs` 与
+//! 这一层的纯函数部分（回复解析、UTF-8 截断边界）在 `services/values/` 各模块与
 //! `services/redis_values.rs` 里有单元测试，但那些测试喂的是手工构造的
 //! `redis::Value`。真正的风险在于**真实服务端回什么形状**——尤其是分页：
 //! 端点算错、区间方向反了、边界差一，单元测试一个都发现不了。
@@ -545,7 +545,7 @@ async fn readonly_sessions_report_themselves_and_reject_writes() {
 
 /// 重取要真的跨过分页的截断，而且要按**原始字节**定位。
 ///
-/// `values.rs` 的单元测试只验得了命令拼装（`full_value_command` 里有没有 `HGET`、
+/// `values/full_value.rs` 的单元测试只验得了命令拼装（`full_value_command` 里有没有 `HGET`、
 /// field 有没有被 base64 解回字节）。这里问的是另一个问题：**真实服务端认不认**。
 ///
 /// 非 UTF-8 的 field 名在界面上渲染成 `1f 8b 08` 那样的十六进制串，拿那串文本

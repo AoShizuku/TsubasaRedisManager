@@ -1,6 +1,6 @@
 //! Stream 写路径（XADD / XDEL / XTRIM）与字段级重取的端到端测试。默认忽略，由 scripts/dev/e2e.ps1 运行。
 //!
-//! 纯函数部分（ID 校验、分块、错误翻译、回复解析）在 `services/values.rs` 有单元测试；
+//! 纯函数部分（ID 校验、分块、错误翻译、回复解析）在 `services/values/stream_write.rs` 有单元测试；
 //! 这里验的是只有真实服务端才说得清的事：`last-generated-id` 把已删条目也算进去、
 //! XDEL 对不存在的 ID 怎么计数、Redis 5 不认 `MINID`、删到 0 条 key 还在。
 //! 凡是两个版本都该成立的，Redis 7（`TEST_REDIS_PORT`）与 Redis 5（`TEST_REDIS_5_PORT`）各跑一次。

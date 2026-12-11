@@ -358,7 +358,7 @@ const REGISTRY: &[Entry] = &[
         },
         when_unknown: WhenUnknown::Allow,
     },
-    // 用户：Hash 字段 TTL 的读写（values.rs 的 `get_hash_entries` 取 HTTL、`set_hash_field_ttl`、
+    // 用户：Hash 字段 TTL 的读写（values/hash.rs 的 `get_hash_entries` 取 HTTL、`set_hash_field_ttl`、
     // 带 ttl 的 `set_hash_field`），以及保存与改名判断字段上可不可能有 TTL（`hash_save_path`、
     // `hash_rename_path`）。判据是 HPERSIST 而不是 HEXPIRE：Dragonfly 有 HEXPIRE、HTTL，却没有
     // HPERSIST / HPEXPIRE / HPTTL / HPEXPIREAT，按 HEXPIRE 判会把整套字段 TTL 操作误判为可用。
@@ -390,21 +390,21 @@ const REGISTRY: &[Entry] = &[
         },
         when_unknown: WhenUnknown::Allow,
     },
-    // 用户：Stream 消费组页的「认领闲置消息…」（values.rs 的 `stream_autoclaim`）。命令是 6.2 加的。
+    // 用户：Stream 消费组页的「认领闲置消息…」（values/stream_pel.rs 的 `stream_autoclaim`）。命令是 6.2 加的。
     // 未知时允许：不认的服务端对整条命令报 unknown command，不会认领错东西（并且会触发运行时降级）。
     Entry {
         id: CapabilityId::Xautoclaim,
         criterion: Criterion::Command("XAUTOCLAIM"),
         when_unknown: WhenUnknown::Allow,
     },
-    // 用户：Stream 待确认消息的「释放…」（values.rs 的 `stream_nack`）。命令是 Redis 8.8 加的。
+    // 用户：Stream 待确认消息的「释放…」（values/stream_pel.rs 的 `stream_nack`）。命令是 Redis 8.8 加的。
     // 未知时允许：理由同上，不认的服务端报 unknown command。
     Entry {
         id: CapabilityId::Xnack,
         criterion: Criterion::Command("XNACK"),
         when_unknown: WhenUnknown::Allow,
     },
-    // 用户：Stream 待确认消息的「确认并删除…」（values.rs 的 `stream_ack_delete`）。命令是 Redis 8.2 加的。
+    // 用户：Stream 待确认消息的「确认并删除…」（values/stream_write.rs 的 `stream_ack_delete`）。命令是 Redis 8.2 加的。
     // 未知时禁用：不认的服务端只会报 unknown command，但选了 ACKED 以为「只删大家都确认过的」是安全的，
     // 这个预期要靠能力守住；挡住的代价只是少一个入口。
     Entry {
@@ -412,7 +412,7 @@ const REGISTRY: &[Entry] = &[
         criterion: Criterion::Command("XACKDEL"),
         when_unknown: WhenUnknown::Disable,
     },
-    // 用户：条目页「删除勾选」的引用策略（values.rs 的 `stream_delete_ex`）与「裁剪…」的策略参数
+    // 用户：条目页「删除勾选」的引用策略（values/stream_write.rs 的 `stream_delete_ex`）与「裁剪…」的策略参数
     // （`stream_trim` 带 policy）。判据是 XDELEX：XTRIM 的 KEEPREF / DELREF / ACKED 与它同在 8.2 加入，
     // 而参数级判据要登记各实现的版本，命令级不用。未知时禁用，理由同 xackdel。
     // XTRIM 里策略是参数，被拒的样子是 syntax error，那里用 `guard_argument`。

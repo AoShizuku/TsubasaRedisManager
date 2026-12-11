@@ -11,7 +11,7 @@
 //! - 导入不覆盖时已存在的 key 记「已跳过」且原值不动，覆盖时整个换掉；失败带行号与服务端原文。
 //! - 命令文件里的 `SELECT` 被拒、记一次失败，其余命令照跑，而且全部落在会话原本的 db。
 //!
-//! 任务的启动入口要 `AppHandle`，这里没有，所以直接驱动它下面那层
+//! 这里直接驱动任务外壳下面的主体，断言它交回的结局与落盘的文件
 //! （`export_keys_to_file` / `import_keys_from_file` / `import_commands_from_file`），进度出口传 `()`。
 
 use serial_test::serial;

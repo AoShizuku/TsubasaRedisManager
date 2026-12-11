@@ -7,11 +7,20 @@ use crate::models::{
 };
 use crate::services::credential_store::{connection_store_error, KeyringCredentialStore};
 use crate::services::redis_values::{decode_key, decode_keys};
+use crate::services::task::TaskEventSink;
 use crate::services::{json, values};
 use crate::state::AppState;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager, State};
+
+/// 任务事件发往 `redis://task-progress`。服务层只认 `TaskEventSink`，`AppHandle` 止于命令层。
+fn task_event_sink(app: AppHandle) -> TaskEventSink {
+    Arc::new(move |event| {
+        let _ = app.emit("redis://task-progress", event);
+    })
+}
 
 #[tauri::command]
 pub async fn redis_start_clone_key(
@@ -26,9 +35,7 @@ pub async fn redis_start_clone_key(
     let source_key = decode_key(&source_key_base64)?;
     let target_key = decode_key(&target_key_base64)?;
     values::start_clone_task(
-        Some(std::sync::Arc::new(move |event| {
-            let _ = app.emit("redis://task-progress", event);
-        })),
+        Some(task_event_sink(app)),
         state.inner(),
         &source_connection_id,
         &target_connection_id,
@@ -1127,8 +1134,13 @@ pub async fn redis_start_load_all_keys(
     connection_id: String,
     options: KeyScanTaskOptions,
 ) -> AppResult<TaskStarted> {
-    crate::services::task::start_load_all_keys_task(app, state.inner(), connection_id, options)
-        .await
+    crate::services::task::start_load_all_keys_task(
+        task_event_sink(app),
+        state.inner(),
+        connection_id,
+        options,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1138,7 +1150,13 @@ pub async fn redis_start_search_keys(
     connection_id: String,
     options: KeyScanTaskOptions,
 ) -> AppResult<TaskStarted> {
-    crate::services::task::start_search_keys_task(app, state.inner(), connection_id, options).await
+    crate::services::task::start_search_keys_task(
+        task_event_sink(app),
+        state.inner(),
+        connection_id,
+        options,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1148,7 +1166,13 @@ pub async fn redis_start_batch_delete(
     connection_id: String,
     options: BatchDeleteTaskOptions,
 ) -> AppResult<TaskStarted> {
-    crate::services::task::start_batch_delete_task(app, state.inner(), connection_id, options).await
+    crate::services::task::start_batch_delete_task(
+        task_event_sink(app),
+        state.inner(),
+        connection_id,
+        options,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1158,7 +1182,13 @@ pub async fn redis_start_batch_ttl(
     connection_id: String,
     options: BatchTtlTaskOptions,
 ) -> AppResult<TaskStarted> {
-    crate::services::task::start_batch_ttl_task(app, state.inner(), connection_id, options).await
+    crate::services::task::start_batch_ttl_task(
+        task_event_sink(app),
+        state.inner(),
+        connection_id,
+        options,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1168,8 +1198,13 @@ pub async fn redis_start_memory_analysis(
     connection_id: String,
     options: MemoryAnalysisTaskOptions,
 ) -> AppResult<TaskStarted> {
-    crate::services::task::start_memory_analysis_task(app, state.inner(), connection_id, options)
-        .await
+    crate::services::task::start_memory_analysis_task(
+        task_event_sink(app),
+        state.inner(),
+        connection_id,
+        options,
+    )
+    .await
 }
 
 /// 位图全量计数的任务形态：1 MiB 一块 `BITCOUNT`，可取消、报进度。
@@ -1181,7 +1216,13 @@ pub async fn redis_start_bitcount(
     key_base64: String,
 ) -> AppResult<TaskStarted> {
     let key = decode_key(&key_base64)?;
-    crate::services::task::start_bitcount_task(app, state.inner(), connection_id, key).await
+    crate::services::task::start_bitcount_task(
+        task_event_sink(app),
+        state.inner(),
+        connection_id,
+        key,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1190,7 +1231,8 @@ pub async fn redis_start_monitor(
     state: State<'_, AppState>,
     connection_id: String,
 ) -> AppResult<TaskStarted> {
-    crate::services::task::start_monitor_task(app, state.inner(), connection_id).await
+    crate::services::task::start_monitor_task(task_event_sink(app), state.inner(), connection_id)
+        .await
 }
 
 #[tauri::command]
@@ -1200,7 +1242,13 @@ pub async fn redis_start_subscription(
     connection_id: String,
     options: SubscriptionTaskOptions,
 ) -> AppResult<TaskStarted> {
-    crate::services::task::start_subscription_task(app, state.inner(), connection_id, options).await
+    crate::services::task::start_subscription_task(
+        task_event_sink(app),
+        state.inner(),
+        connection_id,
+        options,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1210,7 +1258,13 @@ pub async fn redis_start_import_keys(
     connection_id: String,
     options: ImportKeysTaskOptions,
 ) -> AppResult<TaskStarted> {
-    crate::services::task::start_import_keys_task(app, state.inner(), connection_id, options).await
+    crate::services::task::start_import_keys_task(
+        task_event_sink(app),
+        state.inner(),
+        connection_id,
+        options,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1220,8 +1274,13 @@ pub async fn redis_start_import_commands(
     connection_id: String,
     file_path: String,
 ) -> AppResult<TaskStarted> {
-    crate::services::task::start_import_commands_task(app, state.inner(), connection_id, file_path)
-        .await
+    crate::services::task::start_import_commands_task(
+        task_event_sink(app),
+        state.inner(),
+        connection_id,
+        file_path,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1231,7 +1290,13 @@ pub async fn redis_start_export_keys(
     connection_id: String,
     options: ExportKeysTaskOptions,
 ) -> AppResult<TaskStarted> {
-    crate::services::task::start_export_keys_task(app, state.inner(), connection_id, options).await
+    crate::services::task::start_export_keys_task(
+        task_event_sink(app),
+        state.inner(),
+        connection_id,
+        options,
+    )
+    .await
 }
 
 fn summarize_cli_for_log(command_line: &str) -> (String, String) {

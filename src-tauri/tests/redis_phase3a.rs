@@ -151,8 +151,8 @@ async fn scan_and_annotate_all_matching_keys(
 }
 
 /// `search_keys` / `load_all_keys` 任务的核心页循环（`run_scan_task` 逐页调的
-/// 就是 `scan_and_annotate_one_page`）。任务的启动入口要 `AppHandle`，e2e 里
-/// 没有 —— 与上面 `scan_one_page` 的先例一致，直接驱动真正接触服务端的这一层。
+/// 就是 `scan_and_annotate_one_page`）。与上面 `scan_one_page` 的先例一致，
+/// 直接驱动真正接触服务端的这一层。
 /// 断言的是 `doc/backend/tasks.md`「事件项带 keyType」的契约：
 /// 事件项的 key 自带类型，`withTtl` 开着时 TTL 同批到达。
 #[tokio::test]
@@ -267,7 +267,7 @@ async fn phase3a_vds_batch_delete_preserves_non_matching_keys() {
 
     let operation_result = async {
         // VDS batch-delete prerequisite baseline: direct Redis operations verify
-        // matching and non-matching keys are distinguishable without requiring a Tauri AppHandle.
+        // matching and non-matching keys are distinguishable.
         execute_cli(
             &state,
             &opened.connection_id,

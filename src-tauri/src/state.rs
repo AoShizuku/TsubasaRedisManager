@@ -47,7 +47,7 @@ impl RedisSessionRuntime {
 }
 
 /// 能力变化的出口。命令层在 `setup` 里注入 `app.emit`；无窗口的集成测试不注入，
-/// 同 `clone_task::CloneEventSink` 的做法。
+/// 同 `task::TaskEventSink` 的做法。
 pub type CapabilitySink = Arc<dyn Fn(CapabilityChangeEvent) + Send + Sync>;
 
 pub struct RedisSession {

@@ -9,7 +9,7 @@
 //! 集群下还要看落点：打错节点 redis-rs 会跟着 MOVED 转发，结果照样对，
 //! 所以路由看服务端的 `rejected_calls`，不看结果。
 //!
-//! 任务的启动入口要 `AppHandle`，这里没有，所以直接驱动它下面那层
+//! 这里直接驱动任务主循环下面那层——服务端收到的是不是原始字节，只在这一层看得到
 //! （`scan_one_page_with_nodes` / `apply_ttl_for_connection` / `delete_chunk_for_connection` /
 //! `export_keys_to_file` / `memory_usage_for_connection`）。
 

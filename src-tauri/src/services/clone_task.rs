@@ -11,7 +11,8 @@ use crate::services::key_write::{
     SNAPSHOT_SCRIPT,
 };
 use crate::services::redis_values::text_from_bytes;
-use crate::services::{connection, key_type, task};
+use crate::services::task::{self, TaskEventSink};
+use crate::services::{connection, key_type};
 use crate::state::AppState;
 use std::future::Future;
 use std::sync::{
@@ -22,8 +23,6 @@ use std::time::{Duration, Instant};
 
 // DUMP 不可流式读取；全应用只允许一份在途 payload，避免并发复制撑爆内存。
 static TRANSFER_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-// 事件注入留在命令层，使无窗口集成测试不链接 WebView 的窗口消息入口。
-pub type CloneEventSink = Arc<dyn Fn(crate::models::TaskProgressEvent) + Send + Sync>;
 const STAGE_TIMEOUT: Duration = Duration::from_secs(300);
 /// 取消在提交之前获准时 `TaskCancelled` 的说明。克隆的 `cancelled` 阶段不带错误，前端看不到它。
 const TARGET_NOT_WRITTEN: &str = "the target was not written";
@@ -39,7 +38,8 @@ fn clone_notice(detail: &CloneTaskSnapshot) -> TaskNotice {
 
 struct Run {
     state: AppState,
-    app: Option<CloneEventSink>,
+    /// 不发事件时为 `None`：同步入口 `clone_inline`，以及调用方没给 sink 的 `start_clone_task`。
+    sink: Option<TaskEventSink>,
     task_id: Option<String>,
     cancel: Arc<AtomicBool>,
     source: ConnectionConfig,
@@ -97,9 +97,10 @@ impl Run {
                 record.notice = Some(clone_notice(&detail));
             }
         }
-        if let (Some(app), Ok(snapshot)) = (&self.app, task::get_task_status(&self.state, id).await)
+        if let (Some(sink), Ok(snapshot)) =
+            (&self.sink, task::get_task_status(&self.state, id).await)
         {
-            app(task::progress_event(
+            sink(task::progress_event(
                 &snapshot,
                 vec![TaskEventItem::Clone {
                     snapshot: Box::new(detail),
@@ -315,7 +316,7 @@ async fn prepare(
     }
     Ok(Run {
         state: state.clone(),
-        app: None,
+        sink: None,
         task_id: None,
         cancel: Arc::new(AtomicBool::new(false)),
         source: source.config.clone(),
@@ -337,7 +338,7 @@ pub async fn get_clone_task(state: &AppState, task_id: &str) -> AppResult<CloneT
 }
 
 pub async fn start_clone_task(
-    app: Option<CloneEventSink>,
+    sink: Option<TaskEventSink>,
     state: &AppState,
     source_id: &str,
     target_id: &str,
@@ -384,7 +385,7 @@ pub async fn start_clone_task(
             message: ClonePhase::Queued.fallback(false).into(),
         },
     );
-    run.app = app;
+    run.sink = sink;
     run.cancel = task::task_cancel_token(state, &id).await?;
     run.task_id = Some(id.clone());
     run.report(ClonePhase::Queued, None, None, None).await;
@@ -455,7 +456,7 @@ mod tests {
             serde_json::from_str(r#"{"host":"127.0.0.1","port":6379}"#).unwrap();
         let mut run = Run {
             state: state.clone(),
-            app: None,
+            sink: None,
             task_id: Some(id.clone()),
             cancel: task::task_cancel_token(&state, &id).await.unwrap(),
             source: config.clone(),

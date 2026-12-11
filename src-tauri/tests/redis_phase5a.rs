@@ -6,7 +6,7 @@
 //! 会被 redis-rs 跟着 MOVED 转发到持有槽位的节点，TTL 照样设上，只是每条多一跳。
 //! 路由对不对要看服务端的 `rejected_calls`，见 `redis_phase5b.rs` 的 `rejected_del_calls`。
 //!
-//! 任务的启动入口要 `AppHandle`，这里没有，所以直接驱动它下面那层
+//! 这里直接驱动任务主循环下面那层——服务端怎么回、打给了哪个节点，只在这一层看得到
 //! （`apply_ttl_batch` / `apply_ttl_for_connection` / `scan_one_page_with_nodes`）。
 
 use serial_test::serial;

@@ -15,7 +15,7 @@
 //!   MOVED 把每条命令转发过去——只是每条多一跳。所以「删完之后不存在了」证明不了路由，
 //!   要看服务端各节点的 `rejected_calls`（`rejected_del_calls`）。
 //!
-//! 任务的启动入口要 `AppHandle`，这里没有，所以直接驱动它下面那层
+//! 这里直接驱动任务主循环下面那层——服务端怎么匹配、打给了哪个节点，只在这一层看得到
 //! （`delete_chunk_for_connection` / `delete_key_chunk` / `scan_one_page*`）。
 
 use serial_test::serial;

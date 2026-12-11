@@ -1,11 +1,17 @@
 # 任务
 
-覆盖：`src-tauri/src/services/task.rs`（批量删除、批量 TTL、试算；位图计数：`start_bitcount_task`、`count_bits_in_chunks`；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`start_import_keys_task`、`import_keys_from_file`、`classify_restore_error`、`start_import_commands_task`、`import_commands_from_file`、`TransferCounts`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`ImportKeysTaskOptions`、`TaskEventItem::Key`、`TaskEventItem::BitCount`、`estimated_progress`、`TaskNotice`、`TaskFailure`、`FailureReason`）、`src/api/notices.ts`、`src-tauri/tests/redis_import_export.rs`、`src-tauri/tests/redis_bitmap.rs`、`src-tauri/tests/redis_binary_keys.rs`、`src/components/shell/StatusBar.vue`（`taskLabel`、近似进度）、`src/i18n/*/shell.ts`（`taskType`）
+覆盖：`src-tauri/src/services/task.rs`（事件出口 `TaskEventSink`；批量删除、批量 TTL、试算；位图计数：`start_bitcount_task`、`count_bits_in_chunks`；导出与导入：`start_export_keys_task`、`export_keys_to_file`、`dump_key_chunk`、`PartFile`、`start_import_keys_task`、`import_keys_from_file`、`classify_restore_error`、`start_import_commands_task`、`import_commands_from_file`、`TransferCounts`；扫描任务：`run_scan_task`、`scan_pacing_delay`、`SCAN_TASK_PACING_CAP`、`ScanProgressEstimator`、`scan_and_annotate_one_page`、`normalize_scan_count`、`normalize_scan_pattern`）、`src-tauri/src/models.rs`（`BatchDeleteTaskOptions`、`BatchTtlTaskOptions`、`ExportKeysTaskOptions`、`ImportKeysTaskOptions`、`TaskEventItem::Key`、`TaskEventItem::BitCount`、`estimated_progress`、`TaskNotice`、`TaskFailure`、`FailureReason`）、`src/api/notices.ts`、`src-tauri/tests/redis_import_export.rs`、`src-tauri/tests/redis_bitmap.rs`、`src-tauri/tests/redis_binary_keys.rs`、`src-tauri/src/commands/redis.rs`（`task_event_sink`）、`src/components/shell/StatusBar.vue`（`taskLabel`、近似进度）、`src/i18n/*/shell.ts`（`taskType`）
 
 长耗时、可取消、带进度的操作是**任务**：`redis_start_*` 注册一个任务、立即返回 `task_id`，
 之后的进度与结局都走 `redis://task-progress` 事件，快照是 `TaskStatusSnapshot`。
 界面上的批量对话框见 [frontend/batch](../frontend/batch.md)，导入导出对话框见 [frontend/import-export](../frontend/import-export.md)，
 集群下怎么发见 [cluster](cluster.md)。
+
+## 事件出口
+
+任务的事件出口是注入的 `TaskEventSink`：命令层把 `redis://task-progress` 的 `emit` 包成它传进 `start_*`
+（`commands/redis.rs` 的 `task_event_sink`），克隆任务也是同一个出口。`AppHandle` 止于命令层，`services/` 不依赖 `tauri`——
+没有窗口的 e2e 因此能传一个记录事件的 sink，经 `start_*` 入口驱动整个任务。
 
 ## 完成摘要与失败原因
 
@@ -246,8 +252,9 @@ e2e：`tests/redis_import_export.rs` 的 `pattern_and_explicit_export_dumps_byte
 
 ### 只读，主体与任务外壳分开
 
-只读会话上照样能导出。任务入口要 `AppHandle`，主体 `export_keys_to_file` 与它分开，进度经 `ReportProgress`
-交出去：任务里发 `redis://task-progress`，e2e 传 `()`。导入的 `import_keys_from_file`、`import_commands_from_file` 同理。
+只读会话上照样能导出。主体 `export_keys_to_file` 与任务外壳分开：主体交回结局（`TransferEnd`：计数与第一条失败），
+进度经 `ReportProgress` 交出去，外壳据此发事件。e2e 直接驱动主体、进度出口传 `()`，断言结局与落盘的文件。
+导入的 `import_keys_from_file`、`import_commands_from_file` 同理。
 
 ## 导入 Key
 

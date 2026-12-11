@@ -237,7 +237,7 @@ Redis 7.4 / Valkey 9 起 Hash 字段可以各有 TTL，覆盖字段值的 `HSET`
 `guard`，而不是记成一串 failed——判断错了的话整批都会同样失败。
 
 `capability_sink` 由 `lib.rs` 的 `setup` 注入；无窗口的集成测试可以注入自己的 sink 来断言事件，
-不注入时降级照常发生、只是不推送（同 `clone_task::CloneEventSink` 的做法）。
+不注入时降级照常发生、只是不推送（同任务的事件出口 `task::TaskEventSink` 的做法，见 [tasks](tasks.md)「事件出口」）。
 
 ## 权限错误
 

@@ -74,7 +74,7 @@ CLI 与功能路径共用会话的 executor——一条多路复用连接。凡�
 
 只读判定读的是会话上的 `readonly`，按流量分三处守：
 
-- **功能路径的写命令**：`connection::writable_runtime` 在入口显式判会话状态（`services/values.rs`、
+- **功能路径的写命令**：`connection::writable_runtime` 在入口显式判会话状态（`services/values.rs`（含 `values/`）、
   `key_write.rs` 的每条写命令都从它拿 runtime）。读写性质在编译期就确定了，取值命令天生只读，
   不需要运行时猜。
 - **写类任务**：导入（`task::ensure_session_writable`）、批量删除与批量 TTL、克隆的目标端，

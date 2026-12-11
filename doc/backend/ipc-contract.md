@@ -1,6 +1,6 @@
 # IPC 契约
 
-覆盖：`src-tauri/src/commands/`、`src-tauri/src/services/values.rs`、`src-tauri/src/services/redis_values.rs`、`src-tauri/src/services/key_type.rs`、`src-tauri/src/services/connection.rs`（`annotate_keys` 与 `get_key_meta` 的类型归一、`read_json_meta`）、`src-tauri/src/models.rs`、`src-tauri/src/error.rs`（`AppErrorPayload`、`CodedError`、`InvalidKey`）、`src-tauri/src/error_codes.rs`、`src-tauri/tests/redis_binary_keys.rs`（单 key 命令、元信息的槽位）、`src-tauri/tests/redis_stream_write.rs`、`src-tauri/tests/redis_stream_groups.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_bitmap.rs`、`src-tauri/tests/redis_json.rs`、`src/api/`、`src/types/ipc.ts`、`src/lib/redisText.ts`、`src/lib/keyTypes.ts`（类型 id 的识别）
+覆盖：`src-tauri/src/commands/`、`src-tauri/src/services/values.rs` 与 `values/`、`src-tauri/src/services/redis_values.rs`、`src-tauri/src/services/key_type.rs`、`src-tauri/src/services/connection.rs`（`annotate_keys` 与 `get_key_meta` 的类型归一、`read_json_meta`）、`src-tauri/src/models.rs`、`src-tauri/src/error.rs`（`AppErrorPayload`、`CodedError`、`InvalidKey`）、`src-tauri/src/error_codes.rs`、`src-tauri/tests/redis_binary_keys.rs`（单 key 命令、元信息的槽位）、`src-tauri/tests/redis_stream_write.rs`、`src-tauri/tests/redis_stream_groups.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_bitmap.rs`、`src-tauri/tests/redis_json.rs`、`src/api/`、`src/types/ipc.ts`、`src/lib/redisText.ts`、`src/lib/keyTypes.ts`（类型 id 的识别）
 
 前端与 Rust 之间的边界是一组**按类型划分的语义化命令**：前端说「取这个 hash 的下一页」，
 不说「发一条 `HSCAN`」。边界画在这里，是因为反过来的形状——前端拼命令、后端透传——
@@ -12,7 +12,7 @@
 
 命令清单以 `src-tauri/src/commands/redis.rs` 的 `#[tauri::command]` 为准，前端封装在
 `src/api/redis.ts`。TS 类型是 `src/types/ipc.ts` 手工维护的镜像，没有生成器——
-改 `models.rs` 或 `services/values.rs` 的形状就要同步改它。
+改 `models.rs` 或 `services/values.rs`（含 `values/`）的形状就要同步改它。
 
 ## 一个用户动作一个命令
 
@@ -280,7 +280,7 @@ ID 只收完整的 `<ms>-<seq>`：`-` / `+` 这类区间端点会取到别的条
 ## Hash 字段 TTL
 
 Redis 7.4 / Valkey 9 起 Hash 字段可以各有过期时间。下面三件事都只在能力 `hashFieldTtl` 可用时开放
-（判据与 Dragonfly 为什么不算，见 [capabilities](capabilities.md)「Hash 保存」）；实现在 `values.rs` 的
+（判据与 Dragonfly 为什么不算，见 [capabilities](capabilities.md)「Hash 保存」）；实现在 `values/hash.rs` 的
 HASH 字段 TTL 段，e2e 是 `tests/redis_hash_field_ttl.rs`。
 
 ### 分页带 TTL
@@ -334,7 +334,7 @@ HASH 字段 TTL 段，e2e 是 `tests/redis_hash_field_ttl.rs`。
 ## Stream 写命令
 
 `redis_stream_add`（`XADD`）、`redis_stream_delete`（`XDEL`）、`redis_stream_trim`（`XTRIM`），实现在
-`values.rs` 的 STREAM 写入段。界面一侧见 [frontend/stream-viewer](../frontend/stream-viewer.md)。
+`values/stream_write.rs` 的 STREAM 写入段。界面一侧见 [frontend/stream-viewer](../frontend/stream-viewer.md)。
 
 - **都是单 key 命令**，不走 pipeline，集群下按 key 的槽位路由，不涉及 `PipelineTarget` 与 CROSSSLOT。
 - **`XDEL` 在一个命令内部分块**（`STREAM_ID_CHUNK`），每一块都是完整的 `XDEL key id…`，同一个 key 的块全部落在
@@ -376,7 +376,7 @@ e2e：`tests/redis_stream_write.rs`，凡是两个版本都该成立的在 Redis
 
 ## Stream 消费组读取
 
-实现在 `values.rs` 的「STREAM 消费组（只读）」段，都走 `session_runtime`，只读会话也能读。
+实现在 `values/stream_groups.rs` 的「STREAM 消费组（只读）」段，都走 `session_runtime`，只读会话也能读。
 
 | 命令 | 形状 |
 |---|---|
@@ -415,7 +415,7 @@ PEL 验证；已释放条目的判法在 Redis 8 上与服务端自己的 `IDLE`
 
 ## Stream 确认与认领
 
-实现在 `values.rs` 的「STREAM 消费组：确认与认领」段，走 `writable_runtime`，只读会话拒绝。界面一侧见
+实现在 `values/stream_pel.rs` 的「STREAM 消费组：确认与认领」段，走 `writable_runtime`，只读会话拒绝。界面一侧见
 [frontend/stream-viewer](../frontend/stream-viewer.md)「确认与认领」。
 
 | 命令 | 形状 |
@@ -448,7 +448,7 @@ e2e：`tests/redis_stream_groups.rs`，凡是两个版本都该成立的在 Redi
 
 ## Stream 组管理
 
-实现在 `values.rs` 的「STREAM 消费组：组管理」段，走 `writable_runtime`，只读会话拒绝。界面一侧见
+实现在 `values/stream_groups.rs` 的「STREAM 消费组：组管理」段，走 `writable_runtime`，只读会话拒绝。界面一侧见
 [frontend/stream-viewer](../frontend/stream-viewer.md)「组管理」。
 
 | 命令 | 形状 |
@@ -483,7 +483,7 @@ e2e：`tests/redis_stream_groups.rs`，在 Redis 7 与 Redis 5 上各跑一次�
 
 ## Stream 恢复
 
-实现在 `values.rs` 的「STREAM 消费组：恢复与清理」段，走 `writable_runtime`，只读会话拒绝。界面一侧见
+实现在 `values/stream_pel.rs` 的「STREAM 消费组：恢复与清理」段，走 `writable_runtime`，只读会话拒绝。界面一侧见
 [frontend/stream-viewer](../frontend/stream-viewer.md)「恢复」。
 
 | 命令 | 形状 |
@@ -536,7 +536,7 @@ Redis 7 上被拒绝、判错时降级；只读会话两者都拒绝。
 ## Stream 引用策略
 
 `XDEL` 与不带策略的 `XTRIM` 只删条目，消费组 PEL 里对它们的引用留着悬空。8.2 起删除可以带一个引用策略，
-实现在 `values.rs` 的「STREAM：带引用策略的删除」段与 `stream_trim`，走 `writable_runtime`，只读会话拒绝。
+实现在 `values/stream_write.rs` 的「STREAM：带引用策略的删除」段与 `stream_trim`，走 `writable_runtime`，只读会话拒绝。
 界面一侧见 [frontend/stream-viewer](../frontend/stream-viewer.md)「引用策略」。
 
 | 命令 | 形状 |
@@ -585,7 +585,7 @@ e2e：`tests/redis_stream_groups.rs`。三种策略对两个组 PEL 的实际效
 
 ## 位图
 
-STRING 的位图查看模式（界面见 [frontend/bitmap-mode](../frontend/bitmap-mode.md)）用四个命令，实现在 `values.rs` 的
+STRING 的位图查看模式（界面见 [frontend/bitmap-mode](../frontend/bitmap-mode.md)）用四个命令，实现在 `values/bitmap.rs` 的
 BITMAP 段；全量计数另有任务 `bitcount`，见 [tasks](tasks.md)「位图计数：块是单位」。
 
 | 命令 | 形状 |

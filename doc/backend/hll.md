@@ -1,6 +1,6 @@
 # HyperLogLog
 
-覆盖：`src-tauri/src/services/hll.rs`、`src-tauri/src/services/values.rs`（`get_hll_count`、`add_hll_elements`、`inspect_hll`、`HLL_INSPECT_FETCH_LIMIT`）、`src-tauri/src/services/connection.rs`（`get_key_meta` 的 HLL 探针）、`src-tauri/src/services/readonly.rs`（`PFCOUNT`）、`src-tauri/src/models.rs`（`HllMeta`）
+覆盖：`src-tauri/src/services/hll.rs`、`src-tauri/src/services/values/hyperloglog.rs`（`get_hll_count`、`add_hll_elements`、`inspect_hll`、`HLL_INSPECT_FETCH_LIMIT`）、`src-tauri/src/services/connection.rs`（`get_key_meta` 的 HLL 探针）、`src-tauri/src/services/readonly.rs`（`PFCOUNT`）、`src-tauri/src/models.rs`（`HllMeta`）
 
 HLL 在 Redis 里就是 string：`TYPE` 返回 `string`，它只是一段带 16 字节头的字节串（头部布局见 `hll.rs`
 的模块注释）。所以它在这里是 **string 的子形态**：`KeyMeta.hll: Option<HllMeta>`，`key_type` 不动。
@@ -23,7 +23,7 @@ HLL 在 Redis 里就是 string：`TYPE` 返回 `string`，它只是一段带 16 
 
 ## 命令
 
-命令以 `commands/redis.rs` 与 `values.rs` 的 HYPERLOGLOG 段为准：计数（`PFCOUNT`）、结构（`inspect_hll`）、
+命令以 `commands/redis.rs` 与 `values/hyperloglog.rs` 为准：计数（`PFCOUNT`）、结构（`inspect_hll`）、
 添加（`PFADD`，元素是 base64 字节，走 `writable_runtime`）。设计判断：
 
 - **计数把服务端错误原样透传。** 非 HLL 值或损坏值上 `PFCOUNT` 会报错，前端靠这句措辞进回退态

@@ -1,6 +1,6 @@
 # JSON
 
-覆盖：`src-tauri/src/services/json.rs`、`src-tauri/src/services/json_input.rs`、`src-tauri/src/services/values.rs`（`ValueRef::Json`）、`src-tauri/src/models.rs`（`JsonMeta::new`、`JsonTextBudget`）、`src-tauri/src/commands/redis.rs`（`redis_json_*`）、`src-tauri/tests/redis_json.rs`（树、文本视图、写与查询）
+覆盖：`src-tauri/src/services/json.rs`、`src-tauri/src/services/json_input.rs`、`src-tauri/src/services/values/full_value.rs`（`ValueRef::Json`）、`src-tauri/src/models.rs`（`JsonMeta::new`、`JsonTextBudget`）、`src-tauri/src/commands/redis.rs`（`redis_json_*`）、`src-tauri/tests/redis_json.rs`（树、文本视图、写与查询）
 
 JSON key 的 `TYPE` 是 `ReJSON-RL`，类型 id 是 `json`；类型识别与元信息头见 [ipc-contract](ipc-contract.md)「类型识别」。
 这里是查看器的读写路径：树、文本视图与写回、JSONPath 查询。它有自己的分页语义——定位符是**路径**，对象按字段名、数组按下标——

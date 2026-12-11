@@ -19,7 +19,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 e2e 测试默认 `#[ignore]`，`npm run check` 必须在没有 Redis 的机器上也能跑。
 单元测试喂的是手工构造的 `redis::Value`，而真正会出错的是真实服务端回什么形状：
-分页端点、集群路由、字节保真。改动 `services/values.rs` 或连接层之后跑一次 e2e。
+分页端点、集群路由、字节保真。改动 `services/values.rs`（含 `values/`）或连接层之后跑一次 e2e。
 
 `e2e.ps1` 除了 Redis 7 单机、集群、带密码实例与 Redis 6，还起一组能力矩阵：Redis 5 / 8、Valkey 8 / 9、
 KeyDB、Dragonfly（端口与镜像以脚本里的 `$Matrix` 为准），供 `tests/redis_capabilities.rs` 与

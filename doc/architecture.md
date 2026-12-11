@@ -10,13 +10,13 @@ Redis 连接、协议细节与长耗时任务都在后端。
 | 路径 | 职责 |
 |---|---|
 | `src/api/` | Tauri 调用的唯一入口，别处不直接 import `invoke`，也不直接 import Tauri 插件（系统文件对话框经 `native.ts` 的 `pickSavePath` / `pickOpenPath`）。没有通用的「发一条命令」函数 |
-| `src/types/ipc.ts` | Rust `models.rs` 与 `services/values.rs` 的 TS 镜像，手工同步，没有生成器 |
+| `src/types/ipc.ts` | Rust `models.rs` 与 `services/values.rs`（含 `values/`）的 TS 镜像，手工同步，没有生成器 |
 | `src/lib/` | key 路径与紧凑合并、格式化、TTL、编解码器、CLI 行编辑、Monaco 装配 |
 | `src/stores/` | settings / connections / sessions / tabs / tasks / clones / ui |
 | `src/components/` | ui（reka-ui 封装）、shell、sidebar、keys、browser、cli、stream、dialogs |
 | `src/styles/` | 令牌与组件样式 |
 | `src-tauri/src/commands/` | 暴露给前端的 Tauri 命令 |
-| `src-tauri/src/services/values.rs` | 按类型划分的语义化取值 / 写入命令，功能路径的主入口 |
+| `src-tauri/src/services/values.rs`、`values/` | 按类型划分的语义化取值 / 写入命令，功能路径的主入口。每种类型一个文件（Stream 再分读、写、消费组、待确认消息）；`values.rs` 是模块根，放共用的返回形状与解析助手，再导出各文件的命令 |
 | `src-tauri/src/services/executor.rs` | 连接抽象与 pipeline，`PipelineTarget` 管集群落点 |
 | `src-tauri/src/services/capabilities.rs` | 服务端身份与能力注册表，建连时探测、运行时降级 |
 | `src-tauri/src/services/task.rs`、`task/` | 长耗时任务：扫描、批量删除 / TTL、导入导出、Monitor、订阅、内存分析。按任务分文件，共用的任务上下文与注册表在 `context.rs`、`registry.rs`；`task.rs` 是模块根，再导出对外的入口 |

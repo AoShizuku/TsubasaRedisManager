@@ -264,7 +264,7 @@ pipeline 开着 `ignore_errors`：某个 key 的 `DUMP` 被 ACL 拒掉只记这�
 行不攒在内存里：边扫边写到 `<outputPath>.part`（`PartFile`），扫完改名成目标文件。
 
 - **取消或失败删掉 `.part`。** 取消的导出不留文件；目标路径上原有的文件在改名之前一直原样不动。
-- 改名之前最后查一次取消（`export_commit_decision`）。取消晚于这一刻到达时以完成为准：文件已经落地，
+- 改名之前最后查一次取消（`export_keys_to_file`）。取消晚于这一刻到达时以完成为准：文件已经落地，
   状态要对得上磁盘，见「取消与完成」。
 
 e2e：`tests/redis_import_export.rs` 的 `pattern_and_explicit_export_dumps_bytes_and_ttls_verbatim`、

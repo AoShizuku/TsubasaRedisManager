@@ -7,7 +7,7 @@ use crate::services::capabilities::{self, CapabilityId};
 use crate::services::executor::{PipelineTarget, RedisExecutor};
 use crate::services::{cluster, connection, redis_values, values};
 use crate::state::{AppState, RedisExecutorHandle, RedisSessionRuntimeHandle, TaskRecord};
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use redis::FromRedisValue;
 use std::collections::HashMap;
 use std::future::Future;
@@ -99,46 +99,10 @@ const SCAN_TASK_PACING_CAP: Duration = Duration::from_millis(40);
 /// 恢复延迟人察觉不到，空转开销可忽略；等待期间取消照常即时生效。
 const TASK_PAUSE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MonitorSetupDecision {
-    Cancelled,
-    Failed,
-    Continue,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExportCommitDecision {
-    Cancelled,
-    Commit,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CommandImportLineAction {
     Skip,
     Execute(String),
-}
-
-fn monitor_setup_decision<T, E>(
-    result: &Result<T, E>,
-    cancel: &TaskCancelToken,
-) -> MonitorSetupDecision {
-    if cancel.load(Ordering::SeqCst) {
-        MonitorSetupDecision::Cancelled
-    } else if result.is_err() {
-        MonitorSetupDecision::Failed
-    } else {
-        MonitorSetupDecision::Continue
-    }
-}
-
-/// 扫完之后、把 `.part` 改名成目标文件之前最后查一次取消：取消的导出不留文件，
-/// 目标路径上原有的文件也原样不动。见 `doc/backend/tasks.md`「导出」。
-fn export_commit_decision(cancel: &TaskCancelToken) -> ExportCommitDecision {
-    if cancel.load(Ordering::SeqCst) {
-        ExportCommitDecision::Cancelled
-    } else {
-        ExportCommitDecision::Commit
-    }
 }
 
 fn command_import_line_action(line: &str) -> CommandImportLineAction {
@@ -316,6 +280,17 @@ impl TaskCtx {
         };
         if let Some(event) = progress_event_for_key_record(record, update, keys) {
             (self.sink)(event);
+        }
+    }
+
+    /// Monitor / 订阅收到一条：计数是收到的条数，快照仍在进行中才发——取消或结束之后到的不再发。
+    async fn report_stream_item(&self, received: u64, item: TaskEventItem) {
+        if let Ok(snapshot) =
+            mark_task_progress(&self.state, &self.task_id, received, received, 0, None).await
+        {
+            if snapshot.status == TaskStatus::Progress {
+                self.emit(&snapshot, vec![item]);
+            }
         }
     }
 
@@ -1031,169 +1006,41 @@ async fn cluster_estimator_inputs(
     }
 }
 
-async fn run_monitor_task(ctx: TaskCtx, config: crate::models::ConnectionConfig) {
+/// Monitor / 订阅建连的一步（开专用连接、进 MONITOR、订阅）回来之后的检查点。
+///
+/// **取消优先于失败**：这一步回来时取消已经到了，就报取消、收手，不管它成没成——
+/// 用户已经不要这个任务了。没有取消、这一步失败了，任务判失败。成了才交回结果。
+async fn setup_step<T, E>(
+    ctx: &TaskCtx,
+    result: Result<T, E>,
+    into_error: impl FnOnce(E) -> AppError,
+) -> Option<T> {
     if ctx.stop_if_cancelled().await {
-        return;
+        return None;
     }
-
-    let dedicated_result = connection::open_dedicated_client(&config).await;
-    match monitor_setup_decision(&dedicated_result, &ctx.cancel) {
-        MonitorSetupDecision::Cancelled => {
-            let _ = ctx.stop_if_cancelled().await;
-            return;
-        }
-        MonitorSetupDecision::Failed => {
-            if let Err(error) = dedicated_result {
-                ctx.fail(&error).await;
-            }
-            return;
-        }
-        MonitorSetupDecision::Continue => {}
-    }
-    let dedicated = match dedicated_result {
-        Ok(dedicated) => dedicated,
-        Err(_) => return,
-    };
-
-    let monitor_result = dedicated.client.get_async_monitor().await;
-    match monitor_setup_decision(&monitor_result, &ctx.cancel) {
-        MonitorSetupDecision::Cancelled => {
-            let _ = ctx.stop_if_cancelled().await;
-            return;
-        }
-        MonitorSetupDecision::Failed => {
-            if let Err(error) = monitor_result {
-                ctx.fail(&AppError::RedisConnectionFailed(error.to_string()))
-                    .await;
-            }
-            return;
-        }
-        MonitorSetupDecision::Continue => {}
-    }
-    let monitor = match monitor_result {
-        Ok(monitor) => monitor,
-        Err(_) => return,
-    };
-    let _resources = dedicated.resources;
-    let mut stream = monitor.into_on_message::<String>();
-    let mut processed = 0_u64;
-    let mut succeeded = 0_u64;
-
-    loop {
-        if ctx.stop_if_cancelled().await {
-            return;
-        }
-
-        tokio::select! {
-            line = stream.next() => {
-                match line {
-                    Some(raw) => {
-                        if ctx.stop_if_cancelled().await {
-                            return;
-                        }
-                        processed += 1;
-                        succeeded += 1;
-                        if let Ok(snapshot) = mark_task_progress(
-                            &ctx.state,
-                            &ctx.task_id,
-                            processed,
-                            succeeded,
-                            0,
-                            None,
-                        )
-                        .await
-                        {
-                            if let Some(event) =
-                                monitor_progress_event_for_snapshot(&snapshot, &raw)
-                            {
-                                (ctx.sink)(event);
-                            }
-                        }
-                    }
-                    None => {
-                        ctx.complete().await;
-                        return;
-                    }
-                }
-            }
-            _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            ctx.fail(&into_error(error)).await;
+            None
         }
     }
 }
 
-async fn run_subscription_task(
-    ctx: TaskCtx,
-    config: crate::models::ConnectionConfig,
-    kind: crate::models::SubscriptionKind,
-    values: Vec<String>,
+/// 专用连接已经开好、在它上面进 MONITOR / 订阅失败。
+fn connection_failed(error: redis::RedisError) -> AppError {
+    AppError::RedisConnectionFailed(error.to_string())
+}
+
+/// 把流上的每一条转成事件项发出去，直到取消（收手）或流结束（完成，终态不被覆盖）。
+///
+/// 每次至多等 100ms 就回到循环顶查一次取消：流上一直没有消息时，取消也要及时落地。
+async fn relay_stream<M>(
+    ctx: &TaskCtx,
+    mut stream: impl Stream<Item = M> + Unpin,
+    to_item: impl Fn(M) -> TaskEventItem,
 ) {
-    if ctx.stop_if_cancelled().await {
-        return;
-    }
-
-    let dedicated_result = connection::open_dedicated_client(&config).await;
-    match monitor_setup_decision(&dedicated_result, &ctx.cancel) {
-        MonitorSetupDecision::Cancelled => {
-            let _ = ctx.stop_if_cancelled().await;
-            return;
-        }
-        MonitorSetupDecision::Failed => {
-            if let Err(error) = dedicated_result {
-                ctx.fail(&error).await;
-            }
-            return;
-        }
-        MonitorSetupDecision::Continue => {}
-    }
-    let dedicated = match dedicated_result {
-        Ok(dedicated) => dedicated,
-        Err(_) => return,
-    };
-
-    let pubsub_result = dedicated.client.get_async_pubsub().await;
-    match monitor_setup_decision(&pubsub_result, &ctx.cancel) {
-        MonitorSetupDecision::Cancelled => {
-            let _ = ctx.stop_if_cancelled().await;
-            return;
-        }
-        MonitorSetupDecision::Failed => {
-            if let Err(error) = pubsub_result {
-                ctx.fail(&AppError::RedisConnectionFailed(error.to_string()))
-                    .await;
-            }
-            return;
-        }
-        MonitorSetupDecision::Continue => {}
-    }
-    let mut pubsub = match pubsub_result {
-        Ok(pubsub) => pubsub,
-        Err(_) => return,
-    };
-
-    let subscribe_result = match kind {
-        crate::models::SubscriptionKind::Subscribe => pubsub.subscribe(values.as_slice()).await,
-        crate::models::SubscriptionKind::Psubscribe => pubsub.psubscribe(values.as_slice()).await,
-    };
-    match monitor_setup_decision(&subscribe_result, &ctx.cancel) {
-        MonitorSetupDecision::Cancelled => {
-            let _ = ctx.stop_if_cancelled().await;
-            return;
-        }
-        MonitorSetupDecision::Failed => {
-            if let Err(error) = subscribe_result {
-                ctx.fail(&AppError::RedisConnectionFailed(error.to_string()))
-                    .await;
-            }
-            return;
-        }
-        MonitorSetupDecision::Continue => {}
-    }
-
-    let _resources = dedicated.resources;
-    let mut stream = pubsub.on_message();
-    let mut processed = 0_u64;
-    let mut succeeded = 0_u64;
-
+    let mut received = 0_u64;
     loop {
         if ctx.stop_if_cancelled().await {
             return;
@@ -1206,41 +1053,10 @@ async fn run_subscription_task(
                         if ctx.stop_if_cancelled().await {
                             return;
                         }
-                        processed += 1;
-                        succeeded += 1;
-                        if let Ok(snapshot) = mark_task_progress(
-                            &ctx.state,
-                            &ctx.task_id,
-                            processed,
-                            succeeded,
-                            0,
-                            None,
-                        )
-                        .await
-                        {
-                            let channel = message.get_channel_name().to_string();
-                            let pattern = message.get_pattern::<Option<String>>().unwrap_or(None);
-                            let payload = message
-                                .get_payload::<String>()
-                                .unwrap_or_else(|_| {
-                                    String::from_utf8_lossy(message.get_payload_bytes()).into_owned()
-                                });
-                            if let Some(event) = pubsub_progress_event_for_snapshot(
-                                &snapshot,
-                                &channel,
-                                pattern.as_deref(),
-                                &payload,
-                            )
-                            {
-                                (ctx.sink)(event);
-                            }
-                        }
+                        received += 1;
+                        ctx.report_stream_item(received, to_item(message)).await;
                     }
                     None => {
-                        if subscription_stream_end_status(&ctx.cancel) == TaskStatus::Cancelled {
-                            let _ = ctx.stop_if_cancelled().await;
-                            return;
-                        }
                         ctx.complete().await;
                         return;
                     }
@@ -1249,6 +1065,86 @@ async fn run_subscription_task(
             _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
         }
     }
+}
+
+async fn run_monitor_task(ctx: TaskCtx, config: crate::models::ConnectionConfig) {
+    if ctx.stop_if_cancelled().await {
+        return;
+    }
+    let Some(dedicated) = setup_step(
+        &ctx,
+        connection::open_dedicated_client(&config).await,
+        std::convert::identity,
+    )
+    .await
+    else {
+        return;
+    };
+    let Some(monitor) = setup_step(
+        &ctx,
+        dedicated.client.get_async_monitor().await,
+        connection_failed,
+    )
+    .await
+    else {
+        return;
+    };
+    // 专用连接的资源（隧道等）要活得比流久：流在 `relay_stream` 返回时先 drop，资源后 drop。
+    let _resources = dedicated.resources;
+    relay_stream(&ctx, monitor.into_on_message::<String>(), |raw| {
+        parse_monitor_line(&raw)
+    })
+    .await;
+}
+
+async fn run_subscription_task(
+    ctx: TaskCtx,
+    config: crate::models::ConnectionConfig,
+    kind: crate::models::SubscriptionKind,
+    values: Vec<String>,
+) {
+    if ctx.stop_if_cancelled().await {
+        return;
+    }
+    let Some(dedicated) = setup_step(
+        &ctx,
+        connection::open_dedicated_client(&config).await,
+        std::convert::identity,
+    )
+    .await
+    else {
+        return;
+    };
+    let Some(mut pubsub) = setup_step(
+        &ctx,
+        dedicated.client.get_async_pubsub().await,
+        connection_failed,
+    )
+    .await
+    else {
+        return;
+    };
+    let subscribed = match kind {
+        crate::models::SubscriptionKind::Subscribe => pubsub.subscribe(values.as_slice()).await,
+        crate::models::SubscriptionKind::Psubscribe => pubsub.psubscribe(values.as_slice()).await,
+    };
+    if setup_step(&ctx, subscribed, connection_failed)
+        .await
+        .is_none()
+    {
+        return;
+    }
+    // 同 Monitor：流先 drop，资源后 drop。
+    let _resources = dedicated.resources;
+    relay_stream(&ctx, pubsub.on_message(), |message| {
+        let channel = message.get_channel_name().to_string();
+        let pattern = message.get_pattern::<Option<String>>().unwrap_or(None);
+        let payload = message
+            .get_payload::<String>()
+            .unwrap_or_else(|_| String::from_utf8_lossy(message.get_payload_bytes()).into_owned());
+        pubsub_event_item(&channel, pattern.as_deref(), &payload)
+    })
+    .await;
 }
 
 struct BatchDeleteRun {
@@ -2219,7 +2115,9 @@ pub async fn export_keys_to_file(
             TransferEnd::Cancelled(tally.counts)
         }
         Ok(ExportStop::Finished) => {
-            if export_commit_decision(cancel) == ExportCommitDecision::Cancelled {
+            // 扫完之后、把 `.part` 改名成目标文件之前最后查一次取消：取消的导出不留文件，
+            // 目标路径上原有的文件也原样不动。见 `doc/backend/tasks.md`「边扫边写，完成才落地」。
+            if cancel.load(Ordering::SeqCst) {
                 file.discard().await;
                 return TransferEnd::Cancelled(tally.counts);
             }
@@ -2831,39 +2729,6 @@ fn progress_event_for_keys(
         })
         .collect();
     Some(progress_event(snapshot, items))
-}
-
-fn monitor_progress_event_for_snapshot(
-    snapshot: &TaskStatusSnapshot,
-    raw: &str,
-) -> Option<TaskProgressEvent> {
-    if snapshot.status != TaskStatus::Progress {
-        return None;
-    }
-    Some(progress_event(snapshot, vec![parse_monitor_line(raw)]))
-}
-
-fn pubsub_progress_event_for_snapshot(
-    snapshot: &TaskStatusSnapshot,
-    channel: &str,
-    pattern: Option<&str>,
-    message: &str,
-) -> Option<TaskProgressEvent> {
-    if snapshot.status != TaskStatus::Progress {
-        return None;
-    }
-    Some(progress_event(
-        snapshot,
-        vec![pubsub_event_item(channel, pattern, message)],
-    ))
-}
-
-fn subscription_stream_end_status(cancel: &TaskCancelToken) -> TaskStatus {
-    if cancel.load(Ordering::SeqCst) {
-        TaskStatus::Cancelled
-    } else {
-        TaskStatus::Completed
-    }
 }
 
 fn progress_event_for_key_record(
@@ -3724,22 +3589,20 @@ mod tests {
         batch_task_type, batch_ttl_completed_notice, build_scan_command, cancel_task,
         classify_restore_error, command_import_completed_notice, command_import_failure_summary,
         command_import_line_action, command_import_skipped_in_transaction_summary,
-        export_commit_decision, export_completed_notice, format_key_dump_csv_line, get_task_status,
-        import_completed_notice, import_failure_summary, key_dump_from_replies,
+        connection_failed, export_completed_notice, export_keys_to_file, format_key_dump_csv_line,
+        get_task_status, import_completed_notice, import_failure_summary, key_dump_from_replies,
         mark_task_completed, mark_task_completed_with_notice, mark_task_counts, mark_task_failed,
         mark_task_progress, memory_result_item_for_error, memory_result_item_for_success,
-        monitor_progress_event_for_snapshot, monitor_setup_decision, normalize_scan_count,
-        normalize_scan_pattern, normalize_subscription_options, own_error_reason,
-        parse_key_dump_csv_line, parse_monitor_line, part_path, progress_event,
+        normalize_scan_count, normalize_scan_pattern, normalize_subscription_options,
+        own_error_reason, parse_key_dump_csv_line, parse_monitor_line, part_path, progress_event,
         progress_event_for_key_record, progress_event_for_keys, pubsub_event_item,
-        pubsub_progress_event_for_snapshot, redis_error_reason, register_task,
-        require_connection_name, reversed_cursor_fraction, scan_pacing_delay, set_task_paused,
-        should_honor_cancel_after_memory_key, should_include_memory_result,
-        subscription_stream_end_status, task_cancel_token, task_pause_flag, ttl_reply_outcome,
-        validate_ttl_spec, BatchTtlProgress, CommandImportLineAction, ExportCommitDecision,
-        KeyDump, KeyProgressUpdate, MonitorSetupDecision, PartFile, RestoreErrorClass,
-        ScanProgressEstimator, TaskCounts, TaskCtx, TaskEventSink, TransferCounts, TransferTally,
-        TtlReplyOutcome, TtlSpec, SCAN_TASK_PACING_CAP,
+        redis_error_reason, register_task, relay_stream, require_connection_name,
+        reversed_cursor_fraction, scan_pacing_delay, set_task_paused, setup_step,
+        should_honor_cancel_after_memory_key, should_include_memory_result, task_cancel_token,
+        task_pause_flag, ttl_reply_outcome, validate_ttl_spec, BatchTtlProgress,
+        CommandImportLineAction, ExportScope, KeyDump, KeyProgressUpdate, PartFile,
+        RestoreErrorClass, ScanProgressEstimator, TaskCounts, TaskCtx, TaskEventSink,
+        TransferCounts, TransferEnd, TransferTally, TtlReplyOutcome, TtlSpec, SCAN_TASK_PACING_CAP,
     };
     use crate::error::{AppError, ErrorCode};
     use crate::models::{
@@ -4113,21 +3976,30 @@ mod tests {
         assert_eq!(err.payload().code, "import.csv_invalid_key");
     }
 
-    #[test]
-    fn export_commit_decision_skips_the_rename_when_cancelled() {
-        let cancel = Arc::new(AtomicBool::new(true));
+    /// 扫完之后、改名之前到的取消：不留文件，原有的目标不动。空范围不碰连接，扫描一步就完。
+    #[tokio::test]
+    async fn a_cancel_after_the_scan_still_skips_the_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("existing.csv");
+        std::fs::write(&existing, "old").unwrap();
+        let empty = || ExportScope {
+            keys: vec![],
+            patterns: vec![],
+            scan_count: 10,
+        };
+        let state = AppState::default();
 
-        assert_eq!(
-            export_commit_decision(&cancel),
-            ExportCommitDecision::Cancelled
-        );
+        let cancelled = Arc::new(AtomicBool::new(true));
+        let end =
+            export_keys_to_file(&state, "none", empty(), &existing, &cancelled, &mut ()).await;
+        assert!(matches!(end, TransferEnd::Cancelled(_)), "{end:?}");
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(), "old");
+        assert!(!part_path(&existing).exists());
 
-        cancel.store(false, Ordering::SeqCst);
-
-        assert_eq!(
-            export_commit_decision(&cancel),
-            ExportCommitDecision::Commit
-        );
+        let running = Arc::new(AtomicBool::new(false));
+        let end = export_keys_to_file(&state, "none", empty(), &existing, &running, &mut ()).await;
+        assert!(matches!(end, TransferEnd::Completed { .. }), "{end:?}");
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(), "");
     }
 
     #[test]
@@ -4287,54 +4159,95 @@ mod tests {
         );
     }
 
-    #[test]
-    fn monitor_progress_event_for_snapshot_only_emits_for_progress() {
-        let raw = r#"1710000000.123456 [0 127.0.0.1:6379] "PING""#;
-        let mut snapshot = TaskStatusSnapshot {
-            task_id: "task-1".into(),
-            connection_id: "conn-1".into(),
-            connection_name: "local".into(),
-            task_type: "monitor".into(),
-            status: TaskStatus::Progress,
-            processed: 1,
-            succeeded: 1,
-            failed: 0,
-            total: None,
-            estimated_progress: None,
-            message: None,
-            notice: None,
-        };
+    /// 建连一步：取消优先于失败；没取消时失败判任务失败（连接失败），成了交回结果、不发事件。
+    #[tokio::test]
+    async fn setup_step_reports_cancel_before_failure() {
+        let state = AppState::default();
+        let refused = || redis::RedisError::from(std::io::Error::other("refused"));
 
-        let event = monitor_progress_event_for_snapshot(&snapshot, raw).unwrap();
+        let (ctx, events) = attached_ctx(&state, "monitor").await;
+        assert_eq!(
+            setup_step(&ctx, Ok::<_, redis::RedisError>(7), connection_failed).await,
+            Some(7)
+        );
+        assert!(take_events(&events).is_empty());
+        assert_eq!(
+            setup_step(&ctx, Err::<(), _>(refused()), connection_failed).await,
+            None
+        );
+        let event = only_event(&events);
+        assert_eq!(event.status, TaskStatus::Failed);
+        assert_eq!(
+            failed_code(&get_task_status(&state, &ctx.task_id).await.unwrap()),
+            Some("redis.connection_failed")
+        );
 
-        assert_eq!(event.status, TaskStatus::Progress);
-        assert_eq!(event.items, vec![parse_monitor_line(raw)]);
-
-        snapshot.status = TaskStatus::Cancelled;
-
-        assert_eq!(monitor_progress_event_for_snapshot(&snapshot, raw), None);
+        for result in [Ok(()), Err(refused())] {
+            let (ctx, events) = attached_ctx(&state, "monitor").await;
+            cancel_task(&state, &ctx.task_id).await.unwrap();
+            assert_eq!(setup_step(&ctx, result, connection_failed).await, None);
+            let event = only_event(&events);
+            assert_eq!(event.status, TaskStatus::Cancelled);
+            assert_eq!(event.notice, None);
+        }
     }
 
-    #[test]
-    fn monitor_setup_decision_prefers_cancelled_over_failed() {
-        let cancel = Arc::new(AtomicBool::new(true));
-        let failed: Result<(), AppError> = Err(AppError::RedisConnectionFailed("boom".into()));
+    /// 转发流：每条一个进行中事件、计数是收到的条数，流结束即完成；已取消的一条也不转。
+    #[tokio::test]
+    async fn relay_stream_forwards_each_message_until_the_stream_ends() {
+        let state = AppState::default();
+        let to_item = |line: &str| parse_monitor_line(line);
+        let lines = [
+            r#"1710000000.000001 [0 127.0.0.1:6379] "PING""#,
+            r#"1710000000.000002 [0 127.0.0.1:6379] "GET" "k""#,
+        ];
 
+        let (ctx, events) = attached_ctx(&state, "monitor").await;
+        relay_stream(&ctx, futures_util::stream::iter(lines), to_item).await;
+        let events = take_events(&events);
+        let summary: Vec<_> = events
+            .iter()
+            .map(|event| (event.status.clone(), event.processed, event.succeeded))
+            .collect();
         assert_eq!(
-            monitor_setup_decision(&failed, &cancel),
-            MonitorSetupDecision::Cancelled
+            summary,
+            vec![
+                (TaskStatus::Progress, 1, 1),
+                (TaskStatus::Progress, 2, 2),
+                (TaskStatus::Completed, 2, 2),
+            ]
         );
+        assert_eq!(events[0].items, vec![parse_monitor_line(lines[0])]);
+        assert_eq!(events[1].items, vec![parse_monitor_line(lines[1])]);
+        assert!(events[2].items.is_empty());
 
-        cancel.store(false, Ordering::SeqCst);
+        let (ctx, events) = attached_ctx(&state, "monitor").await;
+        cancel_task(&state, &ctx.task_id).await.unwrap();
+        relay_stream(&ctx, futures_util::stream::iter(lines), to_item).await;
+        let event = only_event(&events);
+        assert_eq!(event.status, TaskStatus::Cancelled);
+        assert_eq!(event.processed, 0);
+    }
 
-        assert_eq!(
-            monitor_setup_decision(&failed, &cancel),
-            MonitorSetupDecision::Failed
-        );
-        assert_eq!(
-            monitor_setup_decision(&Ok::<_, AppError>(()), &cancel),
-            MonitorSetupDecision::Continue
-        );
+    /// 进行中才记数、才发；取消之后到的一条既不记数也不发。
+    #[tokio::test]
+    async fn stream_items_are_reported_only_while_in_progress() {
+        let state = AppState::default();
+        let (ctx, events) = attached_ctx(&state, "psubscribe").await;
+        let item = pubsub_event_item("news:1", Some("news:*"), "hello");
+
+        ctx.report_stream_item(1, item.clone()).await;
+        let event = only_event(&events);
+        assert_eq!(event.status, TaskStatus::Progress);
+        assert_eq!(event.processed, 1);
+        assert_eq!(event.items, vec![item.clone()]);
+
+        cancel_task(&state, &ctx.task_id).await.unwrap();
+        ctx.report_stream_item(2, item).await;
+        assert!(take_events(&events).is_empty());
+        let snapshot = get_task_status(&state, &ctx.task_id).await.unwrap();
+        assert_eq!(snapshot.status, TaskStatus::Cancelled);
+        assert_eq!(snapshot.processed, 1);
     }
 
     #[test]
@@ -4396,62 +4309,6 @@ mod tests {
         assert_eq!(
             error.payload().detail.as_deref(),
             Some("Subscription requires at least one channel or pattern")
-        );
-    }
-
-    #[test]
-    fn pubsub_progress_event_for_snapshot_only_emits_for_progress() {
-        let mut snapshot = TaskStatusSnapshot {
-            task_id: "task-1".into(),
-            connection_id: "conn-1".into(),
-            connection_name: "local".into(),
-            task_type: "psubscribe".into(),
-            status: TaskStatus::Progress,
-            processed: 1,
-            succeeded: 1,
-            failed: 0,
-            total: None,
-            estimated_progress: None,
-            message: None,
-            notice: None,
-        };
-
-        let event =
-            pubsub_progress_event_for_snapshot(&snapshot, "news:1", Some("news:*"), "hello")
-                .unwrap();
-
-        assert_eq!(event.status, TaskStatus::Progress);
-        assert_eq!(
-            event.items,
-            vec![TaskEventItem::PubSubMessage {
-                channel: "news:1".into(),
-                pattern: Some("news:*".into()),
-                message: "hello".into(),
-            }]
-        );
-
-        snapshot.status = TaskStatus::Cancelled;
-
-        assert_eq!(
-            pubsub_progress_event_for_snapshot(&snapshot, "news:1", Some("news:*"), "hello"),
-            None
-        );
-    }
-
-    #[test]
-    fn subscription_stream_end_status_prefers_cancelled_when_cancel_flag_is_set() {
-        let cancel = Arc::new(AtomicBool::new(true));
-
-        assert_eq!(
-            subscription_stream_end_status(&cancel),
-            TaskStatus::Cancelled
-        );
-
-        cancel.store(false, Ordering::SeqCst);
-
-        assert_eq!(
-            subscription_stream_end_status(&cancel),
-            TaskStatus::Completed
         );
     }
 

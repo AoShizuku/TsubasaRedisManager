@@ -126,7 +126,8 @@ zbus store 是否在构造时就连 D-Bus 要在 Linux 上确认；如果是，�
   初始化由我们自己管：失败不缓存，下次调用重试。`keyring` 自己的文档也建议应用这样做。
   依赖变了要重跑 `gen-notices.mjs`。
 - **密钥链不可用不等于连接不可用。** 保存配置照常成功；密码字段提示「系统密钥链不可用，密码不会被保存」，
-  并提供「仅本次使用」：密码只随这一次打开连接传给后端，不落盘。`redis_open_connection` 已经接受完整配置，
+  并提供「仅本次使用」：密码只随这一次打开连接传给后端，不落盘，也不退回明文存储（见「不做」）。
+  `redis_open_connection` 已经接受完整配置，
   但这样打开的会话要能对上存储态连接的 key（改完配置作废已开会话依赖它），具体接法实现时定。
   错误沿用 `connection_store.secret_unavailable`，后端给它加一个标识密钥链实现的参数，词典按参数各出一整句
   （`doc/frontend/i18n.md`「后端的句子」）。平台由后端判，前端不另做 UA 判定；Linux 那句指明需要 gnome-keyring 或 KWallet。
@@ -248,8 +249,6 @@ cargo metadata 与 package-lock，**看不到这些系统库**，清单会静默
 - **系统包：** Tauri 文档列的那组（Debian 系：`libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev
   libayatana-appindicator3-dev librsvg2-dev`），外加 `pkg-config` 与 `libdbus-1-dev`（`tao` → `libdbus-sys`）。
   依赖全走 rustls，`libssl-dev` 不需要。
-- **密钥服务：** 开发机上也要有 Secret Service 在跑，否则连连接列表都打不开（见「凭据存储」）。
-  WSL、容器、远程开发环境最容易缺。「凭据存储」的设计落地前，这是在 Linux 上开发的硬前提。
 - **工具链：** 用 rustup。`rust-toolchain.toml` 只有 rustup 认，发行版自带的 cargo 会忽略它，clippy 结果与 CI 对不上。
 - **CI：** `ci.yml` 加一个 `ubuntu-22.04` job，跑与 Windows job 相同的五段。这是 `cfg(not(windows))` / `cfg(unix)`
   分支第一次被常规编译（clippy 开着 `-D warnings`）和运行（formatter 的 unix 测试变体），第一次大概率要修一轮。
@@ -259,8 +258,10 @@ cargo metadata 与 package-lock，**看不到这些系统库**，清单会静默
 - **前端调试：** debug 构建里右键「检查元素」打开的是 WebKit Web Inspector，不是 Chrome DevTools；
   Vue Devtools 的浏览器扩展装不上，用独立版。纯界面问题仍可以在 Windows 上 `npm run dev` 调，
   WebKit 特有的问题只能在 Linux 或 Playwright WebKit 上复现。
-- **e2e：** `e2e.ps1` 是 PowerShell，路径都用 `/`、`Split-Path` 跨平台，装 `pwsh` 应该能直接跑（未实测），
-  跑不通再移植成 bash。单容器集群（`redis-cluster.sh`）的设计在 Linux 原生 Docker 上同样成立。
+- **e2e：** Linux 上不会为了跑测试去装 `pwsh`。`e2e.ps1` 移植成 Node 脚本 `scripts/dev/e2e.mjs`
+  （`npm run e2e`，`npm run e2e -- --down` 拆环境），三个平台共用一份，替换掉 `e2e.ps1`：Node 本来就是开发前提，
+  `scripts/dev/` 里的其他工具也是 `.mjs`。不另写 bash 版，否则实例矩阵、测试清单、环境变量要两处同步。
+  单容器集群（`redis-cluster.sh`）的设计在 Linux 原生 Docker 上同样成立。
 - **文档：** `CLAUDE.md` 与 `doc/development.md` 的命令块和「环境」一节都只写了 Windows，Linux 的写法并列补上。
 
 ## 落地去向
@@ -279,6 +280,7 @@ cargo metadata 与 package-lock，**看不到这些系统库**，清单会静默
 | codec 的 WebKit 测试 | `doc/development.md`「测试分层与夹具」 |
 | Linux 出包、AppImage 的许可前提 | `doc/development.md`「CI 与发布」「许可清单」 |
 | Linux 开发环境、Linux CI job | `doc/development.md`「常用命令」「CI 与发布」「环境」；`CLAUDE.md`「常用命令」「环境」；`README.md`「构建」 |
+| `e2e.ps1` 换成 `npm run e2e` | 引用处一并改：`CLAUDE.md`、`CONTRIBUTING.md`、`doc/development.md`、`doc/backend/capabilities.md`、`doc/backlog.md` |
 
 新文档登记进 `doc/README.md` 的「代码路径 → 文档」对照表。
 
@@ -296,12 +298,14 @@ cargo metadata 与 package-lock，**看不到这些系统库**，清单会静默
   - `zoom ≠ 1` 时 Monaco 的点击与光标位置；
   - 中英文两种界面下，等宽列里的中文都是黑体、简体字形；
   - 大库全量加载与长列表滚动，对比 Windows 的同一组数据；
-  - `pwsh` 跑通 `e2e.ps1`；
+  - `npm run e2e` 全绿；Windows 上同样跑一遍，跑的测试与原 `e2e.ps1` 一致；
   - deb 在 Ubuntu 22.04、rpm 在 Fedora 上安装启动，设置 → 关于的「查看全文」能打开许可文本。
 
 ## 不做
 
-- **密钥链不可用时明文回退。** 连接对话框承诺「密码不写进配置文件」，回退会无声打破这个承诺。
+- **密钥链不可用时自动退回明文。** 后端分不清「这台机器没有密钥服务」和「暂时用不了」（服务比应用晚起、
+  钥匙串没解锁、用户关掉了解锁框），自动回退会让本来有密钥链的用户因为一次暂时的失败，把密码永久留在明文文件里，
+  而且自己不知道。由用户主动选择的明文存储是另一回事，记在 `doc/backlog.md`「其他」。
 - **启动时执行登录 shell 读取 `PATH`**（`$SHELL -l -c 'echo $PATH'`）。它会跑用户的 rc 文件，
   慢的 rc 拖慢启动，有副作用的 rc 在每次启动时都执行一遍。
 - **macOS 上把 `` Ctrl ` `` 改成 `` ⌘` ``。** 会占用系统的窗口切换键。

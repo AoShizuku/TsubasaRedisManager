@@ -13,6 +13,7 @@
 //!
 //! 这里直接驱动任务外壳下面的主体，断言它交回的结局与落盘的文件
 //! （`export_keys_to_file` / `import_keys_from_file` / `import_commands_from_file`），进度出口传 `()`。
+//! 经 `start_*` 入口把整个任务跑一遍的用例在 `tests/redis_task_runs.rs`。
 
 use serial_test::serial;
 use std::path::Path;

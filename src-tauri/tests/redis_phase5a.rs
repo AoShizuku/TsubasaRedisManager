@@ -8,6 +8,7 @@
 //!
 //! 这里直接驱动任务主循环下面那层——服务端怎么回、打给了哪个节点，只在这一层看得到
 //! （`apply_ttl_batch` / `apply_ttl_for_connection` / `scan_one_page_with_nodes`）。
+//! 经 `start_*` 入口把整个任务跑一遍的用例在 `tests/redis_task_runs.rs`。
 
 use serial_test::serial;
 use tsubasa_redis_manager_lib::models::{ConnectionConfig, RedisValue, TtlCondition, TtlMode};

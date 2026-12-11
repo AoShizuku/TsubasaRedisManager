@@ -682,12 +682,8 @@ async fn run_scan_task(run: ScanRun) {
 
         let runtime = match require_session_runtime(&state, &connection_id).await {
             Ok(runtime) => runtime,
-            Err(_) => {
-                if let Ok(event) =
-                    mark_task_failed_event(&state, &task_id, &connection_closed()).await
-                {
-                    emit_task_event(&app, event);
-                }
+            Err(error) => {
+                emit_failed_for_error(&app, &state, &task_id, &error).await;
                 return;
             }
         };
@@ -1430,18 +1426,6 @@ fn record_batch_delete_success(progress: &mut BatchDeleteProgress, chunk_len: us
     progress.succeeded += deleted;
 }
 
-fn should_honor_cancel_after_delete(
-    has_more_current_chunks: bool,
-    has_more_explicit_or_pattern_work: bool,
-    has_more_scan_pages: bool,
-    has_more_patterns: bool,
-) -> bool {
-    has_more_current_chunks
-        || has_more_explicit_or_pattern_work
-        || has_more_scan_pages
-        || has_more_patterns
-}
-
 fn should_honor_cancel_after_memory_key(
     has_more_current_keys: bool,
     has_more_scan_pages: bool,
@@ -1465,14 +1449,12 @@ async fn run_batch_delete_task(run: BatchDeleteRun) {
 
     // 勾选来的显式列表。集群下它跨槽位，没有统一落点 —— 传 `None`，
     // `delete_key_chunk` 据此退化成逐 key。
-    let explicit_chunks = chunk_keys(explicit_keys, batch_delete_chunk_size(false));
-    let has_pattern_work = !patterns.is_empty();
-    for (chunk_index, chunk) in explicit_chunks.iter().enumerate() {
+    for chunk in chunk_keys(explicit_keys, batch_delete_chunk_size(false)) {
         if emit_cancelled_if_requested(&app, &state, &task_id, &cancel).await {
             return;
         }
 
-        match delete_chunk_for_connection(&state, &connection_id, chunk, None, dry_run).await {
+        match delete_chunk_for_connection(&state, &connection_id, &chunk, None, dry_run).await {
             Ok(count) => {
                 record_batch_delete_success(&mut progress, chunk.len(), count);
                 emit_progress_counts(
@@ -1486,29 +1468,13 @@ async fn run_batch_delete_task(run: BatchDeleteRun) {
                 .await;
             }
             Err(error) => {
-                if is_connection_not_found(&error) {
-                    emit_connection_closed(&app, &state, &task_id).await;
-                    return;
-                }
                 emit_failed_for_error(&app, &state, &task_id, &error).await;
                 return;
             }
         }
-
-        let has_more_explicit_chunks = chunk_index + 1 < explicit_chunks.len();
-        if should_honor_cancel_after_delete(
-            has_more_explicit_chunks,
-            has_pattern_work,
-            false,
-            false,
-        ) && emit_cancelled_if_requested(&app, &state, &task_id, &cancel).await
-        {
-            return;
-        }
     }
 
-    let pattern_count = patterns.len();
-    for (pattern_index, pattern) in patterns.into_iter().enumerate() {
+    for pattern in patterns {
         let mut cursor = "0".to_string();
         loop {
             if emit_cancelled_if_requested(&app, &state, &task_id, &cancel).await {
@@ -1534,28 +1500,18 @@ async fn run_batch_delete_task(run: BatchDeleteRun) {
             let page = match page {
                 Ok(page) => page,
                 Err(error) => {
-                    if is_connection_not_found(&error) {
-                        emit_connection_closed(&app, &state, &task_id).await;
-                    } else if let Ok(event) = mark_task_failed_event(&state, &task_id, &error).await
-                    {
-                        emit_task_event(&app, event);
-                    }
+                    emit_failed_for_error(&app, &state, &task_id, &error).await;
                     return;
                 }
             };
 
-            let has_more_scan_pages = page.cursor != "0";
-            let has_more_patterns = pattern_index + 1 < pattern_count;
-            let batch_count = page.batches.len();
-            for (batch_index, batch) in page.batches.iter().enumerate() {
+            for batch in &page.batches {
                 // 集群下这一批全部来自同一个节点，整批打给它是安全的。
                 let node = batch
                     .node
                     .as_ref()
                     .map(|(host, port)| (host.as_str(), *port));
-                let chunks = batch.keys.chunks(batch_delete_chunk_size(node.is_some()));
-                let chunk_count = chunks.len();
-                for (chunk_index, chunk) in chunks.enumerate() {
+                for chunk in batch.keys.chunks(batch_delete_chunk_size(node.is_some())) {
                     if emit_cancelled_if_requested(&app, &state, &task_id, &cancel).await {
                         return;
                     }
@@ -1576,27 +1532,9 @@ async fn run_batch_delete_task(run: BatchDeleteRun) {
                             .await;
                         }
                         Err(error) => {
-                            if is_connection_not_found(&error) {
-                                emit_connection_closed(&app, &state, &task_id).await;
-                                return;
-                            }
                             emit_failed_for_error(&app, &state, &task_id, &error).await;
                             return;
                         }
-                    }
-
-                    // 「这一页还有活」现在包含「本批还有 chunk」和「后面还有别的批」。
-                    // 单机永远只有一批，所以这条与分批之前完全等价。
-                    let has_more_page_chunks =
-                        chunk_index + 1 < chunk_count || batch_index + 1 < batch_count;
-                    if should_honor_cancel_after_delete(
-                        has_more_page_chunks,
-                        false,
-                        has_more_scan_pages,
-                        has_more_patterns,
-                    ) && emit_cancelled_if_requested(&app, &state, &task_id, &cancel).await
-                    {
-                        return;
                     }
                 }
             }
@@ -1649,7 +1587,7 @@ async fn run_batch_ttl_task(run: BatchTtlRun) {
                 .await;
             }
             Err(error) => {
-                emit_batch_ttl_failure(&app, &state, &task_id, &error).await;
+                emit_failed_for_error(&app, &state, &task_id, &error).await;
                 return;
             }
         }
@@ -1673,7 +1611,7 @@ async fn run_batch_ttl_task(run: BatchTtlRun) {
             {
                 Ok(page) => page,
                 Err(error) => {
-                    emit_batch_ttl_failure(&app, &state, &task_id, &error).await;
+                    emit_failed_for_error(&app, &state, &task_id, &error).await;
                     return;
                 }
             };
@@ -1711,7 +1649,7 @@ async fn run_batch_ttl_task(run: BatchTtlRun) {
                             .await;
                         }
                         Err(error) => {
-                            emit_batch_ttl_failure(&app, &state, &task_id, &error).await;
+                            emit_failed_for_error(&app, &state, &task_id, &error).await;
                             return;
                         }
                     }
@@ -1728,20 +1666,6 @@ async fn run_batch_ttl_task(run: BatchTtlRun) {
     let notice = batch_ttl_completed_notice(progress, dry_run);
     if let Ok(snapshot) = mark_batch_ttl_completed(&state, &task_id, notice).await {
         emit_task_event(&app, progress_event(&snapshot, vec![]));
-    }
-}
-
-/// 中途出错的统一出口：连接没了和命令失败要报不同的事件。
-async fn emit_batch_ttl_failure(
-    app: &AppHandle,
-    state: &AppState,
-    task_id: &str,
-    error: &AppError,
-) {
-    if is_connection_not_found(error) {
-        emit_connection_closed(app, state, task_id).await;
-    } else {
-        emit_failed_for_error(app, state, task_id, error).await;
     }
 }
 
@@ -2240,13 +2164,7 @@ async fn finish_transfer_task(
                 emit_task_event(app, progress_event(&snapshot, vec![]));
             }
         }
-        TransferEnd::Failed(error) => {
-            if is_connection_not_found(&error) {
-                emit_connection_closed(app, state, task_id).await;
-            } else {
-                emit_failed_for_error(app, state, task_id, &error).await;
-            }
-        }
+        TransferEnd::Failed(error) => emit_failed_for_error(app, state, task_id, &error).await,
         TransferEnd::Completed { .. } => {
             if let Ok(snapshot) = mark_task_completed_with_notice(state, task_id, notice).await {
                 emit_task_event(
@@ -2649,11 +2567,7 @@ async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
         let (next_cursor, keys) = match page {
             Ok(page) => page,
             Err(error) => {
-                if is_connection_not_found(&error) {
-                    emit_connection_closed(&app, &state, &task_id).await;
-                } else {
-                    emit_failed_for_error(&app, &state, &task_id, &error).await;
-                }
+                emit_failed_for_error(&app, &state, &task_id, &error).await;
                 return;
             }
         };
@@ -2684,8 +2598,10 @@ async fn run_memory_analysis_task(run: MemoryAnalysisRun) {
                     }
                 }
                 Err(error) => {
+                    // 连接没了，后面每个 key 都会一样失败：任务判失败。
+                    // 其余错误（ACL、这个 key 量不了）只记这一个 key。
                     if is_connection_not_found(&error) {
-                        emit_connection_closed(&app, &state, &task_id).await;
+                        emit_failed_for_error(&app, &state, &task_id, &error).await;
                         return;
                     }
                     failed += 1;
@@ -2824,13 +2740,7 @@ async fn run_bitcount_task(
                 emit_task_event(&app, progress_event(&snapshot, vec![]));
             }
         }
-        BitCountEnd::Failed(error) => {
-            if is_connection_not_found(&error) {
-                emit_connection_closed(&app, &state, &task_id).await;
-            } else {
-                emit_failed_for_error(&app, &state, &task_id, &error).await;
-            }
-        }
+        BitCountEnd::Failed(error) => emit_failed_for_error(&app, &state, &task_id, &error).await,
         BitCountEnd::Completed {
             ones,
             bytes,
@@ -3175,11 +3085,6 @@ async fn mark_task_failed_event(
 ) -> AppResult<TaskProgressEvent> {
     let snapshot = mark_task_failed(state, task_id, error).await?;
     Ok(progress_event(&snapshot, vec![]))
-}
-
-/// 会话在任务中途没了（连接被关掉）。连接 id 不进句子，留空。
-fn connection_closed() -> AppError {
-    AppError::ConnectionNotFound(String::new())
 }
 
 pub async fn task_cancel_token(state: &AppState, task_id: &str) -> AppResult<TaskCancelToken> {
@@ -4214,24 +4119,12 @@ async fn emit_cancelled_if_requested(
     true
 }
 
-async fn emit_connection_closed(app: &AppHandle, state: &AppState, task_id: &str) {
-    if let Ok(event) = mark_task_failed_event(state, task_id, &connection_closed()).await {
-        emit_task_event(app, event);
-    }
-}
-
+/// 任务判失败并发事件。会话中途没了（`ConnectionNotFound`）也走这里：
+/// 失败原因只带句子（`mark_task_failed`），连接 id 不进快照。
 async fn emit_failed_for_error(app: &AppHandle, state: &AppState, task_id: &str, error: &AppError) {
-    if let Ok(event) = failed_event_for_error(state, task_id, error).await {
+    if let Ok(event) = mark_task_failed_event(state, task_id, error).await {
         emit_task_event(app, event);
     }
-}
-
-async fn failed_event_for_error(
-    state: &AppState,
-    task_id: &str,
-    error: &AppError,
-) -> AppResult<TaskProgressEvent> {
-    mark_task_failed_event(state, task_id, error).await
 }
 
 fn is_connection_not_found(error: &AppError) -> bool {
@@ -4245,25 +4138,24 @@ mod tests {
         batch_task_type, batch_ttl_completed_notice, build_scan_command, cancel_task, chunk_keys,
         classify_restore_error, command_import_completed_notice, command_import_failure_summary,
         command_import_line_action, command_import_skipped_in_transaction_summary,
-        connection_closed, export_commit_decision, export_completed_notice, failed_event_for_error,
-        format_key_dump_csv_line, get_task_status, import_completed_notice, import_failure_summary,
-        key_dump_from_replies, mark_batch_delete_completed, mark_batch_ttl_completed,
-        mark_memory_analysis_completed, mark_task_completed, mark_task_counts, mark_task_failed,
-        mark_task_failed_event, mark_task_progress, memory_result_item_for_error,
-        memory_result_item_for_success, monitor_progress_event_for_snapshot,
-        monitor_setup_decision, normalize_scan_count, normalize_scan_pattern,
-        normalize_subscription_options, own_error_reason, parse_key_dump_csv_line,
-        parse_monitor_line, part_path, progress_event, progress_event_for_key_record,
-        progress_event_for_keys, pubsub_event_item, pubsub_progress_event_for_snapshot,
-        record_batch_delete_success, redis_error_reason, register_task, require_connection_name,
-        reversed_cursor_fraction, scan_pacing_delay, set_task_paused,
-        should_honor_cancel_after_delete, should_honor_cancel_after_memory_key,
-        should_include_memory_result, should_keep_waiting_while_paused,
-        subscription_stream_end_status, task_cancel_token, task_pause_flag, ttl_reply_outcome,
-        validate_ttl_spec, BatchDeleteProgress, BatchTtlProgress, CommandImportLineAction,
-        ExportCommitDecision, KeyDump, KeyProgressUpdate, MonitorSetupDecision, PartFile,
-        RestoreErrorClass, ScanProgressEstimator, TransferCounts, TransferTally, TtlReplyOutcome,
-        TtlSpec, SCAN_TASK_PACING_CAP,
+        export_commit_decision, export_completed_notice, format_key_dump_csv_line, get_task_status,
+        import_completed_notice, import_failure_summary, key_dump_from_replies,
+        mark_batch_delete_completed, mark_batch_ttl_completed, mark_memory_analysis_completed,
+        mark_task_completed, mark_task_counts, mark_task_failed, mark_task_failed_event,
+        mark_task_progress, memory_result_item_for_error, memory_result_item_for_success,
+        monitor_progress_event_for_snapshot, monitor_setup_decision, normalize_scan_count,
+        normalize_scan_pattern, normalize_subscription_options, own_error_reason,
+        parse_key_dump_csv_line, parse_monitor_line, part_path, progress_event,
+        progress_event_for_key_record, progress_event_for_keys, pubsub_event_item,
+        pubsub_progress_event_for_snapshot, record_batch_delete_success, redis_error_reason,
+        register_task, require_connection_name, reversed_cursor_fraction, scan_pacing_delay,
+        set_task_paused, should_honor_cancel_after_memory_key, should_include_memory_result,
+        should_keep_waiting_while_paused, subscription_stream_end_status, task_cancel_token,
+        task_pause_flag, ttl_reply_outcome, validate_ttl_spec, BatchDeleteProgress,
+        BatchTtlProgress, CommandImportLineAction, ExportCommitDecision, KeyDump,
+        KeyProgressUpdate, MonitorSetupDecision, PartFile, RestoreErrorClass,
+        ScanProgressEstimator, TransferCounts, TransferTally, TtlReplyOutcome, TtlSpec,
+        SCAN_TASK_PACING_CAP,
     };
     use crate::error::{AppError, ErrorCode};
     use crate::models::{
@@ -5333,6 +5225,7 @@ mod tests {
         assert_eq!(failed_code(&snapshot), Some("redis.task_failed"));
     }
 
+    /// 会话中途没了：失败原因是「连接已关闭」这句话，连接 id（`ConnectionNotFound` 的 detail）不进快照。
     #[tokio::test]
     async fn failed_scan_task_event_uses_failed_snapshot_and_message() {
         let state = AppState::default();
@@ -5344,9 +5237,13 @@ mod tests {
         )
         .await;
 
-        let event = mark_task_failed_event(&state, &started.task_id, &connection_closed())
-            .await
-            .unwrap();
+        let event = mark_task_failed_event(
+            &state,
+            &started.task_id,
+            &AppError::ConnectionNotFound("conn-1".into()),
+        )
+        .await
+        .unwrap();
 
         assert_eq!(event.task_id, started.task_id);
         assert_eq!(event.connection_id, "conn-1");
@@ -5354,6 +5251,11 @@ mod tests {
         assert_eq!(event.task_type, "load_all_keys");
         assert_eq!(event.status, TaskStatus::Failed);
         assert_eq!(event.message.as_deref(), Some("Connection is closed"));
+        let Some(TaskNotice::Failed { error }) = &event.notice else {
+            panic!("a failed task carries the error, got {:?}", event.notice);
+        };
+        assert_eq!(error.code, "redis.connection_not_found");
+        assert_eq!(error.detail, None);
         assert!(event.items.is_empty());
     }
 
@@ -5950,17 +5852,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn honors_cancel_after_delete_only_when_more_work_remains() {
-        assert!(!should_honor_cancel_after_delete(
-            false, false, false, false
-        ));
-        assert!(should_honor_cancel_after_delete(true, false, false, false));
-        assert!(should_honor_cancel_after_delete(false, true, false, false));
-        assert!(should_honor_cancel_after_delete(false, false, true, false));
-        assert!(should_honor_cancel_after_delete(false, false, false, true));
-    }
-
     /// 有落点那条路发的是 5000 条独立的单 key `DEL`（同节点也不能合成一条，
     /// 跨槽位会被拒），请求体积与解析开销高一个量级，所以块要更小。
     #[test]
@@ -6176,7 +6067,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_event_for_error_uses_normalized_app_error_message() {
+    async fn failed_event_uses_normalized_app_error_message() {
         let state = AppState::default();
         let started = register_task(
             &state,
@@ -6186,7 +6077,7 @@ mod tests {
         )
         .await;
 
-        let event = failed_event_for_error(
+        let event = mark_task_failed_event(
             &state,
             &started.task_id,
             &AppError::RedisCommandFailed("ERR wrongtype".into()),

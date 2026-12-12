@@ -422,7 +422,7 @@ cargo metadata 与 package-lock，**看不到这些系统库**，清单会静默
 
 ### 先行
 
-- [ ] **三平台 CI**（`feat/ci-matrix`）：`.github/actions/linux-deps`；`ci.yml` 改三平台矩阵、改头部注释；
+- [x] **三平台 CI**（`feat/ci-matrix`）：`.github/actions/linux-deps`；`ci.yml` 改三平台矩阵、改头部注释；
   修第一轮暴露的非 Windows 编译、clippy 与测试问题。
   完成：三个平台全绿。
 

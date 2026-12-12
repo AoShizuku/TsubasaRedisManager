@@ -2,7 +2,11 @@
 #
 # **不跑 e2e**：e2e 要 Docker 起 Redis 单机、集群与能力矩阵，用例默认 #[ignore]，在本地跑
 # （见 doc/development.md「e2e」）。
-# 跑在 Windows 上：开发与出包都在 Windows，其他平台的分支尚未验证（doc/proposals/platform-assumptions.md）。
+#
+# 三平台矩阵，每条跑相同的五段。开发机是 Windows，`cfg(not(windows))` / `cfg(unix)` 的分支
+# 只有这里会常规地编译（clippy 开着 -D warnings）和运行；macOS 那条是 macOS 专属代码唯一的编译与单测保障。
+# - ubuntu-22.04 不用 latest：与发版的 Linux 出包同一个基线（webkit2gtk-4.1 的最低支持、glibc 版本由构建机决定）。
+# - fail-fast 关掉：一个平台红了不取消其他平台，一次推送看全每个平台的问题。
 #
 # 只声明 branches、不声明 tags，故推 tag 不触发本工作流（出包走 release.yml）。
 name: CI
@@ -17,11 +21,20 @@ permissions:
 
 jobs:
   check:
-    name: 构建、测试与 Rust 检查
-    runs-on: windows-latest
+    name: 构建、测试与 Rust 检查（${{ matrix.os }}）
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: 检出
         uses: actions/checkout@v7
+
+      # 本地 action，要在检出之后才能引用
+      - name: 安装 Linux 系统依赖
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
 
       - name: 准备 Node
         uses: actions/setup-node@v7
@@ -35,6 +48,7 @@ jobs:
           rustup toolchain install
           rustc --version
 
+      # 缓存键自带 runner 的 OS，三个平台各缓存各的
       - name: 缓存 Cargo
         uses: Swatinem/rust-cache@v2
         with:

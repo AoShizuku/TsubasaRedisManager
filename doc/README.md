@@ -25,7 +25,7 @@
 | 代码路径 | 文档 |
 |---|---|
 | `src/`、`src-tauri/src/` 的目录划分与跨层边界 | [architecture](architecture.md) |
-| `package.json` 脚本、`scripts/dev/`、`.github/workflows/`、`rust-toolchain.toml`、三处版本号（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`） | [development](development.md) |
+| `package.json` 脚本、`scripts/dev/`、`.github/workflows/`、`.github/actions/`、`rust-toolchain.toml`、三处版本号（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`） | [development](development.md) |
 | `src/components/sidebar/KeyTree.vue`、`src/components/sidebar/sidebarRows.ts`、`src/components/ui/VirtualTable.vue`、`src/lib/rowHeight.ts`、`src/lib/virtualScroll.ts`、`src/components/keys/viewers/JsonTree.vue`、`src/lib/jsonTree.ts`、`src/lib/monaco.ts`、`src/lib/monacoLoader.ts`、`src/components/stream/useTaskStream.ts` | [architecture](architecture.md)「性能敏感区」 |
 | `src-tauri/src/commands/`、`src-tauri/src/services/values.rs` 与 `values/`、`src-tauri/src/services/redis_values.rs`、`src-tauri/src/services/key_type.rs`（类型归一）、`src-tauri/src/services/connection.rs`（`annotate_keys` 与 `get_key_meta` 的类型归一、`read_json_meta`）、`src-tauri/src/models.rs`、`src-tauri/src/error.rs`（`AppErrorPayload`、`CodedError`、`InvalidKey`）、`src-tauri/src/error_codes.rs`、`src-tauri/tests/redis_binary_keys.rs`、`src-tauri/tests/redis_stream_write.rs`、`src-tauri/tests/redis_stream_groups.rs`、`src-tauri/tests/redis_hash_field_ttl.rs`、`src-tauri/tests/redis_bitmap.rs`、`src-tauri/tests/redis_json.rs` | [backend/ipc-contract](backend/ipc-contract.md) |
 | `src/api/`、`src/types/ipc.ts`、`src/lib/redisText.ts`、`src/lib/keyTypes.ts`（类型 id 的识别） | [backend/ipc-contract](backend/ipc-contract.md) |

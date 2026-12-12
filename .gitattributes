@@ -2,8 +2,9 @@
 # 范围逐条圈定，不动其他文件，避免整树重新归一。
 
 # 工作流的 `run:` 块是丢给 bash 跑的脚本，混进 CR 会静默变成
-# `$'\r': command not found`——日志里看不出是行尾问题。
+# `$'\r': command not found`——日志里看不出是行尾问题。composite action 的 `run:` 同理。
 .github/workflows/*.yml text eol=lf
+.github/actions/**/*.yml text eol=lf
 
 # 挂进 Linux 容器跑的脚本（e2e.ps1 把 redis-cluster.sh 挂成 /init.sh）：
 # 检出成 CRLF 时容器里的 sh 报 `set: illegal option -`，集群起不来。

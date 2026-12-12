@@ -1,6 +1,6 @@
 # 开发
 
-覆盖：`package.json` 脚本、`scripts/dev/`、`src-tauri/tests/`、各处 `*.test.ts`、`.github/workflows/`、`rust-toolchain.toml`、`CHANGELOG.md`
+覆盖：`package.json` 脚本、`scripts/dev/`、`src-tauri/tests/`、各处 `*.test.ts`、`.github/workflows/`、`.github/actions/`、`rust-toolchain.toml`、`CHANGELOG.md`
 
 ## 常用命令
 
@@ -67,8 +67,13 @@ ACL 场景的用户由测试自己用 `ACL SETUSER … reset` 建、用完删。
 
 ## CI 与发布
 
-- **CI**（`.github/workflows/ci.yml`）：推送与 PR 在 `windows-latest` 上分步跑 `npm run check` 的五段
-  （文案检查见 [frontend/i18n](frontend/i18n.md)「检查脚本」）。
+- **CI**（`.github/workflows/ci.yml`）：推送与 PR 在 `windows-latest`、`ubuntu-22.04`、`macos-latest` 三平台矩阵上
+  分步跑 `npm run check` 的五段（文案检查见 [frontend/i18n](frontend/i18n.md)「检查脚本」），`fail-fast` 关掉，
+  一次推送看全每个平台的问题。开发机是 Windows，`cfg(not(windows))` / `cfg(unix)` 的分支只有 CI 会常规编译与运行，
+  macOS 那条是 macOS 专属代码唯一的编译与单测保障。Linux 用 `ubuntu-22.04` 而不是 `latest`：与 Linux 出包同一个基线，
+  二进制要求的 glibc 版本由构建机决定。
+  Linux 编译 Tauri 要的系统包只列在 composite action `.github/actions/linux-deps` 里，要在 Linux 上编译的工作流
+  都引用它、不另列，几处清单不会漂。
   Rust 版本由仓库根的 `rust-toolchain.toml` 钉住，本地与 CI 同版：clippy 开着 `-D warnings`，
   跟随 stable 的话，新版本带来的新 lint 会让没改过的代码突然变红。升级时改这个文件并一起修新 lint。
   不跑 e2e——e2e 要 Docker 起一组 Redis，功能合入 develop 与发版前在本地全量跑。

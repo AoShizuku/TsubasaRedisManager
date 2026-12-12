@@ -1,0 +1,27 @@
+# Linux 上编译 Tauri 所需的系统包。要在 Linux 上编译的工作流都引用这里、不另列，几处清单不会漂。
+#
+# Tauri 文档列的那组（webkit2gtk-4.1 等），外加：
+# - pkg-config：各 -sys crate 的 build script 靠它找系统库
+# - libdbus-1-dev：tao → libdbus-sys
+# 依赖全走 rustls，不需要 libssl-dev。
+name: Linux 系统依赖
+description: 安装在 Linux 上编译 Tauri 应用所需的系统包（Debian / Ubuntu）
+
+runs:
+  using: composite
+  steps:
+    - name: 安装系统包
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          libwebkit2gtk-4.1-dev \
+          build-essential \
+          curl \
+          wget \
+          file \
+          libxdo-dev \
+          libayatana-appindicator3-dev \
+          librsvg2-dev \
+          pkg-config \
+          libdbus-1-dev

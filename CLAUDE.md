@@ -30,6 +30,7 @@ npm run dev          # vite dev server（127.0.0.1:1420）
 npm run tauri:dev    # 完整桌面应用
 npm run check        # 文案检查 + build + clippy + cargo test（不需要 Redis）
 npm test             # 前端 vitest
+npm run test:webkit  # codec 用例在 Playwright WebKit（JSC）里再跑一遍；首次先 npx playwright install webkit
 npm run e2e          # 起本地 Redis（单机 + 集群）跑 e2e；npm run e2e -- --down 拆掉
 ```
 

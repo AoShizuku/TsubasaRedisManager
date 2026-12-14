@@ -1,10 +1,12 @@
-# CI —— 推送与 PR 跑 `npm run check` 的各段：文案检查、前端构建（含 vue-tsc）、vitest、rustfmt + clippy、cargo test。
+# CI —— 推送与 PR 跑 `npm run check` 的各段：文案检查、前端构建（含 vue-tsc）、vitest、rustfmt + clippy、cargo test；
+# Linux 那条另把 codec 的用例放进 Playwright WebKit 再跑一遍（`npm run test:webkit`）。
 #
 # **不跑 e2e**：e2e 要 Docker 起 Redis 单机、集群与能力矩阵，用例默认 #[ignore]，在本地跑
 # （见 doc/development.md「e2e」）。
 #
-# 三平台矩阵，每条跑相同的五段。开发机是 Windows，`cfg(not(windows))` / `cfg(unix)` 的分支
+# 三平台矩阵，每条都跑这五段。开发机是 Windows，`cfg(not(windows))` / `cfg(unix)` 的分支
 # 只有这里会常规地编译（clippy 开着 -D warnings）和运行；macOS 那条是 macOS 专属代码唯一的编译与单测保障。
+# vitest 跑在 Node（V8）上，而 Linux 的 webview 是 WebKitGTK（JSC），所以 Linux 那条多一段 WebKit。
 # - ubuntu-22.04 不用 latest：与发版的 Linux 出包同一个基线（webkit2gtk-4.1 的最低支持、glibc 版本由构建机决定）。
 # - fail-fast 关掉：一个平台红了不取消其他平台，一次推送看全每个平台的问题。
 #
@@ -72,3 +74,14 @@ jobs:
 
       - name: Rust 测试
         run: npm run test:rust
+
+      # 排在五段之后：它红了不会让 Linux 上的 clippy 与 cargo test 被跳过。
+      # 浏览器的系统依赖由 Playwright 按自己的版本清单装（--with-deps），不进 linux-deps——
+      # 那里是编译 Tauri 的包，这份跟着 package-lock.json 里的 playwright 版本走
+      - name: 安装 Playwright WebKit
+        if: runner.os == 'Linux'
+        run: npx playwright install --with-deps webkit
+
+      - name: codec 测试（WebKit）
+        if: runner.os == 'Linux'
+        run: npm run test:webkit

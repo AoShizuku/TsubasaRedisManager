@@ -1,6 +1,6 @@
 # 开发
 
-覆盖：`package.json` 脚本、`scripts/dev/`、`src-tauri/tests/`、各处 `*.test.ts`、`.github/workflows/`、`.github/actions/`、`.vscode/`、`rust-toolchain.toml`、`CHANGELOG.md`
+覆盖：`package.json` 脚本、`scripts/dev/`、`src-tauri/tests/`、各处 `*.test.ts`、`vitest.webkit.config.ts`、`.github/workflows/`、`.github/actions/`、`.vscode/`、`rust-toolchain.toml`、`CHANGELOG.md`
 
 ## 常用命令
 
@@ -46,14 +46,30 @@ ACL 场景的用户由测试自己用 `ACL SETUSER … reset` 建、用完删。
 | 层 | 跑法 | 管什么 |
 |---|---|---|
 | 前端单元测试 | `npm test`（`vitest run`），`*.test.ts` 与被测模块同目录；`src/vitest.setup.ts` 把界面语言固定为中文 | 纯函数与 store：codec 解析器、解码链、key 路径、CLI 行编辑、会话 / 任务 / 克隆 store、词典完整性 |
+| codec 的 WebKit 运行 | `npm run test:webkit`（`vitest.webkit.config.ts`）：vitest browser mode + Playwright 的无头 WebKit | 同一批 codec 用例在 JSC 上的结果，见下文 |
 | Rust 单元测试 | `cargo test`，`#[cfg(test)]` 模块 | 命令拼装、形状转换、任务逻辑，喂手工构造的 `redis::Value` |
 | e2e | `npm run e2e`，`src-tauri/tests/` 里 `#[ignore]` 的用例 | 真实服务端的形状，见上一节 |
 
-`npm run check` 跑前两层。codec 解析器是纯函数、纯字节，PHP 的字节长度语义、protobuf 的 varint 这类东西
-**不测必错**，所以前端测试是必需的而不是可选的。
+`npm run check` 跑前端单元测试与 Rust 单元测试。codec 解析器是纯函数、纯字节，PHP 的字节长度语义、
+protobuf 的 varint 这类东西**不测必错**，所以前端测试是必需的而不是可选的。
 
-`vitest` 与 `@msgpack/msgpack` 都是 devDependency（后者只在 `msgpack.test.ts` 里当独立实现的对照，
-见 [frontend/codec-formats](frontend/codec-formats.md)「不用 @msgpack/msgpack 的五条理由」）。
+**codec 的用例在 WebKit 里再跑一遍。** `npm test` 跑在 Node（V8）上，而 Linux 的 webview 是 WebKitGTK，
+JS 引擎是 JSC。codec 是纯字节逻辑，引擎差异已经出过一次（`protobuf.ts` 头部注释：非规范 NaN 被 JSC 规范化掉），
+在 V8 上一条也测不到。Playwright 的 WebKit 与发行版的 WebKitGTK 不是同一个构建，这一层测的是 JSC 这个引擎。
+
+- **跑哪些：** `src/lib/codec/*.test.ts` 与 `src/lib/codecs.test.ts`，与 `npm test` 是同一批文件，不复制、不改写，
+  新加的 codec 用例放进这两处就两边都跑。所以这些用例不能用 `node:` 模块与 Node 专有的全局（`Buffer`、`process`）。
+- **配置：** `vitest.webkit.config.ts` 合并 `vite.config.ts`，别名、`define` 与 `src/vitest.setup.ts` 照用。
+  单独一个文件而不是 `vite.config.ts` 里的 project：默认的 `vitest run` 只认 `vitest.config.*` / `vite.config.*`，
+  `npm test` 的用例集合与环境不受影响。浏览器启动时去掉了代理环境变量：Windows 上 Playwright 的 WebKit
+  会把发往 127.0.0.1 的请求也交给 `HTTP_PROXY`（见「环境」）。
+- **本地**（Windows 上也能跑）：首次先 `npx playwright install webkit`，浏览器下到用户目录的 ms-playwright 缓存；
+  之后 `npm run test:webkit`。要先下浏览器，所以不进 `npm run check`。
+- **CI：** Linux 那条在五段之后装 WebKit 及其系统依赖（`npx playwright install --with-deps webkit`）再跑它，
+  见「CI 与发布」。
+
+`vitest`、`@vitest/browser-playwright`、`playwright` 与 `@msgpack/msgpack` 都是 devDependency（`@msgpack/msgpack`
+只在 `msgpack.test.ts` 里当独立实现的对照，见 [frontend/codec-formats](frontend/codec-formats.md)「不用 @msgpack/msgpack 的五条理由」）。
 `gen-notices.mjs` 的 npm 侧剔除 `dev` / `devOptional`——构建期工具不进产物，不产生分发义务——所以它们
 **不进**许可清单。
 
@@ -77,7 +93,9 @@ ACL 场景的用户由测试自己用 `ACL SETUSER … reset` 建、用完删。
 
 - **CI**（`.github/workflows/ci.yml`）：推送与 PR 在 `windows-latest`、`ubuntu-22.04`、`macos-latest` 三平台矩阵上
   分步跑 `npm run check` 的五段（文案检查见 [frontend/i18n](frontend/i18n.md)「检查脚本」），`fail-fast` 关掉，
-  一次推送看全每个平台的问题。开发机是 Windows，`cfg(not(windows))` / `cfg(unix)` 的分支只有 CI 会常规编译与运行，
+  一次推送看全每个平台的问题。Linux 那条在五段之后另跑 `npm run test:webkit`（见「测试分层与夹具」），
+  排在后面是为了它红的时候不让 clippy 与 cargo test 被跳过。
+  开发机是 Windows，`cfg(not(windows))` / `cfg(unix)` 的分支只有 CI 会常规编译与运行，
   macOS 那条是 macOS 专属代码唯一的编译与单测保障。Linux 用 `ubuntu-22.04` 而不是 `latest`：与 Linux 出包同一个基线，
   二进制要求的 glibc 版本由构建机决定。
   Linux 编译 Tauri 要的系统包只列在 composite action `.github/actions/linux-deps` 里，要在 Linux 上编译的工作流

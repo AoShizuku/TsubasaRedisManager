@@ -10,6 +10,7 @@ import { useTabsStore, type TabKind } from '@/stores/tabs'
 import { useUiStore } from '@/stores/ui'
 import type { IconName } from '@/lib/icons'
 import { isBinaryKey, keyLabel, type KeyId } from '@/lib/redisKey'
+import { shortcutLabel } from '@/lib/shortcuts'
 import { t } from '@/i18n'
 
 /**
@@ -117,7 +118,7 @@ function openImport() {
         <MenuItem v-if="tab.preview" icon="plug" @select="tabs.promote(tab.id)">
           {{ t.shell.tab.keepOpen }}
         </MenuItem>
-        <MenuItem icon="x" shortcut="Ctrl W" @select="tabs.close(tab.id)">{{ t.common.close }}</MenuItem>
+        <MenuItem icon="x" :shortcut="shortcutLabel('closeTab')" @select="tabs.close(tab.id)">{{ t.common.close }}</MenuItem>
         <MenuItem icon="minus" @select="tabs.closeOthers(tab.id)">{{ t.shell.tab.closeOthers }}</MenuItem>
         <MenuItem icon="chevron-right" @select="tabs.closeRight(tab.id)">{{ t.shell.tab.closeRight }}</MenuItem>
         <div class="menu-sep" />
@@ -133,10 +134,10 @@ function openImport() {
       </template>
 
       <div class="menu-cap">{{ t.shell.newTab.title }}</div>
-      <MenuItem icon="list-tree" shortcut="Ctrl B" @select="openTab('browser')">
+      <MenuItem icon="list-tree" :shortcut="shortcutLabel('newKeyBrowser')" @select="openTab('browser')">
         {{ t.shell.newTab.browser }}
       </MenuItem>
-      <MenuItem icon="terminal" shortcut="Ctrl `" @select="openTab('cli')">{{ t.shell.newTab.cli }}</MenuItem>
+      <MenuItem icon="terminal" :shortcut="shortcutLabel('newCli')" @select="openTab('cli')">{{ t.shell.newTab.cli }}</MenuItem>
       <MenuItem icon="activity" @select="openTab('monitor')">{{ t.shell.newTab.monitor }}</MenuItem>
       <MenuItem icon="bell" @select="openTab('pubsub')">{{ t.shell.newTab.pubsub }}</MenuItem>
       <div class="menu-sep" />

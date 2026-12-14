@@ -6,6 +6,7 @@ import { closeWindow, minimizeWindow, toggleMaximize } from '@/api/native'
 import Icon from '@/components/ui/Icon.vue'
 import { useUiStore } from '@/stores/ui'
 import { t } from '@/i18n'
+import { shortcutLabel } from '@/lib/shortcuts'
 // 应用图标源稿；与安装包图标同一份，改图标只改这一个文件（生成步骤见文件内注释）
 import appIcon from '../../../src-tauri/icons/icon.svg'
 
@@ -57,7 +58,7 @@ async function onToggleMaximize() {
     <button class="omnibar" :title="t.shell.titleBar.commandPaletteSoon" disabled>
       <Icon name="search" :size="12" />
       <span>{{ t.shell.titleBar.commandPalette }}</span>
-      <span class="kbd">Ctrl ⇧ P</span>
+      <span class="kbd">{{ shortcutLabel('commandPalette') }}</span>
     </button>
 
     <div class="wctl">

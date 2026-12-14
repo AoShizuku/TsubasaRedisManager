@@ -10,6 +10,7 @@ import { checkUpdate, getFonts, openExternal, openLicenses, runFormatter } from 
 import { isImplemented } from '@/lib/codec'
 import { CODECS, CONCLUSION_LABEL } from '@/lib/codecs'
 import { base64FromText } from '@/lib/redisValue'
+import { LISTED_SHORTCUTS, shortcutCaps, shortcutNote, type ShortcutId } from '@/lib/shortcuts'
 import { useConnectionsStore } from '@/stores/connections'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore, type SettingsSection } from '@/stores/ui'
@@ -149,6 +150,12 @@ async function doCheckUpdate() {
   } finally {
     updateBusy.value = false
   }
+}
+
+/** 设置 → 快捷键里按键后面的限定。在模板里调用，文案随语言切换。 */
+function shortcutNoteText(id: ShortcutId): string {
+  const note = shortcutNote(id)
+  return note ? t.settings.shortcuts[note] : ''
 }
 
 async function resetAll() {
@@ -530,28 +537,11 @@ async function resetAll() {
               </tr>
             </thead>
             <tbody>
-              <tr><td>{{ t.settings.shortcuts.newKeyBrowser }}</td><td><span class="kbd">Ctrl</span> <span class="kbd">B</span></td></tr>
-              <tr><td>{{ t.settings.shortcuts.newCli }}</td><td><span class="kbd">Ctrl</span> <span class="kbd">`</span></td></tr>
-              <tr>
-                <td>{{ t.settings.shortcuts.closeTab }}</td>
-                <td><span class="kbd">Ctrl</span> <span class="kbd">W</span>{{ t.settings.shortcuts.notInInputs }}</td>
-              </tr>
-              <tr><td>{{ t.settings.shortcuts.refresh }}</td><td><span class="kbd">F5</span></td></tr>
-              <tr>
-                <td>{{ t.settings.shortcuts.treeNavigation }}</td>
-                <td><span class="kbd">↑</span> <span class="kbd">↓</span> <span class="kbd">←</span> <span class="kbd">→</span></td>
-              </tr>
-              <tr>
-                <td>{{ t.settings.shortcuts.cliHistory }}</td>
-                <td><span class="kbd">↑</span> <span class="kbd">↓</span>{{ t.settings.shortcuts.inCli }}</td>
-              </tr>
-              <tr>
-                <td>{{ t.settings.shortcuts.deleteWord }}</td>
-                <td><span class="kbd">Ctrl</span> <span class="kbd">W</span>{{ t.settings.shortcuts.inCli }}</td>
-              </tr>
-              <tr>
-                <td>{{ t.settings.shortcuts.clearScreen }}</td>
-                <td><span class="kbd">Ctrl</span> <span class="kbd">L</span>{{ t.settings.shortcuts.inCli }}</td>
+              <tr v-for="id in LISTED_SHORTCUTS" :key="id">
+                <td>{{ t.settings.shortcuts[id] }}</td>
+                <td>
+                  <template v-for="(cap, index) in shortcutCaps(id)" :key="index">{{ index ? ' ' : '' }}<span class="kbd">{{ cap }}</span></template>{{ shortcutNoteText(id) }}
+                </td>
               </tr>
             </tbody>
           </table>

@@ -1,6 +1,6 @@
 # 标签页
 
-覆盖：`src/stores/tabs.ts`、`src/components/shell/TabBar.vue`、`src/components/shell/useShortcuts.ts`（`Ctrl B`、`` Ctrl ` ``、`Ctrl W`）、`src/components/main/MainArea.vue`（`renderKey`）、`src/components/shell/StatusBar.vue`（内存读数入口）、`src/components/cli/`、`src/lib/lineEdit.ts`、`src/components/sidebar/Sidebar.vue` 与 `src/components/sidebar/KeyTree.vue`（搜索态的「在 Key 浏览器中查看」）、`src/lib/keyTree.ts`（`searchBoxBrowserPattern`）
+覆盖：`src/stores/tabs.ts`、`src/components/shell/TabBar.vue`、`src/components/shell/useShortcuts.ts`、`src/lib/shortcuts.ts`、`src/lib/platform.ts`、`src/components/dialogs/SettingsDialog.vue`（快捷键表格）、`src/components/main/IdleState.vue` 与 `src/components/shell/TitleBar.vue`（快捷键文案）、`src/components/main/MainArea.vue`（`renderKey`）、`src/components/shell/StatusBar.vue`（内存读数入口）、`src/components/cli/`、`src/lib/lineEdit.ts`、`src/components/sidebar/Sidebar.vue` 与 `src/components/sidebar/KeyTree.vue`（搜索态的「在 Key 浏览器中查看」）、`src/lib/keyTree.ts`（`searchBoxBrowserPattern`）
 
 主区标签页有六种（`TabKind`）：key、Key 浏览器、CLI、Monitor、订阅、内存分析。
 key 标签页从树或表格里点出来，其余五种都要有明确的来路。
@@ -37,8 +37,7 @@ key 标签页从树或表格里点出来，其余五种都要有明确的来路�
 导出与导入不是标签页，放进这个菜单是因为它们同样需要「当前在哪个库」这个作用域，而菜单底部正写着它；
 更窄的范围从树的右键或 Key 浏览器的勾选条进去，见 [import-export](import-export.md)「入口」。
 
-菜单项与快捷键以 `TabBar.vue` 与 `useShortcuts.ts` 为准；快捷键同时登记在设置 → 快捷键那张表里，改一处要改两处。
-焦点在输入框里时 `Ctrl B` 不抢键；`` Ctrl ` `` 照常生效。
+菜单项以 `TabBar.vue` 为准。快捷键列是 Windows / Linux 的写法，按键与 macOS 的写法见「快捷键」。
 
 **为什么是 `+` 菜单**：这是浏览器与 VS Code 的通用心智模型——`+` 就是「新建点什么」，用户不需要学；
 而且它一次解决全部入口，不用为每个功能在界面上另找位置。
@@ -114,7 +113,7 @@ key 标签页从树或表格里点出来，其余五种都要有明确的来路�
 
 关闭 / 关闭其他 / 关闭右侧 / 全部关闭，预览页额外多一项「固定此标签页」。中键点标签页也是关闭。
 
-`Ctrl W` 关闭当前标签页，焦点在输入框里时不生效。不生效也要先拦下默认行为：webview 对 `Ctrl W` 的默认动作是关掉整个窗口。
+`Ctrl W`（macOS 上是 `⌘W`）关闭当前标签页，输入框里的规则见「快捷键」。
 
 ## 标签标题带作用域
 
@@ -142,6 +141,56 @@ SCAN 本身按连接 + DB 隔离，同时开 `prod-east / db0` 和 `staging / db
 **作用域跟着当前标签页走**：切到某个标签页时，活动会话随之切到它的会话，属于别的会话的树选中项被清掉（`tabs.activate`）。
 否则从 `prod / db0` 的 key 切到 `staging / db3` 的 CLI 之后，状态栏、搜索框、`+` 菜单的作用域还停在 db0，
 下一个新标签页就开到错误的库上去了。这里只改作用域，不滚动、不展开、不动树。
+
+## 快捷键
+
+快捷键只登记一处：`lib/shortcuts.ts` 的 `SHORTCUTS`。`useShortcuts.ts` 按它匹配按键（`matchShortcut`），
+设置 → 快捷键的表格、`+` 菜单与标签页右键菜单项的 `shortcut`、空闲页、标题栏的命令面板入口都从它取文案。
+加一个全局快捷键：表里加一条，`useShortcuts.ts` 的 `createShortcutHandler` 接上动作；要在设置页列出的，
+词典 `settings.shortcuts` 里加同名的动作名（`ListedShortcutId` 缺了就过不了类型检查）。
+
+树的方向键与 CLI 借的 readline 键是组件自己接的局部键（`KeyTree.vue`、`CliTab.vue`），表里登记的只是它们的文案，
+全局那层不匹配它们。
+
+### 应用命令跟随主修饰键，行编辑键不跟
+
+| 操作 | Windows / Linux | macOS | 理由 |
+|---|---|---|---|
+| 新建 Key 浏览器 | `Ctrl B` | `⌘B` | 应用命令用主修饰键 |
+| 关闭当前标签页 | `Ctrl W` | `⌘W` | 同上 |
+| 命令面板（占位） | `Ctrl ⇧ P` | `⌘⇧P` | 同上 |
+| 新建命令行 | `` Ctrl ` `` | `` ⌃` `` | `` ⌘` `` 是系统的「同一应用的窗口间切换」，不能占 |
+| 刷新当前视图 | `F5` | `⌘R`、`F5` | Mac 键盘的 F 键默认是媒体键 |
+| CLI 删词 / 清屏 | `Ctrl W` / `Ctrl L` | `⌃W` / `⌃L` | readline 键在 Mac 的终端里也是 Ctrl |
+
+表里的修饰键（`Modifier`）分两种：`primary` 是主修饰键，Windows / Linux 上是 Ctrl、macOS 上是 ⌘；
+`ctrl` 是字面的 Ctrl，两个平台一样。
+
+- **修饰键要对得上。** 多按一个 Shift、Alt 或另一个平台的修饰键都不算；Alt 一律不能按着，Windows 上 AltGr 就是 Ctrl + Alt。
+- **F5 不看修饰键。** 带修饰键的 F5 在 WebView2 里是整页重新加载，前端状态全丢，不如都当成刷新当前视图。
+- **没做成就不拦。** 一个会话都没开时 `Ctrl B` / `` Ctrl ` `` 只提示、没有活动会话时 F5 不刷新，这两种情况都不拦按键的默认行为。
+- **文案**：Windows / Linux 每个键一个键帽、之间空一格（`Ctrl ⇧ P`）；macOS 用符号、整个组合不加空格（`⌘⇧P`）。
+  设置页把键帽分开排（`shortcutCaps`），菜单项等处是一行文字（`shortcutLabel`）。
+
+### 输入框里
+
+- `Ctrl B`（macOS 上 `⌘B`）不抢键；`` Ctrl ` `` 照常生效。
+- `Ctrl W` 不关标签页，但照样拦下默认行为：webview 对 `Ctrl W` 的默认动作是关掉整个窗口。让位是因为它同时是 readline 的删词键。
+  CLI 输入框自己接管 `Ctrl W` 删词并 `stopPropagation`，到不了挂在 window 上的 `useShortcuts`。
+
+### macOS 的 ⌘W 交给原生菜单
+
+前端 keydown 不处理 `⌘W`（表里的 `mac.menu`，`matchShortcut` 不认它），表里登记它只为文案：菜单和 keydown
+谁先拿到这个键没法保证，只让菜单处理，不管谁先都只关一个标签页。⌘W 不是文本编辑键，Windows 上 `Ctrl W`
+在输入框里让位的理由对它不成立，所以设置页上它没有「输入框内不生效」；CLI 的删词只认 Ctrl，两者不冲突。
+
+自建的「关闭标签页」菜单还没有（`doc/proposals/platform-assumptions.md`「macOS 原生菜单」），在那之前 macOS 上的
+`⌘W` 落到 Tauri 默认菜单的「关闭窗口」。
+
+### 平台判定
+
+`lib/platform.ts` 的 `isMac` 按 `navigator.userAgent` 同步判定：快捷键在启动时同步注册，等不了一次 IPC 往返。
+`lib/shortcuts.ts` 里带平台差异的函数都收一个 `mac` 参数、默认 `isMac`，单测两个平台各跑一遍。
 
 ## 只读会话下的差异
 
@@ -174,3 +223,5 @@ CLI 是**请求 / 响应，不是 PTY**：`redis_execute_cli` 收一整行文本
 - **批量操作转正预览页。** 见「写入即转正」。
 - **侧栏随当前标签页滚动定位。** 切标签页只同步作用域，不动树。
 - **xterm.js / 任何终端模拟器**，理由见「CLI 标签页」。
+- **macOS 上把 `` Ctrl ` `` 改成 `` ⌘` ``。** 会占用系统的窗口切换键。
+- **为平台判定引入 `@tauri-apps/plugin-os`。** 为一个布尔值多一个插件、多一条许可登记，而且要等一次 IPC 往返。

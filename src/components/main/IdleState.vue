@@ -2,6 +2,7 @@
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/ui/Icon.vue'
 import { formatRelativeTime } from '@/lib/format'
+import { shortcutLabel } from '@/lib/shortcuts'
 import { useConnectionsStore } from '@/stores/connections'
 import { useSessionsStore } from '@/stores/sessions'
 import { useUiStore } from '@/stores/ui'
@@ -51,8 +52,8 @@ async function open(key: string) {
 
     <div class="hintbar">
       <span><Icon name="plus" :size="12" /> {{ t.shell.newTab.title }}</span>
-      <span><span class="kbd">Ctrl B</span> {{ t.shell.newTab.browser }}</span>
-      <span><span class="kbd">Ctrl `</span> {{ t.shell.newTab.cli }}</span>
+      <span><span class="kbd">{{ shortcutLabel('newKeyBrowser') }}</span> {{ t.shell.newTab.browser }}</span>
+      <span><span class="kbd">{{ shortcutLabel('newCli') }}</span> {{ t.shell.newTab.cli }}</span>
     </div>
   </div>
 </template>

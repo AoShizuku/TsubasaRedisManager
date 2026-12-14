@@ -32,7 +32,6 @@ pub fn run() {
             commands::native::native_get_temp_path,
             commands::native::native_get_fonts,
             commands::native::native_set_zoom_factor,
-            commands::native::native_hide_window,
             commands::native::native_get_window_state,
             commands::native::native_check_update,
             commands::native::native_read_proto_files,

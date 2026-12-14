@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import type { UnlistenFn } from '@tauri-apps/api/event'
-import { hideWindow, minimizeWindow, toggleMaximize } from '@/api/native'
+import { closeWindow, minimizeWindow, toggleMaximize } from '@/api/native'
 import Icon from '@/components/ui/Icon.vue'
 import { useUiStore } from '@/stores/ui'
 import { t } from '@/i18n'
@@ -11,7 +11,8 @@ import appIcon from '../../../src-tauri/icons/icon.svg'
 
 /**
  * 自绘标题栏。窗口的 decorations 关掉了，所以拖动、最大化、关闭全靠这里。
- * 拖动用 data-tauri-drag-region（同时提供双击最大化），三个按钮走后端命令。
+ * 拖动用 data-tauri-drag-region（同时提供双击最大化），三个按钮经 `@/api/native`；
+ * 关闭即退出，见 doc/frontend/window.md「关闭即退出」。
  */
 const ui = useUiStore()
 const maximized = defineModel<boolean>('maximized', { default: false })
@@ -69,7 +70,7 @@ async function onToggleMaximize() {
       <button :title="maximized ? t.shell.titleBar.restore : t.shell.titleBar.maximize" @click="onToggleMaximize">
         <Icon :name="maximized ? 'copy' : 'square'" :size="12" />
       </button>
-      <button class="close" :title="t.common.close" @click="hideWindow()">
+      <button class="close" :title="t.common.close" @click="closeWindow()">
         <Icon name="x" :size="16" />
       </button>
     </div>

@@ -1,3 +1,4 @@
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { call } from './invoke'
 import { localizeUpdateCheck } from './notices'
@@ -17,7 +18,7 @@ import type {
 } from '@/types/ipc'
 
 /* ── 窗口 ─────────────────────────────────────────────── */
-/* decorations 已关闭，标题栏是自绘的，所以这三个命令是唯一的窗口控制入口。 */
+/* decorations 已关闭，标题栏是自绘的，窗口按钮都经这里。见 doc/frontend/window.md。 */
 
 export function minimizeWindow(): Promise<void> {
   return call('native_minimize_window')
@@ -27,8 +28,13 @@ export function toggleMaximize(): Promise<void> {
   return call('native_toggle_maximize')
 }
 
-export function hideWindow(): Promise<void> {
-  return call('native_hide_window')
+/**
+ * 关闭窗口；最后一个窗口关掉后 Tauri 退出进程。用 `close()` 而不是加一条退出命令：
+ * 关闭因此经过 `CloseRequested`，以后要在关闭前拦一下有地方接。
+ * 要 `core:window:allow-close`，见 doc/frontend/window.md「关闭即退出」。
+ */
+export async function closeWindow(): Promise<void> {
+  await getCurrentWindow().close()
 }
 
 export function getWindowState(): Promise<WindowState> {

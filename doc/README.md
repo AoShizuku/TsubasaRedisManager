@@ -56,6 +56,7 @@
 | `src-tauri/src/services/hll.rs`、`src-tauri/src/services/values/hyperloglog.rs`（`get_hll_count`、`add_hll_elements`、`inspect_hll`、`HLL_INSPECT_FETCH_LIMIT`）、`src-tauri/src/services/connection.rs`（`get_key_meta` 的 HLL 探针）、`src-tauri/src/services/readonly.rs`（`PFCOUNT`）、`src-tauri/src/models.rs`（`HllMeta`） | [backend/hll](backend/hll.md) |
 | `src/components/keys/viewers/BitmapView.vue`、`src/components/keys/viewers/StringViewer.vue`（位图模式）、`src/lib/bitmap.ts`、`src/styles/bitmap.css`、`src/styles/tokens.css`（`--bm-*`）、`src/stores/tabs.ts`（`stringMode`）、`src/stores/ui.ts`（`ToastAction`）、`src/components/ui/Toasts.vue` | [frontend/bitmap-mode](frontend/bitmap-mode.md) |
 | `src-tauri/src/services/executor.rs`、`src-tauri/src/services/task/scan_page.rs`（`KeyBatch`、`ScanPage`、`scan_cluster_one_page`）、`src-tauri/src/services/task/batch.rs`（`delete_key_chunk`、`apply_ttl_batch`、分块常量）、`src-tauri/src/services/task/export.rs`（`dump_key_chunk`、`EXPORT_CHUNK`）、`src-tauri/src/services/connection.rs`（`annotate_keys`、集群游标编解码、`scan_cluster_keys`） | [backend/cluster](backend/cluster.md) |
+| `src-tauri/tauri.conf.json`（`app.windows`）、`src-tauri/capabilities/default.json`（`core:window:*`）、`src-tauri/src/lib.rs`（运行事件）、`src/components/shell/TitleBar.vue`、`src/components/shell/ResizeHandles.vue`、`src/App.vue`（`is-maximized`）、`src/styles/layout.css`（`.win`、`.rsz-*`、`.titlebar`、`.wctl`）、`src/api/native.ts`（窗口）、`src-tauri/src/commands/native.rs`（`native_minimize_window`、`native_toggle_maximize`） | [frontend/window](frontend/window.md) |
 
 ## 文档规范
 

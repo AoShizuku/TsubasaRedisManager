@@ -141,10 +141,11 @@ Key 树、数据表、Monaco、任务事件流。前两者必须虚拟化，详�
 ## Tauri 注意事项
 
 - `src-tauri/capabilities/default.json` **必须存在**。没有它 webview 拿到空 ACL，
-  连 `listen()` 都会被拒。`core:window:allow-start-dragging` 与
-  `allow-start-resize-dragging` 不在 `core:default` 里，缺了自绘标题栏拖不动窗口，
-  而且不报错、只是没反应。
-- `decorations: false`，标题栏与八个缩放热区都是自绘的。
+  连 `listen()` 都会被拒。`core:window:allow-start-dragging`、
+  `allow-start-resize-dragging` 与 `allow-close` 不在 `core:default` 里，缺了自绘标题栏
+  拖不动窗口、关不掉窗口，而且不报错、只是没反应。
+- `decorations: false`，标题栏与八个缩放热区都是自绘的；关闭按钮关窗即退出进程。
+  见 [window](doc/frontend/window.md)。
 - `devUrl` 用 `127.0.0.1` 而不是 `localhost`：Windows 上后者常先解析到 `::1`，
   而 vite 只监听 IPv4。
 

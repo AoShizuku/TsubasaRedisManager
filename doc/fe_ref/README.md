@@ -59,7 +59,7 @@ Start-Process "doc\fe_ref\index.html"
 | 右键菜单的导出、内存分析、批量删除 | `redis_start_export_keys` / `redis_start_memory_analysis` / `redis_start_batch_delete` |
 | CLI 标签、只读拦截 | `redis_execute_cli` / `services/readonly.rs` |
 | 侧栏底部的 Monitor、订阅入口 | `redis_start_monitor` / `redis_start_subscription` |
-| 标题栏的最小化/最大化/关闭 | `native_minimize_window` / `native_toggle_maximize` / `native_hide_window` |
+| 标题栏的最小化/最大化/关闭 | `native_minimize_window` / `native_toggle_maximize` / 窗口 API 的 `close()` |
 
 SSH 分页里「RSA 私钥暂不可用（RUSTSEC-2023-0071）」的提示，对应 README 中已记录的依赖限制。
 

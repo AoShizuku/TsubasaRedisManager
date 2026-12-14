@@ -92,13 +92,6 @@ pub async fn native_set_zoom_factor(value: f64) -> AppResult<f64> {
 }
 
 #[tauri::command]
-pub async fn native_hide_window(window: WebviewWindow) -> AppResult<()> {
-    window
-        .hide()
-        .map_err(|error| AppError::NativeFailed(error.to_string()))
-}
-
-#[tauri::command]
 pub async fn native_get_window_state(window: WebviewWindow) -> AppResult<WindowState> {
     Ok(WindowState {
         is_maximized: window
@@ -203,7 +196,6 @@ mod tests {
     fn phase4a_native_command_symbols_exist() {
         let _ = native_get_fonts;
         let _ = native_set_zoom_factor;
-        let _ = native_hide_window;
         let _ = native_get_window_state;
         let _ = native_check_update;
         let _ = native_read_proto_files;

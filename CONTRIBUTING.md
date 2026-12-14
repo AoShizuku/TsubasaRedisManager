@@ -14,8 +14,8 @@
 ## 开发环境
 
 需要 Node.js 22、rustup（Rust 版本由 `rust-toolchain.toml` 钉住，自动安装）与 [Tauri v2 的系统依赖](https://v2.tauri.app/start/prerequisites/)；
-Linux 的系统包清单见 [开发手册](doc/development.md)「Linux」。在 Windows 与 Linux 上开发，CI 在三个平台上跑同一套检查；
-macOS 没有实机验证。
+Linux 的系统包清单见 [开发手册](doc/development.md)「Linux」。在 Windows 与 Linux 上开发，CI 在 Windows 与 Linux 上跑同一套检查，
+macOS 在发版前与改到 macOS 专属代码时手动触发；macOS 没有实机验证。
 
 ```sh
 npm ci

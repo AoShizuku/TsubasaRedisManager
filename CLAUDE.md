@@ -59,13 +59,17 @@ npm run e2e          # 起本地 Redis（单机 + 集群）跑 e2e；npm run e2e
 - 关卡按去向分级：直接提交 develop 前跑 `npm run check` 与 `npm test`，改到 `services/values.rs`
   （含 `values/`）或连接层再跑相关 e2e；**功能分支合入 develop、发版快进 main 前**，对最终代码跑 `npm run check`、
   `npm test` 与全量 `npm run e2e`，必须全绿。rebase 或解决冲突后重跑。
+- **CI 的 macOS 按需手动触发**，推送与 PR 只跑 Windows 与 Linux（macOS runner 排队常要几十分钟）。
+  两个时点要跑 `gh workflow run ci.yml --ref <分支>` 并等三个平台全绿：改到 macOS 专属代码（`cfg(target_os = "macos")`、
+  `tauri.macos.conf.json`、`isMac` 分支、Apple 钥匙串）的分支合入 develop 前；发版快进 main 前对 develop。
+  见 [development](doc/development.md)「CI 与发布」。
 - **合入 develop、快进 main 由用户授权**，已有明确授权无须重复确认。合并前 fetch origin；
   目标分支是源分支祖先时快进，有分叉先 rebase 并重新验证，保持线性历史。合并并推送后删除本地与远程功能分支。
 - **是否发布由用户定**。版本号按 `Unreleased` 内容定：有新功能升 minor，只有修复升 patch；三处版本号一起改。
   tag 只打在 main 上，等于 `v<版本>`。步骤见 [development](doc/development.md)「CI 与发布」。
 - 提交信息中文，Conventional Commits 风格（`feat:` / `fix(...)` / `docs(...)` / `test(...)` / `chore:`）；
   用户可见的变化记入 `CHANGELOG.md` 的 `Unreleased`，写成面向用户的一句话。
-- 提交、合并、推 tag 后默认不轮询 CI/CD；用户要求或排查已知失败时再查。
+- 提交、合并、推 tag 后默认不轮询 CI/CD；用户要求、排查已知失败，或上面两个 macOS 关卡时再查。
 
 ## 前后端分层
 

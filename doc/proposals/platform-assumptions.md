@@ -295,12 +295,14 @@ CI 在 Linux 那条上跑。codec 的用例不依赖 `node:` 模块，可以原�
 
 ## CI
 
-`ci.yml` 改为 `windows-latest` / `ubuntu-22.04` / `macos-latest` 三平台矩阵，每条跑相同的五段。
+`ci.yml` 改为 `windows-latest` / `ubuntu-22.04` / `macos-latest` 三平台矩阵（macOS 手动触发，见下），每条跑相同的五段。
 
 - 这是 `cfg(not(windows))` / `cfg(unix)` 分支第一次被常规编译（clippy 开着 `-D warnings`）和运行
   （formatter 的 unix 测试变体），第一次大概率要修一轮。
 - macOS 那条是 macOS 专属代码（窗口事件、`isMac` 分支、Homebrew 目录、Apple 钥匙串 store）唯一的编译与单测保障。
-  仓库公开，macOS runner 不额外计费，每次推送都跑。
+  但 macOS runner 排队常要几十分钟，所以推送与 PR 只跑 Windows 与 Linux，macOS 由 `workflow_dispatch` 手动触发：
+  改到 macOS 专属代码的分支合入 develop 前、发版快进 main 前各跑一次（`doc/development.md`「CI 与发布」）。
+  下面「初始化可重试」「macOS 外壳」「多平台出包」都改到 macOS 专属代码，合入前要跑。
 - Linux 的系统包（见「Linux 开发环境」）抽成 composite action `.github/actions/linux-deps`，CI 与发版共用，两处不会漂。
 
 这一步排在本文其他改动之前：后面每一项的非 Windows 分支都靠它守。

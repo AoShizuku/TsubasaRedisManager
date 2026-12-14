@@ -91,18 +91,26 @@ JS 引擎是 JSC。codec 是纯字节逻辑，引擎差异已经出过一次（`
 
 ## CI 与发布
 
-- **CI**（`.github/workflows/ci.yml`）：推送与 PR 在 `windows-latest`、`ubuntu-22.04`、`macos-latest` 三平台矩阵上
-  分步跑 `npm run check` 的五段（文案检查见 [frontend/i18n](frontend/i18n.md)「检查脚本」），`fail-fast` 关掉，
-  一次推送看全每个平台的问题。Linux 那条在五段之后另跑 `npm run test:webkit`（见「测试分层与夹具」），
+- **CI**（`.github/workflows/ci.yml`）：推送与 PR 在 `windows-latest`、`ubuntu-22.04` 上分步跑 `npm run check`
+  的五段（文案检查见 [frontend/i18n](frontend/i18n.md)「检查脚本」），`fail-fast` 关掉，一次推送看全每个平台的问题。
+  Linux 那条在五段之后另跑 `npm run test:webkit`（见「测试分层与夹具」），
   排在后面是为了它红的时候不让 clippy 与 cargo test 被跳过。
-  开发机是 Windows，`cfg(not(windows))` / `cfg(unix)` 的分支只有 CI 会常规编译与运行，
-  macOS 那条是 macOS 专属代码唯一的编译与单测保障。Linux 用 `ubuntu-22.04` 而不是 `latest`：与 Linux 出包同一个基线，
-  二进制要求的 glibc 版本由构建机决定。
+  开发机是 Windows，`cfg(not(windows))` / `cfg(unix)` 的分支只有 CI 会常规编译与运行。
+  Linux 用 `ubuntu-22.04` 而不是 `latest`：与 Linux 出包同一个基线，二进制要求的 glibc 版本由构建机决定。
   Linux 编译 Tauri 要的系统包只列在 composite action `.github/actions/linux-deps` 里，要在 Linux 上编译的工作流
   都引用它、不另列，几处清单不会漂。
   Rust 版本由仓库根的 `rust-toolchain.toml` 钉住，本地与 CI 同版：clippy 开着 `-D warnings`，
   跟随 stable 的话，新版本带来的新 lint 会让没改过的代码突然变红。升级时改这个文件并一起修新 lint。
   不跑 e2e——e2e 要 Docker 起一组 Redis，功能合入 develop 与发版前在本地全量跑。
+- **macOS 按需手动触发**：`gh workflow run ci.yml --ref <分支>`（`workflow_dispatch`）时矩阵加上 `macos-latest`，
+  三个平台一起跑。macOS 那条是 macOS 专属代码（`cfg(target_os = "macos")`、`tauri.macos.conf.json`、前端的 `isMac` 分支、
+  Apple 钥匙串）唯一的编译与单测保障，但 macOS runner 排队常要几十分钟，卡在 GitHub 的机器池上，与账号的付费档位无关，
+  所以不挂在每次推送上，只在两个时点跑，并且要等到三个平台全绿：
+  - 改到 macOS 专属代码的功能分支，推上去、合入 develop 前；
+  - 发版快进 main 前，对 develop（见下面的发版步骤）。
+
+  代价是改共享代码碰坏了 macOS 专属的分支，要到下一次手动触发才发现，那时在 develop 上补修。
+  Linux 那条已经覆盖 `cfg(unix)`，只在 macOS 上编译的代码很少。
 - **发布**（`.github/workflows/release.yml`）：在 main 上推 `v*` tag 触发。guard 校验 tag 落在 main 上、
   且与 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 三处版本号一致，
   然后在 Windows 上出 NSIS 安装包，发布为 GitHub Release（0.x 期间标为 pre-release）。
@@ -114,7 +122,8 @@ JS 引擎是 JSC。codec 是纯字节逻辑，引擎差异已经出过一次（`
      三处版本号一起改；`CHANGELOG.md` 的 `Unreleased` 条目归入 `## [X.Y.Z] - YYYY-MM-DD`，其上留一个空的
      `## [Unreleased]`；
   2. 对该提交跑 `npm run check`、`npm test` 与全量 `npm run e2e`；
-  3. main 快进到该提交，在 main 上打 `v<版本>` tag，推送 develop、main 与 tag。
+  3. 推送 develop，`gh workflow run ci.yml --ref develop` 跑一次带 macOS 的 CI，等三个平台全绿；
+  4. main 快进到该提交，在 main 上打 `v<版本>` tag，推送 main 与 tag。
 - `.gitattributes` 把会被 Linux 的 sh / bash 执行的文件钉成 LF：工作流的 `run:` 块混进 CR，bash 报
   `$'\r': command not found`；`scripts/dev/*.sh` 挂进容器跑，CRLF 时 sh 报 `set: illegal option -`。
 

@@ -102,8 +102,23 @@ namespace 段是 key 路径的一部分——一个尾随空格都是真实字�
 CJK 本身是全角等宽，栈尾补黑体不破坏列对齐。中英文出自两份字体，宽度比不会是严整的 2:1，
 但比宋体强得多，也不用往安装包里塞一份 CJK 字体。
 
+栈尾的中文字体按平台各列族名，Linux 的排在 macOS（`PingFang SC`）、Windows（`Microsoft YaHei UI`）之后，
+不影响那两个平台：
+
+| 栈 | Linux 族名 |
+|---|---|
+| `--ff-ui` | `"Noto Sans CJK SC"`、`"WenQuanYi Micro Hei"` |
+| `--ff-mono` | `"Noto Sans Mono CJK SC"`、`"Noto Sans CJK SC"`、`"WenQuanYi Micro Hei Mono"` |
+
+Linux 上前两个平台的名字一个都没有；不列发行版的名字，中文就穿透到 generic `monospace`，落到哪个字形
+全看 fontconfig 的配置，可能是宋体风格的 AR PL UMing 或 Noto Serif CJK。界面栈里的 `"Noto Sans SC"`
+是 Google Fonts 的族名，发行版的 `fonts-noto-cjk` 装出来叫 `"Noto Sans CJK SC"`，按名字匹配不上，所以两个都列。
+
 `<html lang>` 随界面语言是 `zh-CN` 或 `en`（`applyToDocument`，见 [i18n](i18n.md)「语言设置」）。
 两种 `lang` 下 generic `monospace` 挑的默认字体不同，但栈尾的中文字体先接住了中文，轮不到它。
+这在 Linux 上靠的是显式写出的**简体**族名：只剩 fontconfig 兜底时，英文界面（`lang="en"`）下它挑 CJK 回退
+不知道要简体，可能用日文字形（`Noto Sans CJK JP`）画汉字。上表的字体都没装时仍回落到 fontconfig，
+那是用户环境的事，不往包里塞字体（见「不做」）。
 
 设置里的等宽字体替换拼的是 `"用户选的字体", var(--ff-mono)`（`applyToDocument`），兜底继承这条栈。
 所以**在设置里选一个纯拉丁的等宽字体不会让中文跟着变**——中文始终由栈尾的黑体接住。

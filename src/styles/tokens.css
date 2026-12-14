@@ -77,15 +77,20 @@
   --bm-cell-detail: 18px;                      /* 详情里拆开的 8 格 */
 
   /* ── 排版 ──────────────────────────────────────────────── */
+  /* 中文族名按平台各列一份：macOS、Windows，再是 Linux 发行版的名字。
+     "Noto Sans SC" 是 Google Fonts 的族名，发行版 fonts-noto-cjk 装出来叫
+     "Noto Sans CJK SC"，按名字匹配不上，所以两个都列。 */
   --ff-ui: "Inter", "Inter Variable", "Segoe UI Variable Text", "Segoe UI",
            system-ui, -apple-system, "PingFang SC", "Microsoft YaHei UI",
-           "Noto Sans SC", sans-serif;
+           "Noto Sans SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei", sans-serif;
   /* 等宽栈的**末尾必须有中文字体**。JetBrains Mono / Cascadia / SF Mono /
-     Consolas 一个带 CJK 的都没有，中文会穿透整条栈落到 generic `monospace`，
-     由 WebView2 按语言挑默认等宽字体 —— Windows 简体中文下那就是宋体，
+     Consolas 一个带 CJK 的都没有，中文会穿透整条栈落到 generic `monospace`：
+     WebView2 在 Windows 简体中文下挑的是宋体，Linux 上全看 fontconfig 的配置，
      和周围的界面字体格格不入。CJK 本身是全角等宽，补黑体不破坏对齐。 */
   --ff-mono: "JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Consolas,
-             ui-monospace, "PingFang SC", "Microsoft YaHei UI", monospace;
+             ui-monospace, "PingFang SC", "Microsoft YaHei UI",
+             "Noto Sans Mono CJK SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei Mono",
+             monospace;
   --fs-10: 10px;
   --fs-11: 11px;
   --fs-12: 12px;

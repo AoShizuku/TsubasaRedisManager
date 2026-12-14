@@ -1,10 +1,10 @@
 # 开发
 
-覆盖：`package.json` 脚本、`scripts/dev/`、`src-tauri/tests/`、各处 `*.test.ts`、`.github/workflows/`、`.github/actions/`、`rust-toolchain.toml`、`CHANGELOG.md`
+覆盖：`package.json` 脚本、`scripts/dev/`、`src-tauri/tests/`、各处 `*.test.ts`、`.github/workflows/`、`.github/actions/`、`.vscode/`、`rust-toolchain.toml`、`CHANGELOG.md`
 
 ## 常用命令
 
-```powershell
+```sh
 npm run dev          # vite dev server（127.0.0.1:1420）
 npm run tauri:dev    # 完整桌面应用
 npm run build        # vue-tsc -b && vite build，类型错误会让构建失败
@@ -14,6 +14,8 @@ cargo test --manifest-path src-tauri/Cargo.toml
 npm run e2e            # 起本地 Redis（单机 + 集群）跑 e2e，跑完保留环境
 npm run e2e -- --down  # 拆掉
 ```
+
+命令在 Windows 与 Linux 上相同，Linux 要先做的准备见「环境」。
 
 ## e2e
 
@@ -108,3 +110,29 @@ ACL 场景的用户由测试自己用 `ACL SETUSER … reset` 建、用完删。
 
 本机 HTTP 代理会拦截对 `127.0.0.1` 的请求并回 503。用 curl 探测本地服务时加
 `--noproxy '*'`，否则会把代理的错误当成服务的错误。
+
+### Linux
+
+指完整的桌面会话，不是 WSL 或容器：应用要开 webview 窗口。跑「常用命令」之前先准备下面几样。
+
+- **系统包**：Debian / Ubuntu 上是
+
+  ```sh
+  sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev \
+    libayatana-appindicator3-dev librsvg2-dev pkg-config libdbus-1-dev
+  ```
+
+  即 Tauri 文档列的那组，外加 `pkg-config`（各 `-sys` crate 的 build script 靠它找系统库）与 `libdbus-1-dev`
+  （`tao` → `libdbus-sys`）。依赖全走 rustls，不需要 `libssl-dev`。清单以 `.github/actions/linux-deps` 为准，
+  CI 与发版装的就是它。其他发行版的包名见 [Tauri 的前置要求](https://v2.tauri.app/start/prerequisites/)。
+- **Rust 用 rustup 装**，不用发行版的 `cargo` / `rustc` 包：`rust-toolchain.toml` 只有 rustup 认，发行版自带的 cargo
+  会忽略它，clippy 的结果与 CI 对不上。
+- **Node.js** 的版本按 `package.json` 的 `engines`，发行版仓库里的通常不够新。
+- **Docker**：`npm run e2e` 直接调用 `docker`，不加 `sudo`，当前用户要能直接运行它（在 `docker` 组里，或用 rootless 模式）。
+- **调试**：`.vscode/launch.json` 的「Tauri: dev (Linux)」用 CodeLLDB（`vadimcn.vscode-lldb`），Windows 用「Tauri: dev」
+  （cpptools 的 `cppvsdbg`）。`type` 不能按平台覆盖，所以是两份配置，共用 `tasks.json` 的 `tauri: dev:prepare`
+  （起 vite、编译 debug 二进制）。选 CodeLLDB 而不是 cpptools 的 `cppdbg` + gdb：它自带调试器，不用另装 gdb，
+  也直接认 Rust 的标准库类型。
+- **前端调试**：debug 构建里右键「检查元素」打开的是 WebKit Web Inspector，不是 Chrome DevTools；
+  Vue Devtools 的浏览器扩展装不上，用独立版。纯界面问题仍可以在 Windows 上 `npm run dev` 调，
+  WebKit 特有的问题只能在 Linux 或 Playwright WebKit 上复现。

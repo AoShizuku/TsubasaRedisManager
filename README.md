@@ -36,8 +36,9 @@
 ## 构建
 
 需要 Node.js 22、rustup（Rust 版本由 `rust-toolchain.toml` 钉住，自动安装），以及 [Tauri v2 的系统依赖](https://v2.tauri.app/start/prerequisites/)。
+Linux 上要装的系统包与其他准备见 [开发手册](doc/development.md)「Linux」。
 
-```powershell
+```sh
 npm ci
 npm run tauri:dev     # 开发模式
 npm run tauri:build   # 出安装包

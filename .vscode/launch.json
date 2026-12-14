@@ -39,6 +39,16 @@
       "postDebugTask": "npm: dev:stop"
     },
     {
+      "name": "Tauri: dev (Linux)",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${workspaceFolder}/src-tauri/target/debug/tsubasa-redis-manager",
+      "cwd": "${workspaceFolder}",
+      "sourceLanguages": ["rust"],
+      "preLaunchTask": "tauri: dev:prepare",
+      "postDebugTask": "npm: dev:stop"
+    },
+    {
       "name": "npm: tauri:build",
       "type": "node-terminal",
       "request": "launch",

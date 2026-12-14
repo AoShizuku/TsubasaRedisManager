@@ -25,13 +25,15 @@ Vue 3 + Tauri v2 桌面 Redis 客户端。ARDM 的演进版本，但**代码完�
 
 ## 常用命令
 
-```powershell
+```sh
 npm run dev          # vite dev server（127.0.0.1:1420）
 npm run tauri:dev    # 完整桌面应用
 npm run check        # 文案检查 + build + clippy + cargo test（不需要 Redis）
 npm test             # 前端 vitest
 npm run e2e          # 起本地 Redis（单机 + 集群）跑 e2e；npm run e2e -- --down 拆掉
 ```
+
+命令在 Windows 与 Linux 上相同；Linux 先装系统包与 rustup，见「环境」。
 
 - **e2e 测试默认 `#[ignore]`，不要去掉** —— `npm run check` 必须在没有 Redis 的机器上也能跑。
   改动 `services/values.rs`（含 `values/`）或连接层之后跑一次 e2e。见 [development](doc/development.md)。
@@ -151,5 +153,11 @@ Key 树、数据表、Monaco、任务事件流。前两者必须虚拟化，详�
 
 ## 环境
 
-Windows 开发。本机 HTTP 代理会拦截对 `127.0.0.1` 的请求并回 503 ——
-用 curl 探测本地服务时记得加 `--noproxy '*'`，否则会把代理的错误当成服务的错误。
+主力在 Windows 上开发；Linux 开发机是完整的 KDE Plasma 桌面，不是 WSL / 容器。
+
+- **Linux 的准备**见 [development](doc/development.md)「Linux」：系统包、调试配置。Rust 一律经 rustup 装 ——
+  发行版的 cargo 不认 `rust-toolchain.toml`，clippy 结果与 CI 对不上。
+- **Linux 的 webview 是 WebKitGTK**：debug 构建里右键「检查元素」是 WebKit Web Inspector，Vue Devtools 用独立版；
+  WebKit 特有的问题只能在 Linux 或 Playwright WebKit 上复现。
+- 本机 HTTP 代理会拦截对 `127.0.0.1` 的请求并回 503 ——
+  用 curl 探测本地服务时记得加 `--noproxy '*'`，否则会把代理的错误当成服务的错误。

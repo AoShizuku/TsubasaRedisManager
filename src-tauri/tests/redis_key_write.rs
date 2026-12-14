@@ -1,4 +1,4 @@
-//! 新建/克隆的真实 Redis 回归；默认忽略，由 scripts/dev/e2e.ps1 运行。
+//! 新建/克隆的真实 Redis 回归；默认忽略，由 npm run e2e 运行。
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 use serial_test::serial;

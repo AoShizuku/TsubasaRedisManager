@@ -30,7 +30,7 @@ npm run dev          # vite dev server（127.0.0.1:1420）
 npm run tauri:dev    # 完整桌面应用
 npm run check        # 文案检查 + build + clippy + cargo test（不需要 Redis）
 npm test             # 前端 vitest
-./scripts/dev/e2e.ps1        # 起本地 Redis（单机 + 集群）跑 e2e；-Down 拆掉
+npm run e2e          # 起本地 Redis（单机 + 集群）跑 e2e；npm run e2e -- --down 拆掉
 ```
 
 - **e2e 测试默认 `#[ignore]`，不要去掉** —— `npm run check` 必须在没有 Redis 的机器上也能跑。
@@ -55,7 +55,7 @@ npm test             # 前端 vitest
   不攒成一个大提交。bugfix 与纯文档（含 `doc/proposals/` 的提案）可直接提交到 `develop`。
 - 关卡按去向分级：直接提交 develop 前跑 `npm run check` 与 `npm test`，改到 `services/values.rs`
   （含 `values/`）或连接层再跑相关 e2e；**功能分支合入 develop、发版快进 main 前**，对最终代码跑 `npm run check`、
-  `npm test` 与全量 `./scripts/dev/e2e.ps1`，必须全绿。rebase 或解决冲突后重跑。
+  `npm test` 与全量 `npm run e2e`，必须全绿。rebase 或解决冲突后重跑。
 - **合入 develop、快进 main 由用户授权**，已有明确授权无须重复确认。合并前 fetch origin；
   目标分支是源分支祖先时快进，有分叉先 rebase 并重新验证，保持线性历史。合并并推送后删除本地与远程功能分支。
 - **是否发布由用户定**。版本号按 `Unreleased` 内容定：有新功能升 minor，只有修复升 patch；三处版本号一起改。

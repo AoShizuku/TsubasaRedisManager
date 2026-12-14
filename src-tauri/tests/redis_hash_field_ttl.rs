@@ -1,5 +1,5 @@
 //! Hash 字段 TTL 的端到端测试：分页带 TTL、单行与批量设置、新增字段带过期时间。
-//! 默认忽略，由 scripts/dev/e2e.ps1 运行。
+//! 默认忽略，由 npm run e2e 运行。
 //!
 //! 回复码（-2 / -1 / 0 / 1 / 2）、`HSETEX` 与脚本两条写法、能力降级与 ACL 拒绝的形状，
 //! 都只能对着真实服务端验证。见 doc/backend/ipc-contract.md「Hash 字段 TTL」。
@@ -29,7 +29,7 @@ const FIELD_TTL_SERVERS: [&str; 3] = ["TEST_REDIS_PORT", "TEST_REDIS_8_PORT", "T
 
 fn config(port_var: &str) -> ConnectionConfig {
     let port = std::env::var(port_var)
-        .unwrap_or_else(|_| panic!("{port_var} is required (run scripts/dev/e2e.ps1)"))
+        .unwrap_or_else(|_| panic!("{port_var} is required (run npm run e2e)"))
         .parse()
         .unwrap();
     ConnectionConfig {
@@ -175,7 +175,7 @@ fn fields(names: &[&str]) -> Vec<String> {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn hash_pages_carry_field_ttls() {
     // gzip 魔数：非 UTF-8 的字段名，HTTL 必须按原始字节发，而不是按展示的十六进制
     const BINARY: &[u8] = &[0x1f, 0x8b, 0x08];
@@ -225,7 +225,7 @@ async fn hash_pages_carry_field_ttls() {
 /// 没有字段 TTL 的服务端：分页照旧，ttl 一律没有；设置类操作被 require 拒绝，什么都不写。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn servers_without_field_ttl_refuse_field_ttl_operations() {
     for port_var in ["TEST_REDIS_LEGACY_PORT", "TEST_DRAGONFLY_PORT"] {
         let state = AppState::default();
@@ -288,7 +288,7 @@ async fn servers_without_field_ttl_refuse_field_ttl_operations() {
 /// 同时降级推送，而不是让打开 key 失败。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn an_httl_rejected_by_the_server_degrades_and_the_page_still_loads() {
     let state = AppState::default();
     let events = recording_sink(&state);
@@ -321,7 +321,7 @@ async fn an_httl_rejected_by_the_server_degrades_and_the_page_still_loads() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn field_ttls_are_set_and_removed_with_per_field_outcomes() {
     use HashFieldTtlOutcome::{Applied, ConditionNotMet, Missing, NoTtl};
     for port_var in FIELD_TTL_SERVERS {
@@ -446,7 +446,7 @@ async fn field_ttls_are_set_and_removed_with_per_field_outcomes() {
 /// 一次超过一块（1000 个字段）：分块发出，结局按请求顺序拼回来。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn many_fields_are_sent_in_chunks_and_outcomes_keep_their_order() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_PORT").await;
@@ -549,7 +549,7 @@ async fn assert_new_field_gets_its_ttl(state: &AppState, id: &str, label: &str) 
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn a_new_field_with_ttl_goes_through_hsetex_or_the_script() {
     // (端口, 强行关掉 HSETEX, 应走的命令)
     let cases = [
@@ -587,7 +587,7 @@ async fn a_new_field_with_ttl_goes_through_hsetex_or_the_script() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn a_new_field_with_ttl_is_refused_without_hsetex_or_scripting() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_PORT").await;
@@ -668,7 +668,7 @@ async fn with_acl_user<T>(
 /// ACL 禁了 HTTL 的用户：分页照常返回、ttl 为空；这是权限不是能力，不降级。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn a_denied_httl_leaves_the_page_without_ttls() {
     let ((entries, after), _) = with_acl_user("-httl", "a 1 b 2", async |state, id, key| {
         let entries = page(state, id, key).await;
@@ -698,7 +698,7 @@ async fn a_denied_httl_leaves_the_page_without_ttls() {
 /// 脚本在 HSET 之前就查出权限不够，什么都不写 —— 不能留下一个永久字段。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn a_denied_hexpire_is_a_permission_error_and_writes_nothing() {
     let ((set, created), fields) =
         with_acl_user("-hexpire -hexpireat", "a 1 b 2", async |state, id, key| {

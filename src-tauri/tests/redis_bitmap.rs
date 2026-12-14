@@ -1,5 +1,5 @@
 //! 位图模式的端到端测试：窗口读取、`SETBIT`、分块 `BITPOS` / `BITCOUNT`。
-//! 默认忽略，由 scripts/dev/e2e.ps1 运行。
+//! 默认忽略，由 npm run e2e 运行。
 //!
 //! 单元测试只看得到发出去的范围；位序（字节内 offset 0 是最高位）、`BITPOS` 找 0 时
 //! 显式 `end` 的返回值、越界 `SETBIT` 的补零扩展、集群落点，只能对着真实服务端验证。
@@ -28,7 +28,7 @@ fn required_env(key: &str) -> String {
     std::env::var(key)
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| panic!("{key} is required (run scripts/dev/e2e.ps1)"))
+        .unwrap_or_else(|| panic!("{key} is required (run npm run e2e)"))
 }
 
 fn config(readonly: bool) -> ConnectionConfig {

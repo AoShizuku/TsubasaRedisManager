@@ -261,7 +261,7 @@ Redis 7.4 / Valkey 9 起 Hash 字段可以各有 TTL，覆盖字段值的 `HSET`
    只填有把握的 flavor。功能名进两份词典的 `capabilities.label`（少一项 vue-tsc 报错）；
 3. 在功能入口 `require`、在受保护的命令上 `guard`，界面按 `usable` 置灰；
 4. `tests/redis_capabilities.rs` 补该项在矩阵上的结论。e2e 矩阵（Redis 5 / 6 / 7 / 8 / 集群、Valkey 8 / 9、
-   KeyDB、Dragonfly）由 `scripts/dev/e2e.ps1` 起。
+   KeyDB、Dragonfly）由 `npm run e2e`（`scripts/dev/e2e.mjs`）起。
 
 ## 不做
 

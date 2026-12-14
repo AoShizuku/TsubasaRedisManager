@@ -258,5 +258,5 @@ Hash 查看器的批量设置只作用于勾选的已加载字段（[frontend/tt
   不写进 `connections.json`；只在后端判定密钥链不可用时提供，开启时说明它防不住同一用户的其他进程和备份。
 - **Pub/Sub 发布**：现在只有订阅。
 - **Key 对比 / 分割视图**：比较 JSON、Hash 和不同环境。
-- **e2e 版本矩阵**：缺 Redis 8.x 集群（现有实例以 `scripts/dev/e2e.ps1` 为准）。现有的集群不带模块，
+- **e2e 版本矩阵**：缺 Redis 8.x 集群（现有实例以 `scripts/dev/e2e.mjs` 为准）。现有的集群不带模块，
   所以 JSON 在集群上没有 e2e；它的读写都是单 key 命令（`PipelineTarget::Key`），路由与别的查看器相同。

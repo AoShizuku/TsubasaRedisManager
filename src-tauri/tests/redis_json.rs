@@ -1,4 +1,4 @@
-//! JSON 的端到端测试。默认忽略，由 scripts/dev/e2e.ps1 运行。
+//! JSON 的端到端测试。默认忽略，由 npm run e2e 运行。
 //!
 //! JSON 有四家实现：Redis 8 自带的 RedisJSON、Redis Stack 7.2 的 RedisJSON 2.6、valkey-bundle 的
 //! valkey-json、Dragonfly 内建。它们的 `TYPE` 都回 `ReJSON-RL`，但回复的形状（bulk 还是 simple
@@ -51,7 +51,7 @@ impl Flavor {
         Flavor::Dragonfly,
     ];
 
-    /// e2e.ps1 设的端口环境变量
+    /// e2e.mjs 设的端口环境变量
     fn port_var(self) -> &'static str {
         match self {
             Flavor::Redis8 => "TEST_REDIS_8_PORT",
@@ -84,7 +84,7 @@ impl Server {
     ) -> Result<Self, String> {
         let port_var = flavor.port_var();
         let port = std::env::var(port_var)
-            .unwrap_or_else(|_| panic!("{port_var} is required (run scripts/dev/e2e.ps1)"))
+            .unwrap_or_else(|_| panic!("{port_var} is required (run npm run e2e)"))
             .parse()
             .unwrap();
         let config = ConnectionConfig {
@@ -148,7 +148,7 @@ impl Server {
     }
 }
 
-/// 四家依次打开可写会话。缺端口环境变量直接失败：跑 e2e.ps1。
+/// 四家依次打开可写会话。缺端口环境变量直接失败：跑 npm run e2e。
 async fn open_servers() -> Vec<Server> {
     let mut servers = Vec::new();
     for flavor in Flavor::ALL {
@@ -323,7 +323,7 @@ async fn meta_and_scans(server: &Server, prefix: &str) -> Result<(), String> {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn json_keys_are_identified_with_their_root_kind_and_size() {
     let mut failures = Vec::new();
     for server in open_servers().await {
@@ -381,7 +381,7 @@ async fn readonly_cli(writer: &Server, reader: &Server, key: &str) -> Result<(),
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn readonly_sessions_pass_json_reads_and_block_writes_in_the_cli() {
     let mut failures = Vec::new();
     for flavor in Flavor::ALL {
@@ -657,7 +657,7 @@ async fn field_name_matrix(server: &Server, key: &str) -> Result<(), String> {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn field_names_are_read_correctly_or_reported_unaddressable() {
     let mut failures = Vec::new();
     for server in open_servers().await {
@@ -741,7 +741,7 @@ async fn number_literals(server: &Server, key: &str) -> Result<(), String> {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn number_literals_are_read_verbatim() {
     let mut failures = Vec::new();
     for server in open_servers().await {
@@ -890,7 +890,7 @@ async fn wide_objects(server: &Server, prefix: &str) -> Result<(), String> {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn wide_objects_send_objkeys_only_when_asked() {
     let mut failures = Vec::new();
     for server in open_servers().await {
@@ -1058,7 +1058,7 @@ async fn reader_reads_the_tree(admin: &Server, reader: &Server, key: &str) -> Re
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn a_read_only_acl_user_reads_the_whole_tree() {
     let mut failures = Vec::new();
     for admin in open_servers().await {
@@ -1185,7 +1185,7 @@ async fn array_windows(server: &Server, key: &str) -> Result<(), String> {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn array_windows_follow_the_array() {
     let mut failures = Vec::new();
     for server in open_servers().await {
@@ -1299,7 +1299,7 @@ async fn changes_are_reported(server: &Server, key: &str) -> Result<(), String> 
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn missing_and_changed_nodes_are_reported() {
     let mut failures = Vec::new();
     for server in open_servers().await {
@@ -1420,7 +1420,7 @@ async fn large_and_binary_strings(server: &Server, prefix: &str) -> Result<(), S
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn large_strings_load_on_demand_and_binary_strings_stay_bytes() {
     let mut failures = Vec::new();
     for server in open_servers().await {
@@ -1554,7 +1554,7 @@ async fn root_writes(server: &Server, prefix: &str) -> Result<(), String> {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn root_write_back_keeps_the_ttl_and_refuses_a_key_that_is_no_longer_json() {
     let mut failures = Vec::new();
     for server in open_servers().await {
@@ -1676,7 +1676,7 @@ async fn path_writes(server: &Server, key: &str) -> Result<(), String> {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn path_writes_keep_the_ttl_and_explain_what_was_not_written() {
     let mut failures = Vec::new();
     for server in open_servers().await {
@@ -1736,7 +1736,7 @@ async fn text_round_trips(server: &Server, key: &str) -> Result<(), String> {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn text_round_trips_keep_number_literals() {
     let mut failures = Vec::new();
     for server in open_servers().await {
@@ -1801,7 +1801,7 @@ async fn edits_through_the_parent(server: &Server, key: &str) -> Result<(), Stri
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn fields_that_paths_cannot_reach_are_edited_through_the_parent_text() {
     let mut failures = Vec::new();
     for server in open_servers().await {
@@ -1891,7 +1891,7 @@ async fn invalid_text(server: &Server, key: &str) -> Result<(), String> {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn invalid_text_is_rejected_before_anything_is_sent() {
     let mut failures = Vec::new();
     for server in open_servers().await {
@@ -2004,7 +2004,7 @@ async fn budgets_and_text_size(server: &Server, prefix: &str) -> Result<(), Stri
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn text_budgets_and_the_text_size_limit() {
     let mut failures = Vec::new();
     for server in open_servers().await {
@@ -2115,7 +2115,7 @@ async fn field_name_writes(server: &Server, key: &str) -> Result<(), String> {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn field_names_are_written_to_the_right_field_or_refused() {
     let mut failures = Vec::new();
     for server in open_servers().await {
@@ -2202,7 +2202,7 @@ async fn tree_writes(server: &Server, key: &str) -> Result<(), String> {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn tree_writes_keep_the_ttl_and_number_literals() {
     let mut failures = Vec::new();
     for server in open_servers().await {
@@ -2396,7 +2396,7 @@ async fn tree_write_failures(server: &Server, reader: &Server, key: &str) -> Res
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn tree_writes_that_do_not_land_are_explained() {
     let mut failures = Vec::new();
     for flavor in Flavor::ALL {
@@ -2506,7 +2506,7 @@ async fn field_name_deletes_and_adds(server: &Server, key: &str) -> Result<(), S
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn field_names_are_deleted_and_added_at_the_right_field_or_refused() {
     let mut failures = Vec::new();
     for server in open_servers().await {
@@ -2624,7 +2624,7 @@ async fn queries(server: &Server, reader: &Server, prefix: &str) -> Result<(), S
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn queries_return_the_server_text() {
     let mut failures = Vec::new();
     for flavor in Flavor::ALL {

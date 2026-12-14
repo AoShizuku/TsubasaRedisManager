@@ -11,8 +11,8 @@ npm run build        # vue-tsc -b && vite build，类型错误会让构建失败
 npm run check        # 文案检查 + build + vitest + clippy + cargo test（不需要 Redis）
 cargo test --manifest-path src-tauri/Cargo.toml
 
-./scripts/dev/e2e.ps1        # 起本地 Redis（单机 + 集群）跑 e2e，跑完保留环境
-./scripts/dev/e2e.ps1 -Down  # 拆掉
+npm run e2e            # 起本地 Redis（单机 + 集群）跑 e2e，跑完保留环境
+npm run e2e -- --down  # 拆掉
 ```
 
 ## e2e
@@ -21,17 +21,23 @@ e2e 测试默认 `#[ignore]`，`npm run check` 必须在没有 Redis 的机器�
 单元测试喂的是手工构造的 `redis::Value`，而真正会出错的是真实服务端回什么形状：
 分页端点、集群路由、字节保真。改动 `services/values.rs`（含 `values/`）或连接层之后跑一次 e2e。
 
-`e2e.ps1` 除了 Redis 7 单机、集群、带密码实例与 Redis 6，还起一组能力矩阵：Redis 5 / 8、Valkey 8 / 9、
-KeyDB、Dragonfly（端口与镜像以脚本里的 `$Matrix` 为准），供 `tests/redis_capabilities.rs` 与
+`npm run e2e`（`scripts/dev/e2e.mjs`）除了 Redis 7 单机、集群、带密码实例与 Redis 6，还起一组能力矩阵：Redis 5 / 8、Valkey 8 / 9、
+KeyDB、Dragonfly（端口与镜像以脚本里的 `MATRIX` 为准），供 `tests/redis_capabilities.rs` 与
 `tests/redis_hash_save.rs`（Hash 字段 TTL 在各实现上的保存路径）用。
 身份字段与能力结论只能对着真实服务端定，见 [backend/capabilities](backend/capabilities.md)。
 JSON 的四家实现也在这个矩阵里：Redis 8（自带模块）、Redis Stack 7.2、valkey-bundle、Dragonfly，供 `tests/redis_json.rs` 用
 （端口变量 `TEST_REDIS_8_PORT`、`TEST_REDIS_STACK_PORT`、`TEST_VALKEY_BUNDLE_PORT`、`TEST_DRAGONFLY_PORT`）。
-Stack 与 valkey-bundle 的模块由镜像的入口脚本加载，所以它们的条目不传启动参数（`Args`），关持久化走镜像认的环境变量（`Env`）：
+Stack 与 valkey-bundle 的模块由镜像的入口脚本加载，所以它们的条目不传启动参数（`args`），关持久化走镜像认的环境变量（`env`）：
 换掉启动命令，模块就没了。
 其中的 Redis 5 也是老语法的基线：`tests/redis_stream_write.rs` 与 `tests/redis_stream_groups.rs` 凡是两个版本都该成立的用例在 Redis 7 与
 Redis 5 上各跑一次——只在新版本上测，会把只有新版本才认的语法（如 `XTRIM MAXLEN = N`）当成通用的放出去。
 ACL 场景的用户由测试自己用 `ACL SETUSER … reset` 建、用完删。
+
+脚本是 Node 写的，三个平台共用这一份：Node 本来就是开发前提，不另写 PowerShell 或 bash 版，否则实例矩阵、
+测试清单、环境变量要几处同步。容器一律只绑 `127.0.0.1`；集群是一个容器里跑 6 个节点（`scripts/dev/redis-cluster.sh`，
+理由见它的头部注释），脚本挂进容器执行，所以它钉成 LF（见「CI 与发布」末条）。
+先拆旧环境再起新的，用 `docker exec` 轮询每个实例就绪（不靠 sleep 猜），失败的测试二进制汇总后以非零退出；
+跑完环境留着，`npm run e2e -- --down` 才拆。
 
 ## 测试分层与夹具
 
@@ -39,7 +45,7 @@ ACL 场景的用户由测试自己用 `ACL SETUSER … reset` 建、用完删。
 |---|---|---|
 | 前端单元测试 | `npm test`（`vitest run`），`*.test.ts` 与被测模块同目录；`src/vitest.setup.ts` 把界面语言固定为中文 | 纯函数与 store：codec 解析器、解码链、key 路径、CLI 行编辑、会话 / 任务 / 克隆 store、词典完整性 |
 | Rust 单元测试 | `cargo test`，`#[cfg(test)]` 模块 | 命令拼装、形状转换、任务逻辑，喂手工构造的 `redis::Value` |
-| e2e | `./scripts/dev/e2e.ps1`，`src-tauri/tests/` 里 `#[ignore]` 的用例 | 真实服务端的形状，见上一节 |
+| e2e | `npm run e2e`，`src-tauri/tests/` 里 `#[ignore]` 的用例 | 真实服务端的形状，见上一节 |
 
 `npm run check` 跑前两层。codec 解析器是纯函数、纯字节，PHP 的字节长度语义、protobuf 的 varint 这类东西
 **不测必错**，所以前端测试是必需的而不是可选的。
@@ -87,7 +93,7 @@ ACL 场景的用户由测试自己用 `ACL SETUSER … reset` 建、用完删。
   1. 在 develop 上做 release 提交：按 `Unreleased` 内容定版本号（有新功能升 minor，只有修复升 patch），
      三处版本号一起改；`CHANGELOG.md` 的 `Unreleased` 条目归入 `## [X.Y.Z] - YYYY-MM-DD`，其上留一个空的
      `## [Unreleased]`；
-  2. 对该提交跑 `npm run check`、`npm test` 与全量 `./scripts/dev/e2e.ps1`；
+  2. 对该提交跑 `npm run check`、`npm test` 与全量 `npm run e2e`；
   3. main 快进到该提交，在 main 上打 `v<版本>` tag，推送 develop、main 与 tag。
 - `.gitattributes` 把会被 Linux 的 sh / bash 执行的文件钉成 LF：工作流的 `run:` 块混进 CR，bash 报
   `$'\r': command not found`；`scripts/dev/*.sh` 挂进容器跑，CRLF 时 sh 报 `set: illegal option -`。

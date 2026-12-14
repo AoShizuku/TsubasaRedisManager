@@ -1,4 +1,4 @@
-//! Stream 写路径（XADD / XDEL / XTRIM）与字段级重取的端到端测试。默认忽略，由 scripts/dev/e2e.ps1 运行。
+//! Stream 写路径（XADD / XDEL / XTRIM）与字段级重取的端到端测试。默认忽略，由 npm run e2e 运行。
 //!
 //! 纯函数部分（ID 校验、分块、错误翻译、回复解析）在 `services/values/stream_write.rs` 有单元测试；
 //! 这里验的是只有真实服务端才说得清的事：`last-generated-id` 把已删条目也算进去、
@@ -25,7 +25,7 @@ const SERVERS: [&str; 2] = ["TEST_REDIS_PORT", "TEST_REDIS_5_PORT"];
 
 fn config(port_var: &str) -> ConnectionConfig {
     let port = std::env::var(port_var)
-        .unwrap_or_else(|_| panic!("{port_var} is required (run scripts/dev/e2e.ps1)"))
+        .unwrap_or_else(|_| panic!("{port_var} is required (run npm run e2e)"))
         .parse()
         .unwrap();
     ConnectionConfig {
@@ -104,7 +104,7 @@ fn refused_args(
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn refetch_by_index_reaches_the_second_duplicate_field_and_never_returns_empty() {
     for server in SERVERS {
         let state = AppState::default();
@@ -158,7 +158,7 @@ async fn refetch_by_index_reaches_the_second_duplicate_field_and_never_returns_e
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn explicit_ids_must_exceed_the_last_generated_id_including_deleted_entries() {
     for server in SERVERS {
         let state = AppState::default();
@@ -215,7 +215,7 @@ async fn explicit_ids_must_exceed_the_last_generated_id_including_deleted_entrie
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn xdel_counts_only_entries_that_were_actually_deleted() {
     for server in SERVERS {
         let state = AppState::default();
@@ -258,7 +258,7 @@ async fn xdel_counts_only_entries_that_were_actually_deleted() {
 /// 分块之后每一块的计数都要累加上，而不是只回最后一块。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn xdel_sums_the_counts_of_every_chunk() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_PORT").await;
@@ -294,7 +294,7 @@ async fn xdel_sums_the_counts_of_every_chunk() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn exact_maxlen_deletes_exactly_what_the_estimate_says() {
     for server in SERVERS {
         let state = AppState::default();
@@ -358,7 +358,7 @@ async fn exact_maxlen_deletes_exactly_what_the_estimate_says() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn minid_is_unsupported_on_redis_5_and_trims_by_time_on_redis_7() {
     let one = [field(b"f", b"v")];
 
@@ -482,7 +482,7 @@ async fn minid_is_unsupported_on_redis_5_and_trims_by_time_on_redis_7() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn emptying_a_stream_keeps_the_key_as_a_stream() {
     for server in SERVERS {
         let state = AppState::default();

@@ -1,7 +1,7 @@
 //! Stream 消费组与 PEL 的端到端测试：读取（XINFO GROUPS / CONSUMERS、XPENDING 汇总与明细）、
 //! 确认与认领（XACK、XCLAIM … JUSTID）、组管理（XGROUP CREATE / DESTROY / SETID / DELCONSUMER）
 //! 恢复（XAUTOCLAIM … JUSTID、XNACK），以及带引用策略的删除（XACKDEL、XDELEX、XTRIM 的 KEEPREF / DELREF / ACKED）。
-//! 默认忽略，由 scripts/dev/e2e.ps1 运行。
+//! 默认忽略，由 npm run e2e 运行。
 //!
 //! 纯函数部分（回复解析、命令拼装、开区间换算、分块）在 `services/values/stream_groups.rs` 与 `stream_pel.rs` 有单元测试；
 //! 这里验的是只有真实服务端才说得清的事：各版本 XINFO 多出哪些字段、空 PEL 的汇总形状、
@@ -38,7 +38,7 @@ const SERVERS: [&str; 2] = ["TEST_REDIS_PORT", "TEST_REDIS_5_PORT"];
 
 fn port(port_var: &str) -> u16 {
     std::env::var(port_var)
-        .unwrap_or_else(|_| panic!("{port_var} is required (run scripts/dev/e2e.ps1)"))
+        .unwrap_or_else(|_| panic!("{port_var} is required (run npm run e2e)"))
         .parse()
         .unwrap()
 }
@@ -152,7 +152,7 @@ async fn seed(state: &AppState, conn: &str, key: &str) {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn groups_consumers_and_the_pel_summary_have_the_documented_shapes() {
     for server in SERVERS {
         let state = AppState::default();
@@ -236,7 +236,7 @@ async fn groups_consumers_and_the_pel_summary_have_the_documented_shapes() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn pel_pages_resume_exclusively_and_filter_by_consumer() {
     for server in SERVERS {
         let state = AppState::default();
@@ -317,7 +317,7 @@ async fn pel_pages_resume_exclusively_and_filter_by_consumer() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn a_vanished_group_or_key_is_reported_as_such() {
     for server in SERVERS {
         let state = AppState::default();
@@ -368,7 +368,7 @@ async fn a_vanished_group_or_key_is_reported_as_such() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn non_utf8_group_and_consumer_names_round_trip_as_bytes() {
     const GROUP: &[u8] = &[0xff, 0x00, b'g'];
     const CONSUMER: &[u8] = &[0x1f, 0x8b, 0x08];
@@ -466,7 +466,7 @@ async fn non_utf8_group_and_consumer_names_round_trip_as_bytes() {
 /// 最小闲置在后端筛：不依赖 6.2 的 `IDLE`，Redis 5 上照样能用。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn idle_filters_on_every_version() {
     for server in SERVERS {
         let state = AppState::default();
@@ -537,7 +537,7 @@ async fn idle_filters_on_every_version() {
 /// 页可能是空的，「没读完」只看 `next`。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn a_sparse_idle_filter_stops_at_the_scan_limit_and_resumes_from_next() {
     const TOTAL: usize = 10_050;
     let state = AppState::default();
@@ -608,7 +608,7 @@ async fn a_sparse_idle_filter_stops_at_the_scan_limit_and_resumes_from_next() {
 /// （它拿「现在 − 最后投递时间」比，释放把最后投递时间置成了 0）。XNACK 是 Redis 8.8 加的。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn released_entries_pass_any_idle_filter_like_the_server_does() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_8_PORT").await;
@@ -654,7 +654,7 @@ async fn released_entries_pass_any_idle_filter_like_the_server_does() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn a_readonly_session_reads_groups_and_the_pel() {
     let writer = AppState::default();
     let opened = open(&writer, "TEST_REDIS_PORT").await;
@@ -734,7 +734,7 @@ fn id_list(ids: &[&str]) -> Vec<String> {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn ack_counts_only_what_left_the_pel() {
     for server in SERVERS {
         let state = AppState::default();
@@ -793,7 +793,7 @@ async fn ack_counts_only_what_left_the_pel() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn claim_moves_ownership_without_counting_a_delivery() {
     for server in SERVERS {
         let state = AppState::default();
@@ -923,7 +923,7 @@ async fn claim_moves_ownership_without_counting_a_delivery() {
 /// 5 / 6 不建。界面重读消费者列表，不替服务端假设。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn claiming_nothing_creates_the_consumer_only_on_newer_servers() {
     for server in SERVERS {
         let redis5 = server == "TEST_REDIS_5_PORT";
@@ -962,7 +962,7 @@ async fn claiming_nothing_creates_the_consumer_only_on_newer_servers() {
 /// Redis 5 照常认领（JUSTID 回出它的 ID），引用留在 PEL 里。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn claiming_a_deleted_entry_differs_by_version() {
     for server in SERVERS {
         let redis5 = server == "TEST_REDIS_5_PORT";
@@ -1010,7 +1010,7 @@ async fn claiming_a_deleted_entry_differs_by_version() {
 /// 过千条分块发：各块的结果拼起来是完整的，顺序与请求一致。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn acks_and_claims_add_up_across_chunks() {
     for server in SERVERS {
         let state = AppState::default();
@@ -1065,7 +1065,7 @@ async fn acks_and_claims_add_up_across_chunks() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn a_readonly_session_can_neither_ack_nor_claim() {
     let writer = AppState::default();
     let opened = open(&writer, "TEST_REDIS_PORT").await;
@@ -1109,7 +1109,7 @@ async fn a_readonly_session_can_neither_ack_nor_claim() {
 /// 目标消费者名与组名按字节发：非 UTF-8 的名字认领后原样出现在消费者列表与 PEL 里。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn claims_and_acks_take_non_utf8_names_as_bytes() {
     const GROUP: &[u8] = &[0xff, 0x00, b'g'];
     const CONSUMER: &[u8] = &[0x1f, 0x8b, 0x08];
@@ -1222,7 +1222,7 @@ fn last_delivered(groups: &[StreamGroup], name: &str) -> String {
 /// 指定 ID 从它之后开始。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn a_new_group_receives_what_its_start_position_says() {
     for server in SERVERS {
         let state = AppState::default();
@@ -1300,7 +1300,7 @@ async fn a_new_group_receives_what_its_start_position_says() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn destroying_a_group_drops_it_with_its_pel() {
     for server in SERVERS {
         let state = AppState::default();
@@ -1335,7 +1335,7 @@ async fn destroying_a_group_drops_it_with_its_pel() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn moving_the_read_position_redelivers_or_skips_without_touching_the_pel() {
     for server in SERVERS {
         let state = AppState::default();
@@ -1435,7 +1435,7 @@ async fn moving_the_read_position_redelivers_or_skips_without_touching_the_pel()
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn deleting_a_consumer_erases_what_it_held_from_the_pel() {
     for server in SERVERS {
         let state = AppState::default();
@@ -1487,7 +1487,7 @@ async fn deleting_a_consumer_erases_what_it_held_from_the_pel() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn a_readonly_session_cannot_manage_groups() {
     let writer = AppState::default();
     let opened = open(&writer, "TEST_REDIS_PORT").await;
@@ -1532,7 +1532,7 @@ async fn a_readonly_session_cannot_manage_groups() {
 /// 组名与消费者名按字节发：非 UTF-8 的名字能建、能设位置、能删消费者、能删组。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn group_management_takes_non_utf8_names_as_bytes() {
     const GROUP: &[u8] = &[0xff, 0x00, b'g'];
     const CONSUMER: &[u8] = &[0x1f, 0x8b, 0x08];
@@ -1627,7 +1627,7 @@ async fn session_capability(state: &AppState, conn: &str, id: CapabilityId) -> C
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn autoclaim_stops_at_the_limit_and_resumes_from_next() {
     for server in AUTOCLAIM_SERVERS {
         let state = AppState::default();
@@ -1727,7 +1727,7 @@ async fn autoclaim_stops_at_the_limit_and_resumes_from_next() {
 /// 过百条要发多轮：每轮 COUNT 100，最后一轮取剩余量，认领数恰好停在 limit。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn autoclaim_spans_rounds_and_takes_exactly_the_limit() {
     for server in AUTOCLAIM_SERVERS {
         let state = AppState::default();
@@ -1795,7 +1795,7 @@ async fn autoclaim_spans_rounds_and_takes_exactly_the_limit() {
 /// 判断错了（强行判成可用）时服务端报 unknown command，本次按能力不足报告并在会话内降级。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn autoclaim_is_refused_on_redis_5_and_a_wrong_guess_degrades() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_5_PORT").await;
@@ -1847,7 +1847,7 @@ const FATAL_DELIVERIES: u64 = i64::MAX as u64;
 /// XNACK 是 Redis 8.8 加的，只在 Redis 8 上跑。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn nack_releases_holders_and_sets_deliveries_by_mode() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_8_PORT").await;
@@ -2012,7 +2012,7 @@ async fn nack_releases_holders_and_sets_deliveries_by_mode() {
 /// 同一个 ID 写几次，服务端就释放几次（SILENT 每次减一）、认领回复里就列几次；后端去重，只算一次。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn duplicate_ids_are_released_and_claimed_once() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_8_PORT").await;
@@ -2061,7 +2061,7 @@ async fn duplicate_ids_are_released_and_claimed_once() {
 /// Redis 7 没有 XNACK：入口守卫拦下；强行判成可用时服务端报 unknown command，降级。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn nack_is_refused_without_xnack_and_a_wrong_guess_degrades() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_PORT").await;
@@ -2118,7 +2118,7 @@ async fn nack_is_refused_without_xnack_and_a_wrong_guess_degrades() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn a_readonly_session_can_neither_autoclaim_nor_nack() {
     let writer = AppState::default();
     let opened = open(&writer, "TEST_REDIS_8_PORT").await;
@@ -2202,7 +2202,7 @@ async fn xlen(state: &AppState, conn: &str, key: &str) -> i64 {
 /// XACKDEL：先在这个组里确认，再按策略决定删不删条目、动不动别的组的 PEL。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn ack_delete_policies_decide_what_happens_to_other_groups() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_8_PORT").await;
@@ -2338,7 +2338,7 @@ async fn ack_delete_policies_decide_what_happens_to_other_groups() {
 /// XDELEX：不经过某个组，按策略删条目；过千条分块，结局按请求的顺序拼起来。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn delete_ex_policies_and_a_stream_without_groups() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_8_PORT").await;
@@ -2447,7 +2447,7 @@ async fn delete_ex_policies_and_a_stream_without_groups() {
 /// XTRIM 带策略：删除数只算真正删掉的，`acked` 在第一条还有引用的条目处停住。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn trim_with_a_policy_counts_only_what_it_deleted() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_8_PORT").await;
@@ -2558,7 +2558,7 @@ async fn trim_with_a_policy_counts_only_what_it_deleted() {
 /// 强行判成可用时 XACKDEL / XDELEX 报 unknown command、XTRIM 报 syntax error，都按能力不足报告并降级。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn ref_policies_are_refused_on_redis_7_and_a_wrong_guess_degrades() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_PORT").await;
@@ -2695,7 +2695,7 @@ async fn ref_policies_are_refused_on_redis_7_and_a_wrong_guess_degrades() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn a_readonly_session_can_neither_ack_delete_nor_delete_by_policy() {
     let writer = AppState::default();
     let opened = open(&writer, "TEST_REDIS_8_PORT").await;

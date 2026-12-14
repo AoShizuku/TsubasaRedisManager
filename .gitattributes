@@ -6,6 +6,6 @@
 .github/workflows/*.yml text eol=lf
 .github/actions/**/*.yml text eol=lf
 
-# 挂进 Linux 容器跑的脚本（e2e.ps1 把 redis-cluster.sh 挂成 /init.sh）：
+# 挂进 Linux 容器跑的脚本（e2e.mjs 把 redis-cluster.sh 挂成 /init.sh）：
 # 检出成 CRLF 时容器里的 sh 报 `set: illegal option -`，集群起不来。
 scripts/dev/*.sh text eol=lf

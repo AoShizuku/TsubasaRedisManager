@@ -28,7 +28,7 @@ npm run tauri:dev
 
 - PR 前请确保 `npm run check` 全绿（前端构建与类型检查、vitest、rustfmt、clippy、cargo test），
   它不需要 Redis。CI 跑的就是这一套。
-- 改动 `src-tauri/src/services/values.rs` 或连接层后，请在本地跑一次 e2e（`./scripts/dev/e2e.ps1`，需要 Docker）。
+- 改动 `src-tauri/src/services/values.rs` 或连接层后，请在本地跑一次 e2e（`npm run e2e`，需要 Docker）。
   e2e 用例默认 `#[ignore]`，不要去掉。
 - 集群相关的改动单机测不出来，请说明你在什么拓扑上验证过。
 - 增删或升级运行时依赖后运行 `node scripts/dev/gen-notices.mjs`，随依赖改动一起提交。

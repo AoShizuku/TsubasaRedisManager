@@ -38,7 +38,7 @@ const DB: i64 = 8;
 const DEADLINE: Duration = Duration::from_secs(20);
 
 fn env(key: &str) -> String {
-    std::env::var(key).unwrap_or_else(|_| panic!("{key} is required (run scripts/dev/e2e.ps1)"))
+    std::env::var(key).unwrap_or_else(|_| panic!("{key} is required (run npm run e2e)"))
 }
 
 fn config(readonly: bool) -> ConnectionConfig {

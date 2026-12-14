@@ -1,4 +1,4 @@
-//! Hash 字段保存与改名的端到端测试：覆盖字段值不能顺手清掉字段 TTL。默认忽略，由 scripts/dev/e2e.ps1 运行。
+//! Hash 字段保存与改名的端到端测试：覆盖字段值不能顺手清掉字段 TTL。默认忽略，由 npm run e2e 运行。
 //!
 //! 覆盖字段值的 `HSET` 会清掉该字段的 TTL（Redis 7.4+ / Valkey 9 / Dragonfly 实测），
 //! 所以保存按能力走 `HSETEX … KEEPTTL` 或脚本，见 doc/backend/capabilities.md「Hash 保存」。
@@ -22,7 +22,7 @@ use tsubasa_redis_manager_lib::state::AppState;
 
 fn config(port_var: &str) -> ConnectionConfig {
     let port = std::env::var(port_var)
-        .unwrap_or_else(|_| panic!("{port_var} is required (run scripts/dev/e2e.ps1)"))
+        .unwrap_or_else(|_| panic!("{port_var} is required (run npm run e2e)"))
         .parse()
         .unwrap();
     ConnectionConfig {
@@ -192,7 +192,7 @@ async fn assert_rename_replaces_the_field_and_keeps_the_key_ttl(state: &AppState
 /// Redis 7.4：有字段 TTL、没有 HSETEX —— 保存与改名都走脚本。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn redis_7_4_keeps_field_ttl_through_the_script() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_PORT").await;
@@ -213,7 +213,7 @@ async fn redis_7_4_keeps_field_ttl_through_the_script() {
 /// Redis 8 与 Valkey 9：保存走 HSETEX KEEPTTL，改名走脚本。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn redis_8_and_valkey_9_keep_field_ttl_through_hsetex() {
     for port_var in ["TEST_REDIS_8_PORT", "TEST_VALKEY_9_PORT"] {
         let state = AppState::default();
@@ -234,7 +234,7 @@ async fn redis_8_and_valkey_9_keep_field_ttl_through_hsetex() {
 /// 保存靠 HSETEX（未知时照常尝试），改名靠脚本里的 HTTL + HEXPIRE 退路（缺 HPEXPIREAT）。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn dragonfly_keeps_field_ttl_through_hsetex_and_the_script_fallback() {
     let state = AppState::default();
     let opened = open(&state, "TEST_DRAGONFLY_PORT").await;
@@ -250,7 +250,7 @@ async fn dragonfly_keeps_field_ttl_through_hsetex_and_the_script_fallback() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn servers_without_field_ttl_save_and_rename_as_before() {
     for port_var in [
         "TEST_REDIS_5_PORT",
@@ -286,7 +286,7 @@ async fn servers_without_field_ttl_save_and_rename_as_before() {
 /// 而不是把「不认识这条命令」当成失败。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn an_unknown_field_ttl_on_an_old_server_writes_through_the_script() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_LEGACY_PORT").await;
@@ -307,7 +307,7 @@ async fn an_unknown_field_ttl_on_an_old_server_writes_through_the_script() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn redis_7_4_refuses_when_scripting_is_unusable() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_PORT").await;
@@ -351,7 +351,7 @@ async fn redis_7_4_refuses_when_scripting_is_unusable() {
 /// 下一次保存走脚本，字段 TTL 照样保留。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn an_hsetex_rejected_by_the_server_degrades_without_retrying() {
     let state = AppState::default();
     let events = recording_sink(&state);
@@ -396,7 +396,7 @@ async fn an_hsetex_rejected_by_the_server_degrades_without_retrying() {
 /// 不能当成「服务端没有字段 TTL」照样 HSET —— 那就是静默清掉 TTL。
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn a_denied_hpexpiretime_is_a_permission_error_not_a_silent_hset() {
     let user = "hashsave-nottl";
     let admin_state = AppState::default();

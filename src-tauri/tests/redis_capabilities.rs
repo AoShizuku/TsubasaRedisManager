@@ -1,4 +1,4 @@
-//! 服务端身份与能力探测的端到端矩阵。默认忽略，由 scripts/dev/e2e.ps1 运行。
+//! 服务端身份与能力探测的端到端矩阵。默认忽略，由 npm run e2e 运行。
 //!
 //! 身份字段与能力结论只能对着真实服务端定：Valkey 的 `redis_version` 是兼容声明、
 //! KeyDB 只靠一行 `features` 认出来、Dragonfly 的版本号带 `df-v` 前缀 —— 这些都是在
@@ -26,7 +26,7 @@ use tsubasa_redis_manager_lib::state::AppState;
 
 fn port(var: &str) -> u16 {
     std::env::var(var)
-        .unwrap_or_else(|_| panic!("{var} is required (run scripts/dev/e2e.ps1)"))
+        .unwrap_or_else(|_| panic!("{var} is required (run npm run e2e)"))
         .parse()
         .unwrap()
 }
@@ -187,7 +187,7 @@ async fn force_capability(state: &AppState, id: &str, which: CapabilityId, to: C
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn redis_7_baseline_is_supported_except_hsetex() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_PORT").await;
@@ -202,7 +202,7 @@ async fn redis_7_baseline_is_supported_except_hsetex() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn redis_cluster_probes_one_node_like_a_standalone_redis_7() {
     let state = AppState::default();
     let mut cluster = config("PHASE2_CLUSTER_PORT");
@@ -218,7 +218,7 @@ async fn redis_cluster_probes_one_node_like_a_standalone_redis_7() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn redis_8_is_fully_supported() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_8_PORT").await;
@@ -240,7 +240,7 @@ async fn redis_8_is_fully_supported() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn valkey_is_judged_by_its_own_version() {
     for (port_var, major) in [("TEST_VALKEY_8_PORT", "8."), ("TEST_VALKEY_9_PORT", "9.")] {
         let state = AppState::default();
@@ -281,7 +281,7 @@ async fn valkey_is_judged_by_its_own_version() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn keydb_is_recognised_and_unregistered_arguments_stay_unknown() {
     let state = AppState::default();
     let opened = open(&state, "TEST_KEYDB_PORT").await;
@@ -317,7 +317,7 @@ async fn keydb_is_recognised_and_unregistered_arguments_stay_unknown() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn dragonfly_is_recognised_by_its_own_version_field() {
     let state = AppState::default();
     let opened = open(&state, "TEST_DRAGONFLY_PORT").await;
@@ -369,7 +369,7 @@ async fn dragonfly_is_recognised_by_its_own_version_field() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn redis_5_saves_through_the_script_and_keeps_the_ttl() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_5_PORT").await;
@@ -426,7 +426,7 @@ async fn redis_5_saves_through_the_script_and_keeps_the_ttl() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn redis_5_refuses_to_save_when_scripting_is_also_unusable() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_5_PORT").await;
@@ -462,7 +462,7 @@ async fn redis_5_refuses_to_save_when_scripting_is_also_unusable() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn an_unknown_keepttl_rejected_by_the_server_degrades_without_retrying() {
     let state = AppState::default();
     let events = recording_sink(&state);
@@ -507,7 +507,7 @@ async fn an_unknown_keepttl_rejected_by_the_server_degrades_without_retrying() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn redis_6_has_keepttl_but_no_expire_conditions() {
     let state = AppState::default();
     let events = recording_sink(&state);
@@ -598,7 +598,7 @@ async fn drop_acl_user(name: &str) {
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn a_user_denied_command_still_connects_with_command_capabilities_unknown() {
     let (_state, opened) = open_as_acl_user("cap-nocommand", "+@all -command").await;
     drop_acl_user("cap-nocommand").await;
@@ -626,7 +626,7 @@ async fn a_user_denied_command_still_connects_with_command_capabilities_unknown(
 
 #[tokio::test]
 #[serial]
-#[ignore = "requires the e2e.ps1 server matrix"]
+#[ignore = "requires the e2e.mjs server matrix"]
 async fn a_denied_command_is_a_permission_error_not_an_unsupported_one() {
     let (state, opened) = open_as_acl_user("cap-noexpire", "+@all -expire -set").await;
     let outcome = async {

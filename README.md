@@ -44,7 +44,7 @@ npm run tauri:build   # 出安装包
 npm run check         # 前端构建 + 测试 + clippy + cargo test，不需要 Redis
 ```
 
-e2e 需要本地 Docker 起 Redis（单机、集群与能力矩阵），见 [开发手册](doc/development.md)。
+e2e（`npm run e2e`）需要本地 Docker 起 Redis（单机、集群与能力矩阵），见 [开发手册](doc/development.md)。
 
 ## 文档
 

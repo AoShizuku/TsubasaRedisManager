@@ -137,7 +137,14 @@ export function matchShortcut(event: KeyInput, mac: boolean = isMac): AppShortcu
 
 /* ── 文案 ─────────────────────────────────────────────── */
 
-const MOD_ORDER: readonly Modifier[] = ['ctrl', 'primary', 'shift']
+/**
+ * 修饰键的先后。Windows / Linux 沿用 `Ctrl ⇧ P`；macOS 按 Apple 的惯例 ⌃ ⌥ ⇧ ⌘，
+ * 与原生菜单上显示的一致（`⇧⌘P`）。
+ */
+const MOD_ORDER = {
+  other: ['ctrl', 'primary', 'shift'],
+  mac: ['ctrl', 'shift', 'primary'],
+} as const satisfies Record<string, readonly Modifier[]>
 
 const MOD_CAPS = {
   /** 沿用 `Ctrl ⇧ P` 的写法：Ctrl 写字，Shift 用符号 */
@@ -158,11 +165,12 @@ function keyCap(key: string): string {
 
 /**
  * 一个组合的键帽。Windows / Linux 每个键一个（`Ctrl` `⇧` `P`）；
- * macOS 用符号、整个组合一个、不加空格（`⌘⇧P`）。
+ * macOS 用符号、整个组合一个、不加空格（`⇧⌘P`）。
  */
 export function chordCaps(chord: Chord, mac: boolean = isMac): string[] {
-  const names = MOD_CAPS[mac ? 'mac' : 'other']
-  const caps: string[] = MOD_ORDER.filter((mod) => chord.mods?.includes(mod)).map((mod) => names[mod])
+  const platform = mac ? 'mac' : 'other'
+  const names = MOD_CAPS[platform]
+  const caps: string[] = MOD_ORDER[platform].filter((mod) => chord.mods?.includes(mod)).map((mod) => names[mod])
   caps.push(keyCap(chord.key))
   return mac ? [caps.join('')] : caps
 }
@@ -172,7 +180,7 @@ export function shortcutCaps(id: ShortcutId, mac: boolean = isMac): string[] {
   return shortcutChords(id, mac).flatMap((chord) => chordCaps(chord, mac))
 }
 
-/** 菜单项、空闲页、标题栏上的一行文案：第一个组合，键帽之间空一格（`Ctrl ⇧ P` / `⌘⇧P`）。 */
+/** 菜单项、空闲页、标题栏上的一行文案：第一个组合，键帽之间空一格（`Ctrl ⇧ P` / `⇧⌘P`）。 */
 export function shortcutLabel(id: ShortcutId, mac: boolean = isMac): string {
   return chordCaps(shortcutChords(id, mac)[0], mac).join(' ')
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  chordCaps,
   LISTED_SHORTCUTS,
   matchShortcut,
   shortcutCaps,
@@ -28,8 +29,13 @@ describe('快捷键文案', () => {
     expect(shortcutLabel('newKeyBrowser', MAC)).toBe('⌘B')
     expect(shortcutLabel('newCli', MAC)).toBe('⌃`')
     expect(shortcutLabel('closeTab', MAC)).toBe('⌘W')
-    expect(shortcutLabel('commandPalette', MAC)).toBe('⌘⇧P')
+    expect(shortcutLabel('commandPalette', MAC)).toBe('⇧⌘P')
     expect(shortcutLabel('refresh', MAC)).toBe('⌘R')
+  })
+
+  it('macOS 的修饰键按 Apple 的惯例 ⌃ ⇧ ⌘ 排列，与原生菜单一致', () => {
+    expect(chordCaps({ key: 'k', mods: ['primary', 'shift', 'ctrl'] }, MAC)).toEqual(['⌃⇧⌘K'])
+    expect(chordCaps({ key: 'k', mods: ['shift', 'primary'] }, WIN)).toEqual(['Ctrl', '⇧', 'K'])
   })
 
   it('设置页在 Windows / Linux 上与原来的表格逐行一致', () => {

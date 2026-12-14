@@ -2,6 +2,7 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::env;
+use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 #[cfg(unix)]
@@ -311,6 +312,29 @@ async fn execute_prepared(
     })
 }
 
+// ── 可执行文件解析 ─────────────────────────────────────────────────────────
+//
+// 从 `build_process_command` 到 `executable_candidate_names` 这一组函数决定「启动哪个文件、拿什么路径启动」。
+//
+// - **启动用的路径补全成绝对路径，但不解析符号链接**（`launch_path`）。子进程的 argv[0] 就是这个路径，
+//   unix 上有两类常见程序靠它认自己：venv 里的 `bin/python` 是指向系统解释器的符号链接，解释器按启动它的路径
+//   往上找 `pyvenv.cfg` 认出 venv，拿解析后的路径启动就成了系统解释器，venv 里装的 `black` 之类全报
+//   `No module named`；busybox、用符号链接装的 rustup 代理（`cargo -> rustup`）按 argv[0] 分派，解析后都成了
+//   同一个程序。相对路径仍要补全：设了 `current_dir` 之后，`Command` 按哪个目录解析相对的程序路径是平台相关的。
+//   解析到底的路径（`canonical_file`）只拿来检查：文件存在，以及 Windows 上链接的目标也不是批处理
+//   （只看名字的话，指向 `.bat` 的符号链接能绕过拒绝）。
+// - **图形应用的 `PATH` 不是终端里的 `PATH`。** macOS 上从程序坞、访达启动的应用继承的是 launchd 的最小 `PATH`
+//   （`/usr/bin:/bin:/usr/sbin:/sbin`）；Linux 视桌面环境而定，`~/.local/bin`、`~/.cargo/bin` 经常不在图形会话的
+//   `PATH` 里。终端里能跑的命令在应用里可能找不到，所以 `formatter.executable_not_found` 带上平台
+//   （`HOST_PLATFORM`），非 Windows 的句子说明这一点、建议改填绝对路径（给了路径就不查 `PATH`）。
+// - **macOS 在 `PATH` 末尾追加 Homebrew 的目录**（`EXTRA_SEARCH_DIRS`）。放末尾是为了不改变 `PATH` 里已有同名命令的
+//   优先级：只补上原本找不到的，不顶替 `PATH` 里已有的选择。
+// - **unix 上查 `PATH` 看执行位**（`has_execute_permission`）。shell 查 `PATH` 时跳过没有执行权限的同名文件、接着往后找；
+//   不看的话，`PATH` 靠前的目录里一个不可执行的同名文件就会被选中，启动时报 `formatter.spawn_failed`，而同一个命令
+//   在终端里能跑。用户直接给的路径不看执行位：启动失败时系统的原文（Permission denied）比「找不到」更说明问题。
+// - **不在启动时跑登录 shell 读 `PATH`**（`$SHELL -l -c 'echo $PATH'`）。它会执行用户的 rc 文件：慢的 rc 拖慢启动，
+//   有副作用的 rc 每次启动都执行一遍。
+
 fn build_process_command(command: &str, args: &[String], allow_shell: bool) -> AppResult<Command> {
     if allow_shell && args.is_empty() {
         return raw_shell_command(command);
@@ -339,9 +363,10 @@ fn raw_shell_command(command_line: &str) -> AppResult<Command> {
 #[cfg(windows)]
 fn resolve_system_shell() -> AppResult<PathBuf> {
     if let Some(system_directory) = windows_system_directory() {
+        // 系统目录本来就是绝对路径；同 `resolve_executable`，只检查、不拿解析后的路径启动
         let candidate = system_directory.join("cmd.exe");
-        if let Some(path) = canonical_file(&candidate) {
-            return Ok(path);
+        if canonical_file(&candidate).is_some() {
+            return Ok(candidate);
         }
     }
 
@@ -375,25 +400,55 @@ fn windows_system_directory() -> Option<PathBuf> {
     }
 }
 
+/// 启动 `/bin/sh` 本身，不启动它指向的文件：有的发行版上它是指向 bash 的符号链接，
+/// bash 按 argv[0] 是不是 `sh` 决定进不进 POSIX 模式。
 #[cfg(not(windows))]
 fn resolve_system_shell() -> AppResult<PathBuf> {
-    canonical_file("/bin/sh")
+    let shell = Path::new("/bin/sh");
+    canonical_file(shell)
+        .map(|_| shell.to_path_buf())
         .ok_or_else(|| formatter_error(ErrorCode::FormatterShellNotFound, Some("/bin/sh")))
 }
 
+/// 结构化模式下要启动的文件。用户给了路径（绝对路径，或带分隔符的相对路径）就用它，裸命令名按 `PATH` 找。
+/// 返回启动用的路径（`launch_path`），不是解析到底的路径。
 fn resolve_executable(command: &str) -> AppResult<PathBuf> {
     let path = Path::new(command);
     if is_rejected_structured_executable(path) {
         return Err(rejected_batch_file_error(command));
     }
     if path.is_absolute() || contains_path_separator(command) {
-        return canonical_formatter_executable(path)
-            .ok_or_else(|| formatter_error(ErrorCode::FormatterExecutableNotFound, Some(command)));
+        let target = canonical_file(path).ok_or_else(|| executable_not_found(command, "file"))?;
+        if is_rejected_structured_executable(&target) {
+            return Err(rejected_batch_file_error(command));
+        }
+        return launch_path(path).map_err(|error| {
+            formatter_error(ErrorCode::FormatterIoFailed, Some(&error.to_string()))
+        });
     }
 
-    find_executable_in_path(command)
-        .ok_or_else(|| formatter_error(ErrorCode::FormatterExecutableNotFound, Some(command)))
+    let directories = executable_search_dirs(env::var_os("PATH").as_deref(), EXTRA_SEARCH_DIRS);
+    find_executable_in(command, &directories).ok_or_else(|| executable_not_found(command, "path"))
 }
+
+/// `formatter.executable_not_found`。args：`lookup`（`file`：给的路径不是文件；`path`：`PATH` 里没有）、
+/// `platform`（`HOST_PLATFORM`）。detail 是用户填的命令。
+fn executable_not_found(command: &str, lookup: &'static str) -> AppError {
+    AppError::coded(ErrorCode::FormatterExecutableNotFound)
+        .arg("lookup", lookup)
+        .arg("platform", HOST_PLATFORM)
+        .detail(command)
+        .into()
+}
+
+/// `formatter.executable_not_found` 的 `platform`，前端按它出句子。平台由后端判，前端不另做判定。
+/// Linux 以外的 unix 用 Linux 那一句：`PATH` 同样由图形会话决定。
+#[cfg(windows)]
+const HOST_PLATFORM: &str = "windows";
+#[cfg(target_os = "macos")]
+const HOST_PLATFORM: &str = "macos";
+#[cfg(not(any(windows, target_os = "macos")))]
+const HOST_PLATFORM: &str = "linux";
 
 fn rejected_batch_file_error(command: &str) -> AppError {
     formatter_error(ErrorCode::FormatterBatchNeedsShell, Some(command))
@@ -403,6 +458,7 @@ fn contains_path_separator(command: &str) -> bool {
     command.contains('/') || command.contains('\\')
 }
 
+/// 存在性检查：是文件（跟随符号链接），而且能解析到底。返回解析到底的路径，只拿来检查，不拿来启动。
 fn canonical_file<P>(path: P) -> Option<PathBuf>
 where
     P: AsRef<Path>,
@@ -414,17 +470,13 @@ where
     path.canonicalize().ok()
 }
 
-fn canonical_formatter_executable<P>(path: P) -> Option<PathBuf>
-where
-    P: AsRef<Path>,
-{
-    let path = path.as_ref();
-    if is_rejected_structured_executable(path) {
-        return None;
-    }
-    canonical_file(path)
+/// 启动用的路径：补全成绝对路径，不解析符号链接。
+fn launch_path(path: &Path) -> io::Result<PathBuf> {
+    std::path::absolute(path)
 }
 
+/// 结构化模式不启动 Windows 批处理：`.bat` / `.cmd` 的参数转义规则容易被构造成命令注入。
+/// 用户给的名字与链接解析到底的目标都要判。
 #[cfg(windows)]
 fn is_rejected_structured_executable(path: &Path) -> bool {
     path.extension()
@@ -439,25 +491,70 @@ fn is_rejected_structured_executable(_path: &Path) -> bool {
     false
 }
 
-fn find_executable_in_path(command: &str) -> Option<PathBuf> {
-    let path_var = env::var_os("PATH")?;
-    for directory in env::split_paths(&path_var) {
+/// macOS 追加在 `PATH` 末尾的目录：Apple 芯片与 Intel 上 Homebrew 的 `bin`。
+#[cfg(target_os = "macos")]
+const EXTRA_SEARCH_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
+#[cfg(not(target_os = "macos"))]
+const EXTRA_SEARCH_DIRS: &[&str] = &[];
+
+/// 按顺序要查的目录：`PATH` 的各项，再接上 `extra` 里 `PATH` 没有的。接在末尾，不改变已有同名命令的优先级。
+fn executable_search_dirs(path_var: Option<&OsStr>, extra: &[&str]) -> Vec<PathBuf> {
+    let mut directories: Vec<PathBuf> = path_var
+        .map(|value| env::split_paths(value).collect())
+        .unwrap_or_default();
+    for directory in extra {
+        let directory = PathBuf::from(directory);
+        if !directories.contains(&directory) {
+            directories.push(directory);
+        }
+    }
+    directories
+}
+
+/// 在 `directories` 里按顺序找裸命令名。空项、`.` 与相对目录跳过：结构化模式不从工作目录找程序。
+fn find_executable_in(command: &str, directories: &[PathBuf]) -> Option<PathBuf> {
+    for directory in directories {
         if directory.as_os_str().is_empty()
-            || directory == Path::new(".")
+            || directory.as_path() == Path::new(".")
             || directory.is_relative()
         {
             continue;
         }
 
         for candidate_name in executable_candidate_names(command) {
-            let candidate = directory.join(candidate_name);
-            if let Some(path) = canonical_formatter_executable(candidate) {
+            if let Some(path) = path_candidate(&directory.join(candidate_name)) {
                 return Some(path);
             }
         }
     }
 
     None
+}
+
+/// `PATH` 里的一个候选：名字与链接目标都不是批处理、是文件、有执行位。不合格就跳过，接着往后找。
+fn path_candidate(candidate: &Path) -> Option<PathBuf> {
+    if is_rejected_structured_executable(candidate) {
+        return None;
+    }
+    let target = canonical_file(candidate)?;
+    if is_rejected_structured_executable(&target) || !has_execute_permission(&target) {
+        return None;
+    }
+    launch_path(candidate).ok()
+}
+
+/// 有没有执行位，同 shell 查 `PATH` 时的跳过规则。只看权限位里有没有 `x`，不按当前用户判（不是 `access(X_OK)`）。
+#[cfg(unix)]
+fn has_execute_permission(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
+}
+
+/// Windows 没有执行位：能不能执行看扩展名，候选名已按 `PATHEXT` 筛过。
+#[cfg(not(unix))]
+fn has_execute_permission(_path: &Path) -> bool {
+    true
 }
 
 #[cfg(windows)]
@@ -649,6 +746,7 @@ pub fn formatter_error(code: ErrorCode, detail: Option<&str>) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::ErrorArg;
     use base64::Engine;
     #[cfg(windows)]
     use serial_test::serial;
@@ -876,6 +974,35 @@ mod tests {
 
     fn rust_exe() -> String {
         std::env::var("CARGO").unwrap_or_else(|_| "cargo".into())
+    }
+
+    /// 这个测试自己的临时目录（已建好）。
+    fn scratch_dir(label: &str) -> PathBuf {
+        let counter = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "rewrite-redis-{label}-{}-{counter}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch dir should be created");
+        dir
+    }
+
+    #[cfg(unix)]
+    fn try_symlink_file(target: &Path, link: &Path) -> bool {
+        std::os::unix::fs::symlink(target, link).expect("symlink should be created");
+        true
+    }
+
+    /// Windows 上建符号链接要管理员权限或开发者模式，建不了就跳过这个测试（返回 false）。
+    #[cfg(windows)]
+    fn try_symlink_file(target: &Path, link: &Path) -> bool {
+        match std::os::windows::fs::symlink_file(target, link) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("skipped: cannot create a symlink here ({error})");
+                false
+            }
+        }
     }
 
     fn copy_rust_exe_to_spaced_path() -> (PathBuf, PathBuf) {
@@ -1256,11 +1383,13 @@ mod tests {
 
         let resolved = resolve_executable("formatter").expect("exe should resolve");
 
-        let executable = executable
-            .canonicalize()
-            .expect("formatter exe should canonicalize");
+        // 候选名的扩展名取自列表（`.EXE`），大小写可能与磁盘上的不同，按解析到底的路径比
+        // 不是解析到底的 `\\?\` 路径，是 PATH 里那一项接上候选名
+        let same_file = resolved.canonicalize().ok() == executable.canonicalize().ok();
+        let unresolved = resolved.starts_with(&dir);
         let _ = std::fs::remove_dir_all(dir);
-        assert_eq!(resolved, executable);
+        assert!(same_file, "resolved={resolved:?}");
+        assert!(unresolved, "resolved={resolved:?}");
     }
 
     #[cfg(windows)]
@@ -1321,6 +1450,180 @@ mod tests {
             err,
             ref error if error.code() == ErrorCode::FormatterExecutableNotFound
         ));
+        let payload = err.payload();
+        assert_eq!(payload.args.get("lookup"), Some(&ErrorArg::from("path")));
+        assert_eq!(
+            payload.args.get("platform"),
+            Some(&ErrorArg::from(HOST_PLATFORM))
+        );
+        assert_eq!(
+            payload.detail.as_deref(),
+            Some("rewrite-redis-definitely-missing-formatter-executable")
+        );
+    }
+
+    #[test]
+    fn missing_explicit_path_reports_file_lookup() {
+        let dir = scratch_dir("missing-explicit");
+        let missing = dir.join("formatter-missing");
+
+        let err = resolve_executable(&missing.to_string_lossy())
+            .expect_err("missing explicit path should not resolve");
+        let _ = std::fs::remove_dir_all(dir);
+
+        assert_eq!(err.code(), ErrorCode::FormatterExecutableNotFound);
+        let payload = err.payload();
+        assert_eq!(payload.args.get("lookup"), Some(&ErrorArg::from("file")));
+        assert_eq!(
+            payload.args.get("platform"),
+            Some(&ErrorArg::from(HOST_PLATFORM))
+        );
+    }
+
+    #[test]
+    fn extra_search_dirs_go_after_path_without_duplicates() {
+        let path_var =
+            std::env::join_paths(["/first/bin", "/usr/local/bin"]).expect("PATH should join");
+
+        let directories =
+            executable_search_dirs(Some(&path_var), &["/opt/homebrew/bin", "/usr/local/bin"]);
+
+        assert_eq!(
+            directories,
+            vec![
+                PathBuf::from("/first/bin"),
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/opt/homebrew/bin"),
+            ]
+        );
+        assert_eq!(
+            executable_search_dirs(None, &["/opt/homebrew/bin"]),
+            vec![PathBuf::from("/opt/homebrew/bin")]
+        );
+    }
+
+    #[test]
+    fn explicit_path_is_launched_unresolved() {
+        let dir = scratch_dir("explicit-unresolved");
+        let file = dir.join("formatter-plain");
+        std::fs::write(&file, "plain").expect("formatter file should be written");
+
+        let resolved = resolve_executable(&file.to_string_lossy());
+        let _ = std::fs::remove_dir_all(dir);
+        let resolved = resolved.expect("existing explicit path should resolve");
+
+        // macOS 的临时目录在 `/var` 下（指向 `/private/var`），Windows 上解析到底是 `\\?\` 路径：都不该出现
+        assert_eq!(resolved, file);
+    }
+
+    #[test]
+    fn explicit_symlink_is_launched_as_the_link() {
+        let dir = scratch_dir("explicit-symlink");
+        let target = dir.join("formatter-target");
+        let link = dir.join("formatter-link");
+        std::fs::write(&target, "target").expect("formatter target should be written");
+        if !try_symlink_file(&target, &link) {
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+
+        let resolved = resolve_executable(&link.to_string_lossy());
+        let _ = std::fs::remove_dir_all(dir);
+
+        assert_eq!(resolved.expect("symlink should resolve"), link);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn structured_mode_rejects_symlink_to_batch_file() {
+        let dir = scratch_dir("symlink-to-batch");
+        let batch = dir.join("formatter.cmd");
+        let link = dir.join("formatter.exe");
+        std::fs::write(&batch, "@echo should-not-run\r\n")
+            .expect("formatter cmd should be written");
+        if !try_symlink_file(&batch, &link) {
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+
+        let explicit = resolve_executable(&link.to_string_lossy());
+        let in_path = find_executable_in("formatter.exe", std::slice::from_ref(&dir));
+        let _ = std::fs::remove_dir_all(dir);
+
+        let err = explicit.expect_err("symlink to a batch file should be rejected");
+        assert_eq!(err.code(), ErrorCode::FormatterBatchNeedsShell);
+        assert_eq!(
+            in_path, None,
+            "PATH lookup should skip a symlink to a batch file"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinked_script_sees_the_link_as_dollar_zero() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = scratch_dir("dollar-zero");
+        let script = dir.join("formatter-target.sh");
+        let link = dir.join("formatter-link");
+        std::fs::write(&script, "#!/bin/sh\nprintf '%s' \"$0\"\n")
+            .expect("formatter script should be written");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("formatter script should be made executable");
+        assert!(try_symlink_file(&script, &link));
+
+        let in_path = find_executable_in("formatter-link", std::slice::from_ref(&dir));
+        let result = run_formatter(FormatterRunOptions {
+            command: link.to_string_lossy().to_string(),
+            params: None,
+            value_base64: base64::engine::general_purpose::STANDARD.encode(b"unused"),
+            key: None,
+            field: None,
+            score: None,
+            member: None,
+            timeout_ms: Some(5_000),
+            max_output_bytes: Some(8 * 1024),
+            working_dir: None,
+            allow_shell: None,
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(dir);
+        let result = result.expect("symlinked script should run");
+
+        assert_eq!(in_path.as_ref(), Some(&link));
+        assert_eq!(
+            PathBuf::from(&result.stdout),
+            link,
+            "stderr={:?} status={:?}",
+            result.stderr,
+            result.status_code
+        );
+        assert_eq!(result.status_code, Some(0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_lookup_skips_non_executable_file_earlier_in_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = scratch_dir("exec-bit");
+        let earlier = dir.join("earlier");
+        let later = dir.join("later");
+        std::fs::create_dir_all(&earlier).expect("earlier PATH dir should be created");
+        std::fs::create_dir_all(&later).expect("later PATH dir should be created");
+        for (directory, mode) in [(&earlier, 0o644), (&later, 0o755)] {
+            let file = directory.join("formatter-tool");
+            std::fs::write(&file, "#!/bin/sh\n").expect("formatter tool should be written");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode))
+                .expect("formatter tool mode should be set");
+        }
+
+        let both = find_executable_in("formatter-tool", &[earlier.clone(), later.clone()]);
+        let only_earlier = find_executable_in("formatter-tool", std::slice::from_ref(&earlier));
+        let _ = std::fs::remove_dir_all(dir);
+
+        assert_eq!(both, Some(later.join("formatter-tool")));
+        assert_eq!(only_earlier, None);
     }
 
     #[tokio::test]

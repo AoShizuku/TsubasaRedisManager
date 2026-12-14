@@ -1,5 +1,5 @@
 import type { Messages } from '../types'
-import type { CliRejectionRule, JsonInvalidReason, StreamBatchOperation } from '@/types/ipc'
+import type { CliRejectionRule, ErrorArgsByCode, JsonInvalidReason, StreamBatchOperation } from '@/types/ipc'
 import { count, plural } from '../helpers'
 import capabilities from './capabilities'
 
@@ -54,6 +54,22 @@ function cliRejected(command: string, rule: CliRejectionRule, limitSecs: number 
       return `${blocked}: it waits on the session's own connection, so everything else queues behind it. The timeout must be between 1 millisecond and ${limit}`
     default:
       return `${blocked}: it would affect the whole session`
+  }
+}
+
+type ExecutableNotFound = ErrorArgsByCode['formatter.executable_not_found']
+
+/** The formatter command wasn't found: one whole sentence per lookup and platform. The detail (the command) follows it. */
+function executableNotFound(lookup: ExecutableNotFound['lookup'], platform: ExecutableNotFound['platform']): string {
+  if (lookup === 'file') return "The formatter executable couldn't be found"
+  switch (platform) {
+    case 'macos':
+      return "Graphical apps don't get your terminal's PATH: when started from the Dock or Finder, commands that run in your terminal may not be found here (/opt/homebrew/bin and /usr/local/bin are searched too). Use the executable's absolute path instead. The formatter command couldn't be found on PATH"
+    case 'linux':
+      return "Graphical apps don't get your terminal's PATH, and directories like ~/.local/bin are often missing from it, so commands that run in your terminal may not be found here. Use the executable's absolute path instead. The formatter command couldn't be found on PATH"
+    case 'windows':
+    default:
+      return "The formatter command couldn't be found on PATH"
   }
 }
 
@@ -251,7 +267,7 @@ const errors: Messages['errors'] = {
   'formatter.command_missing': 'No formatter command is set',
   'formatter.command_not_path': 'Without shell execution, the formatter command must be the path to an executable',
   'formatter.shell_not_found': "The system shell couldn't be found",
-  'formatter.executable_not_found': "The formatter executable couldn't be found",
+  'formatter.executable_not_found': ({ lookup, platform }) => executableNotFound(lookup, platform),
   'formatter.batch_needs_shell': 'Windows batch files need shell execution',
   'formatter.invalid_value': "The value to format isn't valid Base64",
   'formatter.template_invalid': "The formatter argument template couldn't be parsed",

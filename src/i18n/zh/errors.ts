@@ -63,6 +63,22 @@ function cliRejected(command: string, rule: CliRejectionRule, limitSecs: number 
   }
 }
 
+type ExecutableNotFound = ErrorArgsByCode['formatter.executable_not_found']
+
+/** 找不到格式化命令：按查找方式与平台各出一整句。句子后面接着 detail（填的命令）。 */
+function executableNotFound(lookup: ExecutableNotFound['lookup'], platform: ExecutableNotFound['platform']): string {
+  if (lookup === 'file') return '找不到格式化命令的可执行文件'
+  switch (platform) {
+    case 'macos':
+      return '图形应用的 PATH 与终端里的不同，从程序坞或访达启动时，终端里能运行的命令这里不一定找得到（已另外查找 /opt/homebrew/bin 与 /usr/local/bin），请改填可执行文件的绝对路径。在 PATH 里找不到格式化命令'
+    case 'linux':
+      return '图形应用的 PATH 与终端里的不同，~/.local/bin 这类目录常常不在其中，终端里能运行的命令这里不一定找得到，请改填可执行文件的绝对路径。在 PATH 里找不到格式化命令'
+    case 'windows':
+    default:
+      return '在 PATH 里找不到格式化命令'
+  }
+}
+
 /** 一次带太多 ID：每种操作一整句。 */
 function tooManyIds(operation: StreamBatchOperation, max: number, received: number): string {
   const tail = `${count(max)} 条消息，收到 ${count(received)} 条`
@@ -247,7 +263,7 @@ export default {
   'formatter.command_missing': '没有填写格式化命令',
   'formatter.command_not_path': '未开启 shell 执行时，格式化命令必须是可执行文件的路径',
   'formatter.shell_not_found': '找不到系统命令行',
-  'formatter.executable_not_found': '找不到格式化命令的可执行文件',
+  'formatter.executable_not_found': ({ lookup, platform }) => executableNotFound(lookup, platform),
   'formatter.batch_needs_shell': 'Windows 批处理文件需要开启 shell 执行',
   'formatter.invalid_value': '要格式化的值不是有效的 Base64',
   'formatter.template_invalid': '格式化参数模板无法解析',

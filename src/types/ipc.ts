@@ -179,7 +179,11 @@ export interface ErrorArgsByCode {
   'formatter.command_missing': NoArgs
   'formatter.command_not_path': NoArgs
   'formatter.shell_not_found': NoArgs
-  'formatter.executable_not_found': NoArgs
+  /**
+   * detail 是填的命令。`lookup`：`file` 是填的路径不是文件，`path` 是 `PATH` 里没有。`platform` 由后端判：
+   * 非 Windows 上图形应用的 `PATH` 与终端里的不同，句子要说明这点。
+   */
+  'formatter.executable_not_found': { lookup: 'file' | 'path'; platform: 'windows' | 'macos' | 'linux' }
   'formatter.batch_needs_shell': NoArgs
   'formatter.invalid_value': NoArgs
   'formatter.template_invalid': NoArgs

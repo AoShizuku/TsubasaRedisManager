@@ -205,6 +205,8 @@ error_codes! {
     FormatterCommandMissing = "formatter.command_missing" => "Formatter command is missing",
     FormatterCommandNotPath = "formatter.command_not_path" => "Formatter command must be an executable path",
     FormatterShellNotFound = "formatter.shell_not_found" => "System command shell could not be found",
+    /// args: `lookup`（`file`：填的路径不是文件 / `path`：`PATH` 里没有）、`platform`（`windows` / `macos` / `linux`）。
+    /// detail 是填的命令。
     FormatterExecutableNotFound = "formatter.executable_not_found" => "Formatter executable could not be found",
     FormatterBatchNeedsShell = "formatter.batch_needs_shell" => "Windows batch files require shell execution",
     FormatterInvalidValue = "formatter.invalid_value" => "Formatter value is not valid Base64",

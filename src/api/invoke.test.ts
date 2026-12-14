@@ -64,6 +64,31 @@ describe('AppFault 按 code 与 args 出句子', () => {
     expect(blocking.message).toBe('`BLPOP` 的阻塞超时为 0（无限等待）或超过 300 秒，已拦下。请给一个不超过 300 秒的超时')
   })
 
+  it('找不到格式化命令：按查找方式与平台各出一句，非 Windows 说明图形应用的 PATH 与终端不同', () => {
+    const notFound = (lookup: 'file' | 'path', platform: 'windows' | 'macos' | 'linux', detail: string) =>
+      new AppFault(payload({ code: 'formatter.executable_not_found', args: { lookup, platform }, detail }))
+
+    expect(notFound('path', 'windows', 'jq').text).toBe('在 PATH 里找不到格式化命令：jq')
+    // 填的是路径：不查 PATH，各平台同一句
+    expect(notFound('file', 'macos', '/opt/fmt/jq').text).toBe('找不到格式化命令的可执行文件：/opt/fmt/jq')
+    for (const platform of ['macos', 'linux'] as const) {
+      const text = notFound('path', platform, 'jq').text
+      expect(text.startsWith('图形应用的 PATH 与终端里的不同'), text).toBe(true)
+      expect(text).toContain('请改填可执行文件的绝对路径')
+      expect(text.endsWith('在 PATH 里找不到格式化命令：jq'), text).toBe(true)
+    }
+    expect(notFound('path', 'macos', 'jq').text).toContain('/opt/homebrew/bin')
+    expect(notFound('path', 'linux', 'jq').text).toContain('~/.local/bin')
+
+    setLocale('en')
+    expect(notFound('path', 'windows', 'jq').text).toBe("The formatter command couldn't be found on PATH: jq")
+    for (const platform of ['macos', 'linux'] as const) {
+      const text = notFound('path', platform, 'jq').text
+      expect(text.startsWith("Graphical apps don't get your terminal's PATH"), text).toBe(true)
+      expect(text.endsWith("The formatter command couldn't be found on PATH: jq"), text).toBe(true)
+    }
+  })
+
   it('能力不足：入口守卫拦下时说出理由，运行时降级时说本次没有执行', () => {
     const blocked = new AppFault(
       payload({

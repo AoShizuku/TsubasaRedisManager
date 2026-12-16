@@ -9,8 +9,8 @@
 # vitest 跑在 Node（V8）上，而 Linux 的 webview 是 WebKitGTK（JSC），所以 Linux 那条多一段 WebKit。
 #
 # macOS 那条是 macOS 专属代码（`cfg(target_os = "macos")`、tauri.macos.conf.json、前端的 isMac 分支、
-# Apple 钥匙串）唯一的编译与单测保障，但 macOS runner 排队常要几十分钟，卡在 GitHub 的机器池上，
-# 与账号的付费档位无关。所以它不挂在每次推送上，在两个时点手动触发（`gh workflow run ci.yml --ref <分支>`）：
+# Apple 钥匙串）唯一的编译与单测保障，但 GitHub 的 macOS 机器池高峰期分不出机器，约 15 分钟没分到就自动取消任务，
+# 整次运行跟着变红，与账号的付费档位无关。所以它不挂在每次推送上，在两个时点手动触发（`gh workflow run ci.yml --ref <分支>`）：
 # - 改到 macOS 专属代码的分支，合入 develop 前；
 # - 发版快进 main 前，对 develop。
 # 代价是改共享代码碰坏了 macOS 专属的分支，要到下一次手动触发才发现。Linux 那条已经覆盖 cfg(unix)，

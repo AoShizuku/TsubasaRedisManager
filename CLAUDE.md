@@ -59,9 +59,10 @@ npm run e2e          # 起本地 Redis（单机 + 集群）跑 e2e；npm run e2e
 - 关卡按去向分级：直接提交 develop 前跑 `npm run check` 与 `npm test`，改到 `services/values.rs`
   （含 `values/`）或连接层再跑相关 e2e；**功能分支合入 develop、发版快进 main 前**，对最终代码跑 `npm run check`、
   `npm test` 与全量 `npm run e2e`，必须全绿。rebase 或解决冲突后重跑。
-- **CI 的 macOS 按需手动触发**，推送与 PR 只跑 Windows 与 Linux（macOS runner 排队常要几十分钟）。
+- **CI 的 macOS 按需手动触发**，推送与 PR 只跑 Windows 与 Linux（macOS runner 高峰期常分不到机器）。
   两个时点要跑 `gh workflow run ci.yml --ref <分支>` 并等三个平台全绿：改到 macOS 专属代码（`cfg(target_os = "macos")`、
   `tauri.macos.conf.json`、`isMac` 分支、Apple 钥匙串）的分支合入 develop 前；发版快进 main 前对 develop。
+  macOS 那条约 15 分钟没分到机器会被自动取消，不是代码的问题，用 `gh run rerun <run id> --failed` 重跑。
   见 [development](doc/development.md)「CI 与发布」。
 - **合入 develop、快进 main 由用户授权**，已有明确授权无须重复确认。合并前 fetch origin；
   目标分支是源分支祖先时快进，有分叉先 rebase 并重新验证，保持线性历史。合并并推送后删除本地与远程功能分支。

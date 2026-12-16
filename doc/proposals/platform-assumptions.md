@@ -300,7 +300,7 @@ CI 在 Linux 那条上跑。codec 的用例不依赖 `node:` 模块，可以原�
 - 这是 `cfg(not(windows))` / `cfg(unix)` 分支第一次被常规编译（clippy 开着 `-D warnings`）和运行
   （formatter 的 unix 测试变体），第一次大概率要修一轮。
 - macOS 那条是 macOS 专属代码（窗口事件、`isMac` 分支、Homebrew 目录、Apple 钥匙串 store）唯一的编译与单测保障。
-  但 macOS runner 排队常要几十分钟，所以推送与 PR 只跑 Windows 与 Linux，macOS 由 `workflow_dispatch` 手动触发：
+  但 macOS runner 高峰期常分不到机器，所以推送与 PR 只跑 Windows 与 Linux，macOS 由 `workflow_dispatch` 手动触发：
   改到 macOS 专属代码的分支合入 develop 前、发版快进 main 前各跑一次（`doc/development.md`「CI 与发布」）。
   下面「初始化可重试」「macOS 外壳」「多平台出包」都改到 macOS 专属代码，合入前要跑。
 - Linux 的系统包（见「Linux 开发环境」）抽成 composite action `.github/actions/linux-deps`，CI 与发版共用，两处不会漂。
@@ -438,10 +438,9 @@ cargo metadata 与 package-lock，**看不到这些系统库**，清单会静默
 - [ ] **关闭即退出**（`feat/close-quits`）：Windows / Linux 部分的「关闭语义按平台分」；删除 `native_hide_window` 与 `hideWindow`。
   完成：Windows 上点关闭后进程退出。
   进度：已合入 develop；待 Windows 上实际点一次关闭。
-- [ ] **格式化器**（`feat/formatter-unix`）：「格式化器」一节全部：启动路径、可执行位、Homebrew 目录、批处理判链接目标、
+- [x] **格式化器**（`feat/formatter-unix`）：「格式化器」一节全部：启动路径、可执行位、Homebrew 目录、批处理判链接目标、
   `formatter.executable_not_found` 的平台参数。
   完成：新增的 `cfg(unix)` 测试在 Linux 与 macOS 上通过。
-  进度：已合入 develop，Linux 通过；待 CI 的 macOS 那条。
 - [ ] **Linux 开发环境**（`feat/linux-dev-env`）：`scripts/dev/e2e.mjs` 与 `npm run e2e`，删除 `e2e.ps1` 并改引用；
   `.vscode/launch.json` 的 Linux 配置；各处命令块与「环境」补 Linux 写法。
   完成：Windows 上跑的测试集合与原脚本一致、全绿；Linux 上全绿。

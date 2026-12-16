@@ -104,10 +104,13 @@ JS 引擎是 JSC。codec 是纯字节逻辑，引擎差异已经出过一次（`
   不跑 e2e——e2e 要 Docker 起一组 Redis，功能合入 develop 与发版前在本地全量跑。
 - **macOS 按需手动触发**：`gh workflow run ci.yml --ref <分支>`（`workflow_dispatch`）时矩阵加上 `macos-latest`，
   三个平台一起跑。macOS 那条是 macOS 专属代码（`cfg(target_os = "macos")`、`tauri.macos.conf.json`、前端的 `isMac` 分支、
-  Apple 钥匙串）唯一的编译与单测保障，但 macOS runner 排队常要几十分钟，卡在 GitHub 的机器池上，与账号的付费档位无关，
+  Apple 钥匙串）唯一的编译与单测保障，但 GitHub 的 macOS 机器池高峰期分不出机器，与账号的付费档位无关，
   所以不挂在每次推送上，只在两个时点跑，并且要等到三个平台全绿：
   - 改到 macOS 专属代码的功能分支，推上去、合入 develop 前；
   - 发版快进 main 前，对 develop（见下面的发版步骤）。
+
+  约 15 分钟没分到机器，GitHub 会自动取消 macOS 那条（注解是 `The job was not acquired by Runner of type hosted`），
+  整次运行显示为失败。这不是代码的问题，换个时间用 `gh run rerun <run id> --failed` 只重跑它。
 
   代价是改共享代码碰坏了 macOS 专属的分支，要到下一次手动触发才发现，那时在 develop 上补修。
   Linux 那条已经覆盖 `cfg(unix)`，只在 macOS 上编译的代码很少。

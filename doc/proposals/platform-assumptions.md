@@ -435,9 +435,8 @@ cargo metadata 与 package-lock，**看不到这些系统库**，清单会静默
 - [x] **快捷键表**（`feat/shortcut-table`）：`src/lib/platform.ts` 与快捷键表；`useShortcuts.ts` 按表匹配，Mac 上不处理 `⌘W`；
   设置页、`IdleState.vue`、`TabBar.vue`、`TitleBar.vue` 的快捷键文案改从表取。
   完成：两种平台下的匹配与文案单测；CLI 的 `Ctrl W` 仍删词。
-- [ ] **关闭即退出**（`feat/close-quits`）：Windows / Linux 部分的「关闭语义按平台分」；删除 `native_hide_window` 与 `hideWindow`。
+- [x] **关闭即退出**（`feat/close-quits`）：Windows / Linux 部分的「关闭语义按平台分」；删除 `native_hide_window` 与 `hideWindow`。
   完成：Windows 上点关闭后进程退出。
-  进度：已合入 develop；待 Windows 上实际点一次关闭。
 - [x] **格式化器**（`feat/formatter-unix`）：「格式化器」一节全部：启动路径、可执行位、Homebrew 目录、批处理判链接目标、
   `formatter.executable_not_found` 的平台参数。
   完成：新增的 `cfg(unix)` 测试在 Linux 与 macOS 上通过。

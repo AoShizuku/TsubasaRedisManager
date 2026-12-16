@@ -13,7 +13,8 @@ use tsubasa_redis_manager_lib::models::{
     ConnectionConfig, ConnectionOpened, RedisValue, TtlCondition, TtlMode,
 };
 use tsubasa_redis_manager_lib::services::capabilities::{
-    Capability, CapabilityChangeEvent, CapabilityId, CapabilityState, ServerFlavor,
+    Capability, CapabilityChangeEvent, CapabilityId, CapabilityReason, CapabilityState,
+    ServerFlavor,
 };
 use tsubasa_redis_manager_lib::services::connection::{
     close_connection, execute_cli, open_connection,
@@ -52,7 +53,7 @@ fn state_of(opened: &ConnectionOpened, id: CapabilityId) -> CapabilityState {
     opened.capabilities[&id].state
 }
 
-/// redis:7-alpine 是 7.4：除了 Redis 8 才有的 HSETEX、XNACK（8.8）与 XACKDEL / XDELEX（8.2），其余全部支持。
+/// redis:7-alpine 是 7.4：除了 Redis 8 才有的 HSETEX、XNACK（8.8）与 XACKDEL / XDELEX / XTRIM 策略（8.2），其余全部支持。
 fn assert_redis_7_4_baseline(opened: &ConnectionOpened) {
     for (id, capability) in &opened.capabilities {
         let expected = if matches!(
@@ -61,6 +62,7 @@ fn assert_redis_7_4_baseline(opened: &ConnectionOpened) {
                 | CapabilityId::Xnack
                 | CapabilityId::Xackdel
                 | CapabilityId::StreamRefPolicy
+                | CapabilityId::XtrimRefPolicy
         ) {
             CapabilityState::Unsupported
         } else {
@@ -90,34 +92,50 @@ fn assert_redis_7_4_baseline(opened: &ConnectionOpened) {
     let policy = &opened.capabilities[&CapabilityId::StreamRefPolicy];
     assert_eq!(
         policy.reason,
-        tsubasa_redis_manager_lib::services::capabilities::CapabilityReason::CommandMissing {
-            command: "XDELEX"
-        }
+        CapabilityReason::CommandMissing { command: "XDELEX" }
+    );
+    // XTRIM 命令在，但策略参数是 Redis 8.2 才加的：参数级判据给出 NeedsVersion
+    // （不钉镜像的小版本号，redis:7-alpine 会随 tag 更新）
+    let trim_policy = &opened.capabilities[&CapabilityId::XtrimRefPolicy];
+    assert!(
+        matches!(
+            &trim_policy.reason,
+            CapabilityReason::NeedsVersion { flavor: "Redis", min, .. } if min == "8.2"
+        ),
+        "{:?}",
+        trim_policy.reason
     );
 }
 
-/// Stream 的命令级能力：XAUTOCLAIM（6.2 起）在除 Redis 5 以外的整个矩阵上都有；XNACK（8.8）、
-/// XACKDEL 与 XDELEX（8.2）只有 Redis 8 有 —— Valkey 9、KeyDB、Dragonfly 都没有。
-fn assert_autoclaim_without_redis_8_stream_commands(opened: &ConnectionOpened) {
+/// Stream 的命令级能力：XAUTOCLAIM（6.2 起）在除 Redis 5 以外的整个矩阵上都有；XNACK（8.8）
+/// 只有 Redis 8 有；XACKDEL 与 XDELEX（Redis 8.2）在 Redis 8 与 Valkey 9.2+ 有，其余实现没有。
+fn assert_stream_commands(opened: &ConnectionOpened, ackdel_and_ref_policy: CapabilityState) {
     assert_eq!(
         state_of(opened, CapabilityId::Xautoclaim),
         CapabilityState::Supported,
         "{:?}",
         opened.capabilities[&CapabilityId::Xautoclaim].reason
     );
-    for id in [
-        CapabilityId::Xnack,
-        CapabilityId::Xackdel,
-        CapabilityId::StreamRefPolicy,
-    ] {
+    let xnack = &opened.capabilities[&CapabilityId::Xnack];
+    assert_eq!(
+        xnack.state,
+        CapabilityState::Unsupported,
+        "{:?}",
+        xnack.reason
+    );
+    assert!(!xnack.usable, "xnack");
+    for id in [CapabilityId::Xackdel, CapabilityId::StreamRefPolicy] {
         let capability = &opened.capabilities[&id];
         assert_eq!(
-            capability.state,
-            CapabilityState::Unsupported,
+            capability.state, ackdel_and_ref_policy,
             "{id:?}: {:?}",
             capability.reason
         );
-        assert!(!capability.usable, "{id:?}");
+        assert_eq!(
+            capability.usable,
+            ackdel_and_ref_policy == CapabilityState::Supported,
+            "{id:?}"
+        );
     }
 }
 
@@ -271,7 +289,27 @@ async fn valkey_is_judged_by_its_own_version() {
         };
         assert_eq!(state_of(&opened, CapabilityId::HashFieldTtl), hash);
         assert_eq!(state_of(&opened, CapabilityId::HashSetEx), hash);
-        assert_autoclaim_without_redis_8_stream_commands(&opened);
+        // XACKDEL 与 XDELEX 是 Valkey 9.2 加的；Valkey 8 没有
+        let stream = if major == "9." {
+            CapabilityState::Supported
+        } else {
+            CapabilityState::Unsupported
+        };
+        assert_stream_commands(&opened, stream);
+        // Valkey 9.2 有 XDELEX 却还不认 XTRIM 的策略参数（9.2.2 实测 syntax error）；
+        // since 里没登记 Valkey，按未知处理、未知时禁用
+        let trim_policy = &opened.capabilities[&CapabilityId::XtrimRefPolicy];
+        assert_eq!(
+            trim_policy.state,
+            CapabilityState::Unknown,
+            "{:?}",
+            trim_policy.reason
+        );
+        assert!(!trim_policy.usable);
+        assert!(matches!(
+            &trim_policy.reason,
+            CapabilityReason::FlavorUnregistered { server, .. } if server.starts_with("Valkey ")
+        ));
         assert_save_keeps_ttl(&state, &opened.connection_id).await;
         close_connection(&state, &opened.connection_id)
             .await
@@ -307,7 +345,11 @@ async fn keydb_is_recognised_and_unregistered_arguments_stay_unknown() {
         CapabilityState::Unsupported
     );
     // 命令级判据只看 COMMAND INFO：KeyDB 6.3 有 XAUTOCLAIM
-    assert_autoclaim_without_redis_8_stream_commands(&opened);
+    assert_stream_commands(&opened, CapabilityState::Unsupported);
+    // XTRIM 的策略参数没在 since 里登记 KeyDB：unknown，未知时禁用
+    let trim_policy = &opened.capabilities[&CapabilityId::XtrimRefPolicy];
+    assert_eq!(trim_policy.state, CapabilityState::Unknown);
+    assert!(!trim_policy.usable);
     // 未知时按 supported 发 KEEPTTL —— KeyDB 6.3 实际支持它
     assert_save_keeps_ttl(&state, &opened.connection_id).await;
     close_connection(&state, &opened.connection_id)
@@ -358,7 +400,11 @@ async fn dragonfly_is_recognised_by_its_own_version_field() {
         set_ex.reason
     );
     assert!(set_ex.usable);
-    assert_autoclaim_without_redis_8_stream_commands(&opened);
+    assert_stream_commands(&opened, CapabilityState::Unsupported);
+    // XTRIM 在 COMMAND INFO 里，没登记 Dragonfly：unknown，未知时禁用
+    let trim_policy = &opened.capabilities[&CapabilityId::XtrimRefPolicy];
+    assert_eq!(trim_policy.state, CapabilityState::Unknown);
+    assert!(!trim_policy.usable);
     assert_save_keeps_ttl(&state, &opened.connection_id).await;
     close_connection(&state, &opened.connection_id)
         .await
@@ -390,12 +436,13 @@ async fn redis_5_saves_through_the_script_and_keeps_the_ttl() {
     let trim = &opened.capabilities[&CapabilityId::XtrimMinId];
     assert_eq!(trim.state, CapabilityState::Unsupported);
     assert!(!trim.usable);
-    // XAUTOCLAIM 是 6.2 加的命令，XNACK 是 8.8，XACKDEL / XDELEX 是 8.2
+    // XAUTOCLAIM 是 6.2 加的命令，XNACK 是 8.8，XACKDEL / XDELEX / XTRIM 策略是 8.2
     for id in [
         CapabilityId::Xautoclaim,
         CapabilityId::Xnack,
         CapabilityId::Xackdel,
         CapabilityId::StreamRefPolicy,
+        CapabilityId::XtrimRefPolicy,
     ] {
         let capability = &opened.capabilities[&id];
         assert_eq!(capability.state, CapabilityState::Unsupported, "{id:?}");
@@ -538,7 +585,10 @@ async fn redis_6_has_keepttl_but_no_expire_conditions() {
         state_of(&opened, CapabilityId::HashSetEx),
         CapabilityState::Unsupported
     );
-    assert_autoclaim_without_redis_8_stream_commands(&opened);
+    assert_stream_commands(&opened, CapabilityState::Unsupported);
+    let trim_policy = &opened.capabilities[&CapabilityId::XtrimRefPolicy];
+    assert_eq!(trim_policy.state, CapabilityState::Unsupported);
+    assert!(!trim_policy.usable);
     assert_save_keeps_ttl(&state, id).await;
 
     // 判据写错时（这里强行判成可用）：整批同样失败，按任务失败报告并降级，

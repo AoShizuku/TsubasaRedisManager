@@ -12,7 +12,8 @@ const label: Messages['capabilities']['label'] = {
   xautoclaim: 'auto-claiming idle entries (XAUTOCLAIM)',
   xnack: 'releasing pending entries (XNACK)',
   xackdel: 'acknowledging and deleting (XACKDEL)',
-  streamRefPolicy: 'deleting and trimming by reference policy (KEEPREF / DELREF / ACKED)',
+  streamRefPolicy: 'deleting by reference policy (KEEPREF / DELREF / ACKED)',
+  xtrimRefPolicy: 'trimming by reference policy (KEEPREF / DELREF / ACKED)',
 }
 
 function sentence(text: string): string {

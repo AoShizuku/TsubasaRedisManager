@@ -191,7 +191,7 @@ const REJECTED_BEFORE_DELETE = new Set([
   'redis.connection_not_found',
 ])
 
-/** 带引用策略的删除（XDELEX）要 Redis 8.2（能力 streamRefPolicy）；不可用时走 `ui.confirm` + XDEL。 */
+/** 带引用策略的删除（XDELEX）要 Redis 8.2 / Valkey 9.2（能力 streamRefPolicy）；不可用时走 `ui.confirm` + XDEL。 */
 const refPolicyBlocked = computed(() =>
   capabilityBlockedReason(sessions.sessions.get(props.sessionId)?.capabilities, 'streamRefPolicy'),
 )

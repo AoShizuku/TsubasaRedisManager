@@ -2452,6 +2452,7 @@ async fn trim_with_a_policy_counts_only_what_it_deleted() {
     let state = AppState::default();
     let opened = open(&state, "TEST_REDIS_8_PORT").await;
     let conn = &opened.connection_id;
+    assert!(opened.capabilities[&CapabilityId::XtrimRefPolicy].usable);
     let trim = |key: String, strategy, threshold: &'static str, policy| {
         let state = &state;
         async move {
@@ -2565,8 +2566,10 @@ async fn ref_policies_are_refused_on_redis_7_and_a_wrong_guess_degrades() {
     let conn = &opened.connection_id;
     let ackdel = opened.capabilities[&CapabilityId::Xackdel].clone();
     let policy = opened.capabilities[&CapabilityId::StreamRefPolicy].clone();
+    let trim_policy = opened.capabilities[&CapabilityId::XtrimRefPolicy].clone();
     assert_eq!(ackdel.state, CapabilityState::Unsupported);
     assert_eq!(policy.state, CapabilityState::Unsupported);
+    assert_eq!(trim_policy.state, CapabilityState::Unsupported);
     let key = test_key("ref-7");
     seed_two_groups(&state, conn, &key).await;
     let g1 = b64(b"g1");
@@ -2599,7 +2602,7 @@ async fn ref_policies_are_refused_on_redis_7_and_a_wrong_guess_degrades() {
     assert_eq!(refused.code, "redis.capability_unsupported");
     assert_eq!(
         refused.args,
-        refused_args(CapabilityId::StreamRefPolicy, &policy.reason)
+        refused_args(CapabilityId::XtrimRefPolicy, &trim_policy.reason)
     );
     assert_eq!(xlen(&state, conn, &key).await, 6);
 
@@ -2647,7 +2650,7 @@ async fn ref_policies_are_refused_on_redis_7_and_a_wrong_guess_degrades() {
     force_capability(
         &state,
         conn,
-        CapabilityId::StreamRefPolicy,
+        CapabilityId::XtrimRefPolicy,
         CapabilityState::Unknown,
     )
     .await;
@@ -2668,7 +2671,7 @@ async fn ref_policies_are_refused_on_redis_7_and_a_wrong_guess_degrades() {
         "{rejected:?}"
     );
     assert!(
-        !session_capability(&state, conn, CapabilityId::StreamRefPolicy)
+        !session_capability(&state, conn, CapabilityId::XtrimRefPolicy)
             .await
             .usable
     );

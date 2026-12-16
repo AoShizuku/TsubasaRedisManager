@@ -104,10 +104,12 @@ unknown 的四种再按 `usable` 接上「照常尝试，服务端不支持时�
   （并且会触发运行时降级）。
 - `xautoclaim`、`xnack` 未知时允许：命令级判据，不认这条命令的服务端对整条命令报 unknown command，
   不会认领错或释放错东西（并且会触发运行时降级）。
-- `xackdel`、`streamRefPolicy` 未知时禁用：不认的服务端同样只会大声报错，但用户选了 `acked` 是因为预期它
-  「只删大家都确认过的」，这个预期要靠能力守住，不能靠服务端碰巧拒绝；挡住的代价只是少一个入口、少一组选项。
-  `streamRefPolicy` 的判据是 `XDELEX` 这条命令，同时管 `XTRIM` 的 `KEEPREF` / `DELREF` / `ACKED`：两者同在 8.2 加入，
-  用命令级判据就不必按实现登记版本号。
+- `xackdel`、`streamRefPolicy`、`xtrimRefPolicy` 未知时禁用：不认的服务端同样只会大声报错，但用户选了 `acked`
+  是因为预期它「只删大家都确认过的」，这个预期要靠能力守住，不能靠服务端碰巧拒绝；挡住的代价只是少一个入口、少一组选项。
+  `xackdel`、`streamRefPolicy` 是命令级判据（`XACKDEL`、`XDELEX`），Redis 8.2 起有、Valkey 9.2 起也有。
+  `xtrimRefPolicy` 管 `XTRIM` 的 `KEEPREF` / `DELREF` / `ACKED` 参数，是参数级判据（Redis 8.2 起），
+  不能与 `streamRefPolicy` 合并：Valkey 9.2 有 `XDELEX` 却还不认 `XTRIM` 的策略参数（9.2.2 实测 `syntax error`）。
+  Valkey 没登记 `since`（不知道哪个版本会加），得 unknown，按未知时禁用处理。
 
 ## 探测
 
@@ -148,7 +150,8 @@ unknown 的四种再按 `usable` 接上「照常尝试，服务端不支持时�
 | `xautoclaim` | `stream_autoclaim`，每一轮的结果包 `guard`。见 [ipc-contract](ipc-contract.md)「Stream 恢复」 | 组详情头的「认领闲置消息…」，原因写在详情头下面 |
 | `xnack` | `stream_nack`，分块发送的结果包 `guard`（第一块的 unknown command 原样穿过错误翻译） | 待确认勾选条的「释放…」，原因写在勾选条下面 |
 | `xackdel` | `stream_ack_delete`，同 `xnack`。见 [ipc-contract](ipc-contract.md)「Stream 引用策略」 | 待确认勾选条的「确认并删除…」，原因写在勾选条下面 |
-| `streamRefPolicy` | `stream_delete_ex`（同 `xnack`）；`stream_trim` 带 `policy` 时，结果包 `guard_argument` | 条目页「删除勾选」不可用时走 `ui.confirm` + `XDEL`；`StreamTrimDialog` 的策略一节换成 `reason` |
+| `streamRefPolicy` | `stream_delete_ex`（同 `xnack`） | 条目页「删除勾选」不可用时走 `ui.confirm` + `XDEL` |
+| `xtrimRefPolicy` | `stream_trim` 带 `policy` 时，结果包 `guard` | `StreamTrimDialog` 的策略一节换成 `reason` |
 | `hashFieldTtl` | `set_hash_field_ttl`；`set_hash_field` 带 `ttl` 时；`get_hash_entries` 不拦而是不取 TTL、结果包 `guard`。见 [ipc-contract](ipc-contract.md)「Hash 字段 TTL」 | `HashViewer` 的 TTL 列、单行与批量设置、新增字段的过期时间 |
 | `hashSetEx` / `hashFieldTtl`（保存与改名） | `set_hash_field`（不带 `ttl`）、`rename_hash_field`，见「Hash 保存」 | 无：不可用时换路径，只有无路可走时由后端拒绝 |
 
@@ -227,9 +230,8 @@ Redis 7.4 / Valkey 9 起 Hash 字段可以各有 TTL，覆盖字段值的 `HSET`
 **不自动重试，也不自动切换到降级路径重做一遍**——用户点的是保存，换一种方式悄悄执行不是他确认过的东西。
 下一次操作才按降级后的状态走（STRING 保存因此改走脚本；Hash 保存在 `hashSetEx` 被否定后同样改走脚本）。
 
-只认「不认识」这一类回复（`looks_unsupported`）：命令级能力只认 `unknown command`；参数级另认
-`syntax error` 与 `wrong number of arguments`。命令级能力还管着另一条命令的参数时（`streamRefPolicy` 管 `XTRIM` 的策略），
-那条命令被拒的样子是参数级的，用 `guard_argument` 按参数级的口径认（`looks_unsupported_as_argument`）。脚本里的业务错误、权限拒绝、`WRONGTYPE` 都不算——
+只认「不认识」这一类回复（`looks_unsupported`）：命令级能力只认 `unknown command`；参数级能力
+（`looks_unsupported_as_argument`）另认 `syntax error` 与 `wrong number of arguments`。脚本里的业务错误、权限拒绝、`WRONGTYPE` 都不算——
 误降级会把一个可用的功能在整个会话里置灰。脚本内调用了服务端没有的命令，回的是
 `Unknown Redis command called from script`，同样不算 `scripting` 不支持。
 

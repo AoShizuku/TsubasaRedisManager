@@ -86,6 +86,11 @@ const opened = {
     xnack: { state: 'unsupported', usable: false, reason: { kind: 'commandMissing', command: 'XNACK' } },
     xackdel: { state: 'unsupported', usable: false, reason: { kind: 'commandMissing', command: 'XACKDEL' } },
     streamRefPolicy: { state: 'unsupported', usable: false, reason: { kind: 'commandMissing', command: 'XDELEX' } },
+    xtrimRefPolicy: {
+      state: 'unsupported',
+      usable: false,
+      reason: { kind: 'needsVersion', ...redis724, flavor: 'Redis', min: '8.2' },
+    },
   },
 } satisfies ConnectionOpened
 

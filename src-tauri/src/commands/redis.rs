@@ -961,7 +961,7 @@ pub async fn redis_stream_delete_consumer(
     .await
 }
 
-/// XTRIM。`minId` 依赖能力 `xtrimMinId`，`policy`（不给就不写）依赖能力 `streamRefPolicy`；返回删除数。
+/// XTRIM。`minId` 依赖能力 `xtrimMinId`，`policy`（不给就不写）依赖能力 `xtrimRefPolicy`；返回删除数。
 #[tauri::command]
 pub async fn redis_stream_trim(
     state: State<'_, AppState>,

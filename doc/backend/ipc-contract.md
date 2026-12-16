@@ -535,8 +535,9 @@ Redis 7 上被拒绝、判错时降级；只读会话两者都拒绝。
 
 ## Stream 引用策略
 
-`XDEL` 与不带策略的 `XTRIM` 只删条目，消费组 PEL 里对它们的引用留着悬空。8.2 起删除可以带一个引用策略，
-实现在 `values/stream_write.rs` 的「STREAM：带引用策略的删除」段与 `stream_trim`，走 `writable_runtime`，只读会话拒绝。
+`XDEL` 与不带策略的 `XTRIM` 只删条目，消费组 PEL 里对它们的引用留着悬空。Redis 8.2 起删除可以带一个引用策略
+（Valkey 9.2 起有 `XACKDEL` 与 `XDELEX`，`XTRIM` 的策略参数还不认），实现在 `values/stream_write.rs` 的
+「STREAM：带引用策略的删除」段与 `stream_trim`，走 `writable_runtime`，只读会话拒绝。
 界面一侧见 [frontend/stream-viewer](../frontend/stream-viewer.md)「引用策略」。
 
 | 命令 | 形状 |
@@ -553,9 +554,9 @@ Redis 7 上被拒绝、判错时降级；只读会话两者都拒绝。
 | `delRef` | 删除条目，并从所有组的 PEL 里移除对它们的引用 |
 | `acked` | 只删除已被所有组读取并确认的条目；还有组没读到或没确认的跳过 |
 
-- **能力**：`XACKDEL` 由 `xackdel`、`XDELEX` 与 `XTRIM` 的策略由 `streamRefPolicy` 守入口并包 `guard`，都是未知时禁用，
-  见 [capabilities](capabilities.md)「三态与 `usable`」。`XTRIM` 里策略是参数，不认的服务端回 `syntax error`，
-  那里用 `guard_argument`；同时带 `MINID` 时先认策略（它新得多）。
+- **能力**：`XACKDEL` 由 `xackdel`、`XDELEX` 由 `streamRefPolicy`、`XTRIM` 的策略由 `xtrimRefPolicy` 守入口并包 `guard`，
+  都是未知时禁用，见 [capabilities](capabilities.md)「三态与 `usable`」。`xtrimRefPolicy` 是参数级判据（Redis 8.2 起），
+  不认的服务端对 `XTRIM` 回 `syntax error`；同时带 `MINID` 时先认策略（它新得多）。
 - **`StreamDeleteOutcome` 按回复码的值直译**，顺序同 `ids`：1 → `deleted`、-1 → `missing`、2 → `referenced`。
   两个命令的文档里回复码列出的顺序不同，按位置猜会译反。认不出的码、格数与这一块的 ID 数不符都整块报错
   （`absorb_outcomes`）：少一格，后面每个 ID 的结局都会错位。
@@ -577,7 +578,8 @@ Redis 7 上被拒绝、判错时降级；只读会话两者都拒绝。
 | `XTRIM … ACKED` | 跳过还有引用的条目、删掉其余的，不在第一条还有引用的条目处停住；所以裁剪后长度可能仍大于保留条数 |
 | `XTRIM … DELREF` | 删除数同 `KEEPREF`，PEL 里对被删条目的引用一并移除 |
 | 策略写在阈值之前 | 服务端把它当成阈值，报 `value is not an integer` |
-| Redis 7 / Valkey 9 | 没有 `XACKDEL` / `XDELEX`（unknown command），`XTRIM` 带策略报 `syntax error` |
+| Redis 7 / Valkey 9.1 及更早 | 没有 `XACKDEL` / `XDELEX`（unknown command），`XTRIM` 带策略报 `syntax error` |
+| Valkey 9.2 | 有 `XACKDEL` / `XDELEX`；`XTRIM` 带策略仍报 `syntax error`（9.2.2 实测） |
 
 e2e：`tests/redis_stream_groups.rs`。三种策略对两个组 PEL 的实际效果（`XPENDING` 观察）、`acked` 下仍有引用的回 2、
 没有消费组时的 `XDELEX`、key 与组不存在、`XTRIM` 带策略的删除数、过千条分块，都在 Redis 8 上跑；Redis 7 上被入口守卫拒绝、

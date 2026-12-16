@@ -15,7 +15,8 @@ const label = {
   xautoclaim: '批量认领闲置消息（XAUTOCLAIM）',
   xnack: '释放待确认消息（XNACK）',
   xackdel: '确认并删除（XACKDEL）',
-  streamRefPolicy: '按引用策略删除与裁剪（KEEPREF / DELREF / ACKED）',
+  streamRefPolicy: '按引用策略删除（KEEPREF / DELREF / ACKED）',
+  xtrimRefPolicy: '按引用策略裁剪（KEEPREF / DELREF / ACKED）',
 } as const satisfies Record<CapabilityId, string>
 
 /** 「Valkey 8.1.10」；兼容声明与真实版本不同时附在括号里。 */

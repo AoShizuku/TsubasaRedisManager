@@ -141,6 +141,7 @@ pub enum CapabilityId {
     Xnack,
     Xackdel,
     StreamRefPolicy,
+    XtrimRefPolicy,
 }
 
 impl CapabilityId {
@@ -157,6 +158,7 @@ impl CapabilityId {
             CapabilityId::Xnack => "xnack",
             CapabilityId::Xackdel => "xackdel",
             CapabilityId::StreamRefPolicy => "streamRefPolicy",
+            CapabilityId::XtrimRefPolicy => "xtrimRefPolicy",
         }
     }
 }
@@ -404,7 +406,8 @@ const REGISTRY: &[Entry] = &[
         criterion: Criterion::Command("XNACK"),
         when_unknown: WhenUnknown::Allow,
     },
-    // 用户：Stream 待确认消息的「确认并删除…」（values/stream_write.rs 的 `stream_ack_delete`）。命令是 Redis 8.2 加的。
+    // 用户：Stream 待确认消息的「确认并删除…」（values/stream_write.rs 的 `stream_ack_delete`）。
+    // 命令是 Redis 8.2 加的，Valkey 9.2 起也有；按 COMMAND INFO 判，不用按实现登记版本。
     // 未知时禁用：不认的服务端只会报 unknown command，但选了 ACKED 以为「只删大家都确认过的」是安全的，
     // 这个预期要靠能力守住；挡住的代价只是少一个入口。
     Entry {
@@ -412,13 +415,25 @@ const REGISTRY: &[Entry] = &[
         criterion: Criterion::Command("XACKDEL"),
         when_unknown: WhenUnknown::Disable,
     },
-    // 用户：条目页「删除勾选」的引用策略（values/stream_write.rs 的 `stream_delete_ex`）与「裁剪…」的策略参数
-    // （`stream_trim` 带 policy）。判据是 XDELEX：XTRIM 的 KEEPREF / DELREF / ACKED 与它同在 8.2 加入，
-    // 而参数级判据要登记各实现的版本，命令级不用。未知时禁用，理由同 xackdel。
-    // XTRIM 里策略是参数，被拒的样子是 syntax error，那里用 `guard_argument`。
+    // 用户：条目页「删除勾选」的引用策略（values/stream_write.rs 的 `stream_delete_ex`）。
+    // 判据是 XDELEX 这条命令：Redis 8.2 起有，Valkey 9.2 起也有。
+    // 未知时禁用，理由同 xackdel。
     Entry {
         id: CapabilityId::StreamRefPolicy,
         criterion: Criterion::Command("XDELEX"),
+        when_unknown: WhenUnknown::Disable,
+    },
+    // 用户：「裁剪…」的策略参数（values/stream_write.rs 的 `stream_trim` 带 policy）。
+    // 判据是 XTRIM 的参数级能力：Redis 8.2 起认 KEEPREF / DELREF / ACKED。
+    // 不和 streamRefPolicy 合并：Valkey 9.2 有 XDELEX 与 XACKDEL，却还不认 XTRIM 的策略参数
+    // （9.2.2 实测 syntax error），两者不在同一个版本范围里。
+    // Valkey 没登记 since —— 不知道哪个版本会加，得 unknown；未知时禁用，理由同上。
+    Entry {
+        id: CapabilityId::XtrimRefPolicy,
+        criterion: Criterion::Argument {
+            command: "XTRIM",
+            since: &[(ServerFlavor::Redis, Since::Version(8, 2))],
+        },
         when_unknown: WhenUnknown::Disable,
     },
 ];
@@ -670,24 +685,6 @@ pub fn guard<T>(
     }
 }
 
-/// 同 `guard`，用在受保护的东西在这条命令里是**参数**的地方：命令级能力还管着另一条命令的参数时
-/// （`streamRefPolicy` 的判据是 `XDELEX`，也管 `XTRIM` 的 `KEEPREF` / `DELREF` / `ACKED`），
-/// 不认识参数的服务端回的是 `syntax error` 而不是 `unknown command`，按参数级的口径认。
-pub fn guard_argument<T>(
-    state: &AppState,
-    connection_id: &str,
-    runtime: &RedisSessionRuntime,
-    id: CapabilityId,
-    result: AppResult<T>,
-) -> AppResult<T> {
-    match result {
-        Err(AppError::RedisCommandFailed(detail)) if looks_unsupported_as_argument(&detail) => {
-            Err(degrade(state, connection_id, runtime, id, detail))
-        }
-        other => other,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -700,10 +697,10 @@ mod tests {
     const DRAGONFLY: &str =
         "# Server\r\nredis_version:7.4.0\r\ndragonfly_version:df-v2.0.2\r\nredis_mode:standalone\r\n";
     const KEYDB: &str = "# Server\r\nredis_version:6.3.4\r\nredis_mode:standalone\r\nexecutable:/data/keydb-server\r\nfeatures:cluster_mget\r\n";
-    // redis:7-alpine、redis:8-alpine、valkey/valkey:9-alpine
-    const REDIS_74: &str = "# Server\r\nredis_version:7.4.10\r\nredis_mode:standalone\r\n";
+    // redis:7-alpine（7.4.12）、redis:8-alpine（8.12.0）、valkey/valkey:9-alpine（9.2.2）
+    const REDIS_74: &str = "# Server\r\nredis_version:7.4.12\r\nredis_mode:standalone\r\n";
     const REDIS_8: &str = "# Server\r\nredis_version:8.12.0\r\nredis_mode:standalone\r\n";
-    const VALKEY_9: &str = "# Server\r\nredis_version:7.2.4\r\nserver_name:valkey\r\nvalkey_version:9.1.2\r\nvalkey_release_stage:ga\r\n";
+    const VALKEY_9: &str = "# Server\r\nredis_version:7.2.4\r\nserver_name:valkey\r\nvalkey_version:9.2.2\r\nvalkey_release_stage:ga\r\n";
 
     fn all_listed() -> CommandProbe {
         CommandProbe::Listed(probed_commands())
@@ -941,6 +938,75 @@ mod tests {
         ));
     }
 
+    /// XTRIM 的策略参数是参数级判据，与 XDELEX 的命令级判据分开：Valkey 9.2 有 XDELEX 却还不认
+    /// XTRIM 的 KEEPREF / DELREF / ACKED（9.2.2 实测 syntax error），Valkey 不登记 since。
+    #[test]
+    fn xtrim_ref_policy_is_argument_level_and_separate_from_xdelex() {
+        use CapabilityState::{Supported, Unknown, Unsupported};
+        let redis8 = ServerIdentity::parse(REDIS_8);
+        let cap = capability(&redis8, &all_listed(), CapabilityId::XtrimRefPolicy);
+        assert_eq!(cap.state, Supported);
+        assert_eq!(
+            cap.reason,
+            CapabilityReason::Available {
+                server: "Redis 8.12.0".into(),
+                compat_version: None,
+            }
+        );
+
+        let redis74 = ServerIdentity::parse(REDIS_74);
+        let cap = capability(&redis74, &all_listed(), CapabilityId::XtrimRefPolicy);
+        assert_eq!(cap.state, Unsupported);
+        assert!(!cap.usable);
+        assert_eq!(
+            cap.reason,
+            CapabilityReason::NeedsVersion {
+                server: "Redis 7.4.12".into(),
+                compat_version: None,
+                flavor: "Redis",
+                min: "8.2".into(),
+            }
+        );
+
+        let valkey9 = ServerIdentity::parse(VALKEY_9);
+        let trim = capability(&valkey9, &all_listed(), CapabilityId::XtrimRefPolicy);
+        assert_eq!(trim.state, Unknown);
+        assert!(!trim.usable, "未知时禁用");
+        assert_eq!(
+            trim.reason,
+            CapabilityReason::FlavorUnregistered {
+                server: "Valkey 9.2.2".into(),
+                compat_version: Some("7.2.4".into()),
+            }
+        );
+        // 同一台 Valkey 9 的 XDELEX 是命令级判据，照常可用
+        let delex = capability(&valkey9, &all_listed(), CapabilityId::StreamRefPolicy);
+        assert_eq!(delex.state, Supported);
+
+        let without_xtrim = CommandProbe::Listed(
+            probed_commands()
+                .into_iter()
+                .filter(|name| *name != "XTRIM")
+                .collect(),
+        );
+        let cap = capability(&redis8, &without_xtrim, CapabilityId::XtrimRefPolicy);
+        assert_eq!(cap.state, Unsupported);
+        assert_eq!(
+            cap.reason,
+            CapabilityReason::CommandMissing { command: "XTRIM" }
+        );
+
+        // 参数级判据认 syntax error；XDELEX 是命令级，语法错误不该降级它
+        assert!(looks_unsupported(
+            CapabilityId::XtrimRefPolicy,
+            "ERR syntax error"
+        ));
+        assert!(!looks_unsupported(
+            CapabilityId::StreamRefPolicy,
+            "ERR syntax error"
+        ));
+    }
+
     /// 字段 TTL 是 Redis 7.4 / Valkey 9 加的，HSETEX 晚一步（Redis 8 / Valkey 9）：
     /// 7.4 上两项分开，正是保存要走脚本的那个区间。
     #[test]
@@ -969,7 +1035,7 @@ mod tests {
         assert_eq!(
             ex.reason,
             CapabilityReason::NeedsVersion {
-                server: "Redis 7.4.10".into(),
+                server: "Redis 7.4.12".into(),
                 compat_version: None,
                 flavor: "Redis",
                 min: "8.0".into(),

@@ -747,7 +747,7 @@ export function deleteStreamConsumer(
 
 /**
  * XTRIM。`threshold`：`maxLen` 是非负整数的十进制串，`minId` 是 Stream ID。
- * `minId` 依赖能力 `xtrimMinId`；`policy` 为 null 时不写（同 `keepRef`），给了就依赖能力 `streamRefPolicy`。
+ * `minId` 依赖能力 `xtrimMinId`；`policy` 为 null 时不写（同 `keepRef`），给了就依赖能力 `xtrimRefPolicy`。
  * 返回删除数（`acked` 下只算真正删掉的）。
  */
 export function trimStream(

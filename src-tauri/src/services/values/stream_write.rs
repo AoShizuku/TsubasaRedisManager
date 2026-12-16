@@ -311,7 +311,7 @@ fn build_xtrim(
 
 /// XTRIM，返回删除数。删到 0 条 key 仍然在（Stream 不随清空消失）。
 ///
-/// `policy` 是 8.2 的引用策略（能力 `streamRefPolicy`）；不给时不写，行为同 `keepRef`。
+/// `policy` 是 8.2 的引用策略（能力 `xtrimRefPolicy`）；不给时不写，行为同 `keepRef`。
 /// `acked` 下删除数只算真正删掉的：还有组没读到或没确认的条目跳过（不删，也不挡住后面的），
 /// 所以裁剪之后长度可能仍大于保留条数（e2e 实测）。
 pub async fn stream_trim(
@@ -331,18 +331,18 @@ pub async fn stream_trim(
         capabilities::require(&runtime, CapabilityId::XtrimMinId)?;
     }
     if policy.is_some() {
-        capabilities::require(&runtime, CapabilityId::StreamRefPolicy)?;
+        capabilities::require(&runtime, CapabilityId::XtrimRefPolicy)?;
     }
     let mut executor = runtime.executor.lock().await;
     let mut result = executor.query_raw(command).await;
     // 策略先认：两者都带时服务端只回一句 syntax error，而策略（8.2）比 MINID（6.2）新得多，
-    // 能力判错时多半是它。策略的判据是 XDELEX 这条命令，在 XTRIM 里它却是参数，按参数的口径认
+    // 能力判错时多半是它。`xtrimRefPolicy` 是参数级判据，`guard` 按参数口径认 syntax error
     if policy.is_some() {
-        result = capabilities::guard_argument(
+        result = capabilities::guard(
             state,
             connection_id,
             &runtime,
-            CapabilityId::StreamRefPolicy,
+            CapabilityId::XtrimRefPolicy,
             result,
         );
     }

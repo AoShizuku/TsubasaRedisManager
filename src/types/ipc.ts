@@ -414,6 +414,7 @@ export const CAPABILITY_IDS = {
   xnack: 'xnack',
   xackdel: 'xackdel',
   streamRefPolicy: 'streamRefPolicy',
+  xtrimRefPolicy: 'xtrimRefPolicy',
 } as const
 export type CapabilityId = (typeof CAPABILITY_IDS)[keyof typeof CAPABILITY_IDS]
 
@@ -894,7 +895,8 @@ export interface StreamAutoclaimResult {
 export type StreamNackMode = 'silent' | 'fail' | 'fatal'
 
 /**
- * 删除条目时怎么处理各消费组 PEL 里对它的引用（`XACKDEL` / `XDELEX` / `XTRIM` 的策略，8.2 起）：
+ * 删除条目时怎么处理各消费组 PEL 里对它的引用（Redis 8.2 起的 `XACKDEL` / `XDELEX` / `XTRIM` 策略；
+ * Valkey 9.2 起有 `XACKDEL` 与 `XDELEX`，还没有 `XTRIM` 的策略参数）：
  * `keepRef` 删条目、引用留着悬空（同 `XDEL`）；`delRef` 连所有组的引用一起移除；
  * `acked` 只删已被所有组读取并确认的。
  */

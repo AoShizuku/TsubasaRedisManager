@@ -22,7 +22,7 @@ import type { StreamRefPolicy, StreamTrimStrategy } from '@/types/ipc'
  * 由父组件 `v-if` 挂载，关窗只发 `close`；成功发 `trimmed(删除数)`，刷新与通知归父组件。
  * 对话框本身就是确认，不再叠一层；按钮写明后果。默认精确（不带运算符，`=` 要 6.2+）：界面上的裁剪要可预期。
  * 试算只是提示：MAXLEN 按打开时刷新的长度算，MINID 不给数字（只能逐条读整个区间）。
- * 结果以返回的删除数为准。能力 streamRefPolicy 可用时多一组引用策略（默认 keepRef，与不带策略相同）。
+ * 结果以返回的删除数为准。能力 xtrimRefPolicy 可用时多一组引用策略（默认 keepRef，与不带策略相同）。
  * 见 doc/frontend/stream-viewer.md「裁剪」。
  */
 const props = defineProps<{
@@ -62,8 +62,8 @@ onMounted(async () => {
 
 /** MINID 要 Redis 6.2（能力 xtrimMinId）；不可用时选项置灰，原因原样用后端的 reason。 */
 const minIdBlocked = computed(() => capabilityBlockedReason(session.value?.capabilities, 'xtrimMinId'))
-/** 引用策略要 Redis 8.2（能力 streamRefPolicy）；不可用时不发策略，原因原样写在策略那一节。 */
-const policyBlocked = computed(() => capabilityBlockedReason(session.value?.capabilities, 'streamRefPolicy'))
+/** 引用策略要 Redis 8.2（能力 xtrimRefPolicy）；不可用时不发策略，原因原样写在策略那一节。 */
+const policyBlocked = computed(() => capabilityBlockedReason(session.value?.capabilities, 'xtrimRefPolicy'))
 /** 默认 keepRef：与不带策略的 XTRIM 相同，有没有这项能力，默认裁出来的结果都一样。 */
 const policy = ref<StreamRefPolicy>('keepRef')
 /** 实际发出去的策略。不可用时不带：能力在运行时降级后，已选的值不能再发出去。 */

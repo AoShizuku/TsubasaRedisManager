@@ -697,7 +697,7 @@ mod tests {
     const DRAGONFLY: &str =
         "# Server\r\nredis_version:7.4.0\r\ndragonfly_version:df-v2.0.2\r\nredis_mode:standalone\r\n";
     const KEYDB: &str = "# Server\r\nredis_version:6.3.4\r\nredis_mode:standalone\r\nexecutable:/data/keydb-server\r\nfeatures:cluster_mget\r\n";
-    // redis:7-alpine（7.4.12）、redis:8-alpine（8.12.0）、valkey/valkey:9-alpine（9.2.2）
+    // redis:7-alpine（7.4.12）、redis:8-alpine（8.12.0）、valkey/valkey:9.2-alpine（9.2.2）
     const REDIS_74: &str = "# Server\r\nredis_version:7.4.12\r\nredis_mode:standalone\r\n";
     const REDIS_8: &str = "# Server\r\nredis_version:8.12.0\r\nredis_mode:standalone\r\n";
     const VALKEY_9: &str = "# Server\r\nredis_version:7.2.4\r\nserver_name:valkey\r\nvalkey_version:9.2.2\r\nvalkey_release_stage:ga\r\n";

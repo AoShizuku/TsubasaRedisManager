@@ -564,7 +564,7 @@ Redis 7 上被拒绝、判错时降级；只读会话两者都拒绝。
 - **ID 校验、上限、分块与中途失败同 `XDEL`**，每一块自带 `IDS n`。中途失败报 `redis.stream_ack_delete_partial` /
   `redis.stream_delete_ex_partial`，只说已确认处理的条数与其中删掉的条数。两者重复执行都无害：删掉的、确认掉的第二次回 -1。
 
-实测（Redis 8.12），文档没写清或写法不同的以这张表为准：
+实测（Redis 8.12；`XACKDEL` / `XDELEX` 各行在 Valkey 9.2.2 上同样成立，不同的单列一行），文档没写清或写法不同的以这张表为准：
 
 | 情形 | 结果 |
 |---|---|
@@ -575,14 +575,16 @@ Redis 7 上被拒绝、判错时降级；只读会话两者都拒绝。
 | 「还有引用」的判据 | 在某个组的 PEL 里，**或者**还没投递给某个组（ID 大于它的 last-delivered-id）。建在末尾（`$`）的组不算引用 |
 | `XDELEX … ACKED`，Stream 没有消费组 | 回 1，照删（文档说可能回 2，实测不是） |
 | `XDELEX` / `XACKDEL` 对不存在的 key | 每个 ID 都是 -1 |
+| `XDELEX … ACKED`，有消费组，ID 不在流里 | 两家不同。Redis 8.12 先判「还有引用」：ID 大于某个组的 last-delivered-id 就回 2，哪怕条目早被别处删掉；Valkey 9.2.2 回 -1。ID 小于所有组的 last-delivered-id 时两家都回 -1 |
 | `XTRIM … ACKED` | 跳过还有引用的条目、删掉其余的，不在第一条还有引用的条目处停住；所以裁剪后长度可能仍大于保留条数 |
 | `XTRIM … DELREF` | 删除数同 `KEEPREF`，PEL 里对被删条目的引用一并移除 |
 | 策略写在阈值之前 | 服务端把它当成阈值，报 `value is not an integer` |
 | Redis 7 / Valkey 9.1 及更早 | 没有 `XACKDEL` / `XDELEX`（unknown command），`XTRIM` 带策略报 `syntax error` |
 | Valkey 9.2 | 有 `XACKDEL` / `XDELEX`；`XTRIM` 带策略仍报 `syntax error`（9.2.2 实测） |
 
-e2e：`tests/redis_stream_groups.rs`。三种策略对两个组 PEL 的实际效果（`XPENDING` 观察）、`acked` 下仍有引用的回 2、
-没有消费组时的 `XDELEX`、key 与组不存在、`XTRIM` 带策略的删除数、过千条分块，都在 Redis 8 上跑；Redis 7 上被入口守卫拒绝、
+e2e：`tests/redis_stream_groups.rs`。`XACKDEL` / `XDELEX` 的用例在 Redis 8 与 Valkey 9.2 上各跑一次：三种策略对两个组 PEL 的
+实际效果（`XPENDING` 观察）、`acked` 下仍有引用的回 2、`acked` 下不在流里的 ID（上表两家不同的那一行）、没有消费组时的 `XDELEX`、
+key 与组不存在、过千条分块。`XTRIM` 带策略的删除数只在 Redis 8 上跑（Valkey 还不认）；Redis 7 上被入口守卫拒绝、
 判错时降级（含 `XTRIM` 的 `syntax error`）；只读会话三者都拒绝。
 
 ## 位图

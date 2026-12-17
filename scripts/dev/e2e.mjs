@@ -42,6 +42,9 @@ const NO_PERSIST = ['--save', '', '--appendonly', 'no']
 // 能力探测矩阵（tests/redis_capabilities.rs；Redis 5 也是 tests/redis_stream_write.rs 与 tests/redis_stream_groups.rs 的老语法基线，
 // Redis 8 / Valkey 9 / Dragonfly 也是 tests/redis_hash_save.rs 与 tests/redis_hash_field_ttl.rs 的字段 TTL 样本）：身份字段与能力结论只能对着真实服务端定
 //
+// Valkey 9 钉到 9.2：XACKDEL / XDELEX 是 9.2 加的，tests/redis_stream_groups.rs 的引用策略用例在它上面跑。
+// 只写主版本（`9-alpine`）时，docker run 用的是各机器上已缓存的那一版，次版本不同，同一份断言有的机器过、有的不过。
+//
 // Redis 8 / Redis Stack 7.2 / valkey-bundle / Dragonfly 是 tests/redis_json.rs 的四家 JSON 实现。
 // Stack 与 valkey-bundle 的模块由入口脚本加载（Stack 的启动命令就是入口脚本，传 args 会把它换掉、丢掉模块），
 // 所以不传 args，关持久化走镜像认的环境变量（env）。值里刻意不带引号：两个入口脚本都把这个变量不加引号地展开，
@@ -52,7 +55,7 @@ const NO_PERSIST = ['--save', '', '--appendonly', 'no']
 const MATRIX = [
   { name: 'tsubasa-redis5', port: 6396, image: 'redis:5-alpine', cli: 'redis-cli', args: ['redis-server', ...NO_PERSIST], portVar: 'TEST_REDIS_5_PORT' },
   { name: 'tsubasa-valkey8', port: 6395, image: 'valkey/valkey:8-alpine', cli: 'valkey-cli', args: ['valkey-server', ...NO_PERSIST], portVar: 'TEST_VALKEY_8_PORT' },
-  { name: 'tsubasa-valkey9', port: 6394, image: 'valkey/valkey:9-alpine', cli: 'valkey-cli', args: ['valkey-server', ...NO_PERSIST], portVar: 'TEST_VALKEY_9_PORT' },
+  { name: 'tsubasa-valkey9', port: 6394, image: 'valkey/valkey:9.2-alpine', cli: 'valkey-cli', args: ['valkey-server', ...NO_PERSIST], portVar: 'TEST_VALKEY_9_PORT' },
   { name: 'tsubasa-keydb', port: 6393, image: 'eqalpha/keydb:latest', cli: 'keydb-cli', args: ['keydb-server', ...NO_PERSIST], portVar: 'TEST_KEYDB_PORT' },
   { name: 'tsubasa-dragonfly', port: 6392, image: 'docker.dragonflydb.io/dragonflydb/dragonfly:latest', cli: 'redis-cli', args: [], portVar: 'TEST_DRAGONFLY_PORT' },
   { name: 'tsubasa-redis8', port: 6391, image: 'redis:8-alpine', cli: 'redis-cli', args: ['redis-server', ...NO_PERSIST], portVar: 'TEST_REDIS_8_PORT' },

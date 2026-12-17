@@ -23,9 +23,10 @@ e2e 测试默认 `#[ignore]`，`npm run check` 必须在没有 Redis 的机器�
 单元测试喂的是手工构造的 `redis::Value`，而真正会出错的是真实服务端回什么形状：
 分页端点、集群路由、字节保真。改动 `services/values.rs`（含 `values/`）或连接层之后跑一次 e2e。
 
-`npm run e2e`（`scripts/dev/e2e.mjs`）除了 Redis 7 单机、集群、带密码实例与 Redis 6，还起一组能力矩阵：Redis 5 / 8、Valkey 8 / 9、
+`npm run e2e`（`scripts/dev/e2e.mjs`）除了 Redis 7 单机、集群、带密码实例与 Redis 6，还起一组能力矩阵：Redis 5 / 8、Valkey 8 / 9.2、
 KeyDB、Dragonfly（端口与镜像以脚本里的 `MATRIX` 为准），供 `tests/redis_capabilities.rs` 与
 `tests/redis_hash_save.rs`（Hash 字段 TTL 在各实现上的保存路径）用。
+Valkey 9 的镜像钉到次版本 `9.2-alpine`：引用策略的用例要 9.2 才有的 `XACKDEL` / `XDELEX`，只写主版本时各机器上缓存的次版本不同。
 身份字段与能力结论只能对着真实服务端定，见 [backend/capabilities](backend/capabilities.md)。
 JSON 的四家实现也在这个矩阵里：Redis 8（自带模块）、Redis Stack 7.2、valkey-bundle、Dragonfly，供 `tests/redis_json.rs` 用
 （端口变量 `TEST_REDIS_8_PORT`、`TEST_REDIS_STACK_PORT`、`TEST_VALKEY_BUNDLE_PORT`、`TEST_DRAGONFLY_PORT`）。

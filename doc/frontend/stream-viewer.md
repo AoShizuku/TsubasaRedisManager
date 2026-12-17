@@ -386,6 +386,8 @@ Redis 8.2 起删除可以带一个引用策略（Valkey 9.2 起有 `XACKDEL` 与
   差额用 `warn` 通知说出来。
 - `XDELEX` 成功后只移除结局是 `deleted` 与 `missing`（已经被别处删掉）的行，`referenced` 的条目还在、行留着；
   通知按结局计数（`entryDeleteNote`）。按 ID 移除，不看重读代数：对话框开着时表被重读过也一样对。
+  选 `acked` 时，Redis 对已被别处删掉、但还没投递给某个组的 ID 也回 `referenced`（Valkey 回 `missing`，
+  见 [backend/ipc-contract](../backend/ipc-contract.md)「Stream 引用策略」），这一行会留到下次重读。
 
 ## 追加消息
 

@@ -53,6 +53,15 @@ fn state_of(opened: &ConnectionOpened, id: CapabilityId) -> CapabilityState {
     opened.capabilities[&id].state
 }
 
+/// `"9.2.2"` → `(9, 2)`。矩阵里的镜像 tag 只钉到次版本或干脆是主版本，各机器上缓存的不一定是同一个版本：
+/// 依赖小版本的期望值按服务端报的版本定，不按 tag 定。
+fn major_minor(version: &str) -> (u32, u32) {
+    let mut parts = version
+        .split('.')
+        .map(|part| part.parse().unwrap_or_else(|_| panic!("version {version}")));
+    (parts.next().unwrap(), parts.next().unwrap_or(0))
+}
+
 /// redis:7-alpine 是 7.4：除了 Redis 8 才有的 HSETEX、XNACK（8.8）与 XACKDEL / XDELEX / XTRIM 策略（8.2），其余全部支持。
 fn assert_redis_7_4_baseline(opened: &ConnectionOpened) {
     for (id, capability) in &opened.capabilities {
@@ -289,8 +298,8 @@ async fn valkey_is_judged_by_its_own_version() {
         };
         assert_eq!(state_of(&opened, CapabilityId::HashFieldTtl), hash);
         assert_eq!(state_of(&opened, CapabilityId::HashSetEx), hash);
-        // XACKDEL 与 XDELEX 是 Valkey 9.2 加的；Valkey 8 没有
-        let stream = if major == "9." {
+        // XACKDEL 与 XDELEX 是 Valkey 9.2 加的：按实际版本判，不按主版本 —— 9.0 / 9.1 没有
+        let stream = if major_minor(&version) >= (9, 2) {
             CapabilityState::Supported
         } else {
             CapabilityState::Unsupported

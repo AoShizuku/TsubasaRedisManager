@@ -128,7 +128,8 @@ async function save() {
   }
   saving.value = true
   try {
-    const saved = await connections.save(draftFromForm(form.value))
+    const result = await connections.save(draftFromForm(form.value))
+    const saved = result.summary
     sessions.invalidateDraft(saved.key)
 
     /*
@@ -142,7 +143,12 @@ async function save() {
     for (const id of affected) tabs.closeBySession(id)
     await sessions.closeConnection(saved.key)
 
-    if (affected.length) {
+    if (result.unsavedSecrets.length > 0) {
+      ui.notify(
+        'warn',
+        affected.length ? t.connection.savedUnsavedSecretsReconnect : t.connection.savedUnsavedSecrets,
+      )
+    } else if (affected.length) {
       ui.notify('warn', t.connection.savedReconnect)
     } else {
       ui.notify('ok', isEdit.value ? t.connection.updated : t.connection.saved)

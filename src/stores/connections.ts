@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import * as api from '@/api/connections'
 import { toFault, type AppFault } from '@/api/invoke'
-import type { ConnectionSaveDraft, ConnectionSummary } from '@/types/ipc'
+import type { ConnectionSaveDraft, ConnectionSaveResult, ConnectionSummary } from '@/types/ipc'
 
 const RECENT_KEY = 'tsubasa.recent.v1'
 const RECENT_LIMIT = 6
@@ -53,10 +53,10 @@ export const useConnectionsStore = defineStore('connections', () => {
     }
   }
 
-  async function save(draft: ConnectionSaveDraft): Promise<ConnectionSummary> {
-    const saved = await api.saveConnection(draft)
+  async function save(draft: ConnectionSaveDraft): Promise<ConnectionSaveResult> {
+    const result = await api.saveConnection(draft)
     await refresh()
-    return saved
+    return result
   }
 
   async function remove(key: string) {

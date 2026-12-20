@@ -3,7 +3,8 @@ use crate::models::{
     BatchDeleteTaskOptions, BatchTtlTaskOptions, CommandLogEvent, CommandResult, ConnectionConfig,
     ConnectionOpened, ConnectionStatusEvent, ExportKeysTaskOptions, ImportKeysTaskOptions,
     KeyListResult, KeyMeta, KeyScanTaskOptions, MemoryAnalysisTaskOptions, RedisText,
-    SubscriptionTaskOptions, TaskStarted, TaskStatusSnapshot, TtlCondition, TtlMode,
+    SubscriptionTaskOptions, TaskStarted, TaskStatusSnapshot, TransientSecrets, TtlCondition,
+    TtlMode,
 };
 use crate::services::credential_store::{connection_store_error, KeyringCredentialStore};
 use crate::services::redis_values::{decode_key, decode_keys};
@@ -90,15 +91,23 @@ pub async fn redis_open_stored_connection(
     state: State<'_, AppState>,
     connection_key: String,
     db: Option<i64>,
+    transient_secrets: Option<TransientSecrets>,
 ) -> AppResult<ConnectionOpened> {
     let path = connections_path(&app)?;
     let secrets = KeyringCredentialStore;
+    let transient_version = state.transient_secrets_version(&connection_key);
+    let effective_transient =
+        effective_transient_secrets(state.inner(), &connection_key, transient_secrets.as_ref());
     let config = crate::services::connection_store::resolve_connection_config(
         path,
         &secrets,
         &connection_key,
         db,
+        effective_transient.as_ref(),
     )?;
+    // 静态配置校验（如降级保存的 SSH 连接缺少密码与私钥时的 `config.ssh_auth_required`）放在
+    // `connecting` / `failed` 事件之前，避免前端在弹临时凭据框的同时收到一条常驻红色失败 toast。
+    crate::services::config::build_connection_plan(&config)?;
     let connection_name = connection_name_for_config(&config);
 
     emit_connection_status(
@@ -115,6 +124,13 @@ pub async fn redis_open_stored_connection(
     let result = crate::services::connection::open_connection(state.inner(), config).await;
     match result {
         Ok(opened) => {
+            if let Some(incoming) = transient_secrets.as_ref() {
+                state.merge_transient_secrets_if_unchanged(
+                    &connection_key,
+                    transient_version,
+                    incoming,
+                );
+            }
             emit_connection_status(
                 &app,
                 connection_status_event(
@@ -141,6 +157,20 @@ pub async fn redis_open_stored_connection(
             Err(err)
         }
     }
+}
+
+fn effective_transient_secrets(
+    state: &AppState,
+    connection_key: &str,
+    incoming: Option<&TransientSecrets>,
+) -> Option<TransientSecrets> {
+    let mut merged = state
+        .transient_secrets_for(connection_key)
+        .unwrap_or_default();
+    if let Some(incoming) = incoming {
+        merged.merge_from(incoming);
+    }
+    (!merged.is_empty()).then_some(merged)
 }
 
 #[tauri::command]
@@ -1380,8 +1410,11 @@ async fn emit_command_log(
 
 #[cfg(test)]
 mod tests {
-    use super::{connection_status_event, summarize_cli_for_log};
+    use super::{connection_status_event, effective_transient_secrets, summarize_cli_for_log};
     use crate::error::AppError;
+    use crate::models::TransientSecrets;
+    use crate::services::credential_store::SecretField;
+    use crate::state::AppState;
 
     #[test]
     fn summarizes_cli_args_for_command_log() {
@@ -1416,5 +1449,46 @@ mod tests {
         assert!(serialized.get("connectionKey").is_some());
         assert!(serialized.get("connection_id").is_none());
         assert!(!serialized.to_string().contains("redis-secret"));
+    }
+
+    #[test]
+    fn effective_transient_secrets_combines_cached_and_incoming_for_db_switch() {
+        let state = AppState::default();
+        assert_eq!(effective_transient_secrets(&state, "conn-1", None), None);
+
+        // 首次只带 redisAuth；成功建连后会写进缓存，供切 DB（incoming 为 None）直接复用
+        let first = TransientSecrets {
+            redis_auth: Some("redis-pw".into()),
+            ..Default::default()
+        };
+        let eff = effective_transient_secrets(&state, "conn-1", Some(&first)).unwrap();
+        assert_eq!(eff.get(SecretField::RedisAuth), Some("redis-pw"));
+
+        let version = state.transient_secrets_version("conn-1");
+        state.merge_transient_secrets_if_unchanged("conn-1", version, &first);
+        let reused = effective_transient_secrets(&state, "conn-1", None).unwrap();
+        assert_eq!(reused.get(SecretField::RedisAuth), Some("redis-pw"));
+
+        // 后续补传 sshPassword 时，不覆盖已缓存的 redisAuth
+        let extra = TransientSecrets {
+            ssh_password: Some("ssh-pw".into()),
+            ..Default::default()
+        };
+        let combined = effective_transient_secrets(&state, "conn-1", Some(&extra)).unwrap();
+        assert_eq!(combined.get(SecretField::RedisAuth), Some("redis-pw"));
+        assert_eq!(combined.get(SecretField::SshPassword), Some("ssh-pw"));
+
+        // 保存或删除连接清除缓存后，不再复用
+        state.clear_transient_secrets("conn-1");
+        assert_eq!(effective_transient_secrets(&state, "conn-1", None), None);
+    }
+
+    #[test]
+    fn redis_open_stored_connection_argument_names_match_frontend_payloads() {
+        let source = include_str!("redis.rs").replace("\r\n", "\n");
+
+        assert!(source.contains(
+            "pub async fn redis_open_stored_connection(\n    app: AppHandle,\n    state: State<'_, AppState>,\n    connection_key: String,\n    db: Option<i64>,\n    transient_secrets: Option<TransientSecrets>,"
+        ));
     }
 }

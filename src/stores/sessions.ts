@@ -2,7 +2,13 @@ import { defineStore } from 'pinia'
 import { computed, reactive, ref, shallowRef, triggerRef, watch } from 'vue'
 import * as redis from '@/api/redis'
 import { getConnection } from '@/api/connections'
-import { AppFault, toFault } from '@/api/invoke'
+import {
+  AppFault,
+  SECRET_MISSING,
+  SECRET_UNAVAILABLE,
+  SSH_AUTH_REQUIRED,
+  toFault,
+} from '@/api/invoke'
 import { t } from '@/i18n'
 import {
   buildKeyTree,
@@ -17,14 +23,69 @@ import type {
   Capabilities,
   CapabilityChangeEvent,
   ConnectionEditDraft,
+  ConnectionOpened,
   ConnectionStatus,
+  ConnectionSummary,
   KeyEntry,
+  SecretField,
   ServerIdentity,
   TaskEventItem,
+  TransientSecrets,
 } from '@/types/ipc'
 import { useConnectionsStore } from './connections'
 import { useSettingsStore } from './settings'
 import { useTasksStore } from './tasks'
+import { useUiStore } from './ui'
+
+/** 用户取消了临时凭据输入框：不算连接失败，调用方据此静默返回，不弹错误通知。 */
+export const OPEN_CANCELLED = 'frontend.open_cancelled'
+
+export function isOpenCancelled(error: unknown): boolean {
+  return error instanceof AppFault && error.code === OPEN_CANCELLED
+}
+
+function createOpenCancelledError(): AppFault {
+  return new AppFault({
+    code: OPEN_CANCELLED,
+    message: 'Connection cancelled',
+    detail: null,
+    recoverable: true,
+  })
+}
+
+const SECRET_FIELDS: readonly SecretField[] = [
+  'redisAuth',
+  'sshPassword',
+  'sshPassphrase',
+  'sentinelNodePassword',
+]
+
+function isSecretField(value: unknown): value is SecretField {
+  return typeof value === 'string' && (SECRET_FIELDS as readonly string[]).includes(value)
+}
+
+function secretFieldsFor(draft: ConnectionEditDraft): SecretField[] {
+  const fields: SecretField[] = ['redisAuth']
+  if (draft.sshOptions) fields.push('sshPassword', 'sshPassphrase')
+  if (draft.sentinelOptions) fields.push('sentinelNodePassword')
+  return fields
+}
+
+function connectionDisplayName(draft: ConnectionEditDraft, summary?: ConnectionSummary): string {
+  return draft.name?.trim() || summary?.name || `${draft.host}:${draft.port}`
+}
+
+function mergeTransientSecrets(
+  previous: TransientSecrets | undefined,
+  entered: TransientSecrets,
+): TransientSecrets {
+  const merged: TransientSecrets = { ...(previous ?? {}) }
+  for (const field of SECRET_FIELDS) {
+    const value = entered[field]
+    if (typeof value === 'string' && value.trim().length > 0) merged[field] = value
+  }
+  return merged
+}
 
 /**
  * 运行态会话。一个会话 = 一次 redis_open_connection，且它是 **DB 级** 的：
@@ -174,6 +235,7 @@ export const useSessionsStore = defineStore('sessions', () => {
   const settings = useSettingsStore()
   const connections = useConnectionsStore()
   const tasks = useTasksStore()
+  const ui = useUiStore()
 
   const sessions = reactive(new Map<string, Session>())
   /** sessionId → 搜索任务挂载点。普通 Map，见 SearchRuntime 的说明。 */
@@ -320,7 +382,11 @@ export const useSessionsStore = defineStore('sessions', () => {
 
   /* ── 打开 / 关闭 ─────────────────────────────────────── */
 
-  async function openDb(connectionKey: string, db: number): Promise<string> {
+  async function openDb(
+    connectionKey: string,
+    db: number,
+    initialTransient?: TransientSecrets,
+  ): Promise<string> {
     const existing = openedDbs.get(sessionKeyOf(connectionKey, db))
     if (existing && sessions.has(existing)) {
       activeSessionId.value = existing
@@ -329,17 +395,60 @@ export const useSessionsStore = defineStore('sessions', () => {
 
     connecting.add(connectionKey)
     try {
-      return await openDbInner(connectionKey, db)
+      return await openDbInner(connectionKey, db, initialTransient)
     } finally {
       // 失败路径也要清掉，否则那一行会一直转圈
       connecting.delete(connectionKey)
     }
   }
 
-  async function openDbInner(connectionKey: string, db: number): Promise<string> {
+  async function openDbInner(
+    connectionKey: string,
+    db: number,
+    initialTransient?: TransientSecrets,
+  ): Promise<string> {
     const draft = await draftOf(connectionKey)
     const summary = connections.byKey.get(connectionKey)
-    const opened = await redis.openStoredConnection(connectionKey, db)
+    // 临时凭据只留在这次建连调用的局部变量里，绝不放进 Pinia 响应式状态
+    let transient: TransientSecrets | undefined = initialTransient
+    let opened: ConnectionOpened
+
+    for (;;) {
+      try {
+        opened = await (transient
+          ? redis.openStoredConnection(connectionKey, db, transient)
+          : redis.openStoredConnection(connectionKey, db))
+        break
+      } catch (error) {
+        const fault = toFault(error)
+        if (
+          fault.code !== SECRET_UNAVAILABLE &&
+          fault.code !== SECRET_MISSING &&
+          fault.code !== SSH_AUTH_REQUIRED
+        ) {
+          throw fault
+        }
+        // 等用户输入期间暂停侧栏转圈，免得像卡死在连接中
+        connecting.delete(connectionKey)
+        const fields = secretFieldsFor(draft)
+        const missingField: SecretField | null =
+          fault.code === SECRET_MISSING && isSecretField(fault.args.field)
+            ? fault.args.field
+            : fault.code === SSH_AUTH_REQUIRED
+              ? 'sshPassword'
+              : null
+        if (missingField && !fields.includes(missingField)) fields.push(missingField)
+        const entered = await ui.promptSecrets({
+          connectionName: connectionDisplayName(draft, summary),
+          reason: fault.message,
+          fields,
+          missingField,
+        })
+        if (!entered) throw createOpenCancelledError()
+        transient = mergeTransientSecrets(transient, entered)
+        connecting.add(connectionKey)
+      }
+    }
 
     const session: Session = {
       id: opened.connectionId,
@@ -383,12 +492,27 @@ export const useSessionsStore = defineStore('sessions', () => {
    * 展开一个实例：按它自己配置的默认 db 打开会话，而不是无脑 db0 ——
    * 配成 db3 的连接展开后应该直接落在 db3。
    */
-  async function openConnection(connectionKey: string) {
+  async function openConnection(connectionKey: string, transient?: TransientSecrets) {
     const draft = await draftOf(connectionKey)
     const db = draft.db ?? 0
-    await openDb(connectionKey, db)
+    await openDb(connectionKey, db, transient)
     expandedConnections.add(connectionKey)
     expandedDbs.add(sessionKeyOf(connectionKey, db))
+  }
+
+  /**
+   * 主动弹出临时凭据框并连接：给密钥链不可用时保存的无密码连接，
+   * 或想仅本次覆盖凭据的场景一个显式入口。取消直接返回，不抛错。
+   */
+  async function openConnectionWithTransientSecrets(connectionKey: string) {
+    const draft = await draftOf(connectionKey)
+    const summary = connections.byKey.get(connectionKey)
+    const entered = await ui.promptSecrets({
+      connectionName: connectionDisplayName(draft, summary),
+      fields: secretFieldsFor(draft),
+    })
+    if (!entered) return
+    await openConnection(connectionKey, entered)
   }
 
   async function closeSession(sessionId: string) {
@@ -1182,6 +1306,7 @@ export const useSessionsStore = defineStore('sessions', () => {
     draftOf,
     invalidateDraft,
     openConnection,
+    openConnectionWithTransientSecrets,
     openDb,
     closeSession,
     closeConnection,

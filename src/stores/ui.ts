@@ -4,6 +4,7 @@ import { toFault } from '@/api/invoke'
 import { t } from '@/i18n'
 import type { KeyScope } from '@/lib/keyScope'
 import type { KeyId } from '@/lib/redisKey'
+import type { SecretField, TransientSecrets } from '@/types/ipc'
 
 export type ToastKind = 'ok' | 'warn' | 'danger' | 'info'
 
@@ -98,6 +99,18 @@ let toastId = 0
 export type KeyWriteTarget =
   | { mode: 'create'; sessionId: string; prefix: string }
   | { mode: 'clone'; sessionId: string; key: KeyId; taskId?: string }
+
+/** 临时凭据输入框的打开参数。秘密值绝不进 Pinia 状态，只经 Promise 返回调用方。 */
+export interface SecretPromptOptions {
+  connectionName: string
+  reason?: string
+  fields: SecretField[]
+  missingField?: SecretField | null
+}
+
+export type SecretPromptState = SecretPromptOptions & {
+  resolve: (value: TransientSecrets | null) => void
+}
 
 /** 对话框、通知这类跨组件的界面状态。 */
 export const useUiStore = defineStore('ui', () => {
@@ -232,6 +245,32 @@ export const useUiStore = defineStore('ui', () => {
     promptResolve = null
   }
 
+  /* 临时凭据输入框（密钥链不可用、凭据缺失，或用户手动「使用临时凭据连接」）。
+     秘密值不落进 Pinia 状态：只由对话框局部 ref 持有，提交后直接经 Promise 交还调用方并立即清掉状态。
+     单槽位，新的顶掉旧的时旧的按取消（null）了结，理由同确认框。 */
+  const secretPromptState = ref<SecretPromptState | null>(null)
+
+  function promptSecrets(options: SecretPromptOptions): Promise<TransientSecrets | null> {
+    const superseded = secretPromptState.value?.resolve
+    secretPromptState.value = null
+    superseded?.(null)
+    return new Promise<TransientSecrets | null>((resolve) => {
+      secretPromptState.value = {
+        connectionName: options.connectionName,
+        reason: options.reason,
+        fields: [...options.fields],
+        missingField: options.missingField ?? null,
+        resolve,
+      }
+    })
+  }
+
+  function resolveSecretPrompt(value: TransientSecrets | null) {
+    const resolve = secretPromptState.value?.resolve
+    secretPromptState.value = null
+    resolve?.(value)
+  }
+
   /* 批量设置 TTL。低频、高风险，所以是 modal 而不是单 key 那种 popover ——
      判据见 doc/frontend/batch.md「批量不是 for 循环」。 */
   const batchTtlDialog = ref<BatchTtlTarget | null>(null)
@@ -320,6 +359,9 @@ export const useUiStore = defineStore('ui', () => {
     promptState,
     prompt,
     resolvePrompt,
+    secretPromptState,
+    promptSecrets,
+    resolveSecretPrompt,
     notify,
     notifyError,
     dismiss,

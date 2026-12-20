@@ -85,3 +85,9 @@ export async function call<T>(command: string, args?: Record<string, unknown>): 
 export const READONLY_REJECTED = 'redis.readonly_write_rejected'
 /** 会话已经不存在（连接被关掉、后端重启）。上层应当清理该连接的所有标签页。 */
 export const CONNECTION_GONE = 'redis.connection_not_found'
+/** 系统密钥链不可用：打开连接时弹临时凭据框，保存时降级为不存密码。 */
+export const SECRET_UNAVAILABLE = 'connection_store.secret_unavailable'
+/** 配置标记已保存但密钥链里找不到对应凭据：打开连接时弹临时凭据框。 */
+export const SECRET_MISSING = 'connection_store.secret_missing'
+/** SSH 隧道缺少密码或私钥（例如保存时密钥链不可用导致 SSH 密码未落盘）：打开连接时弹临时凭据框。 */
+export const SSH_AUTH_REQUIRED = 'config.ssh_auth_required'

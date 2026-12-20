@@ -11,11 +11,12 @@ import { isBinaryKey, keyIdBase64, keyIdText, keyLabel, keyLabelEscaped, type Ke
 import { formatApproxPercent, formatCount, formatPartialCount, formatTtl } from '@/lib/format'
 import { treeRowHeight } from '@/lib/rowHeight'
 import { useConnectionsStore } from '@/stores/connections'
-import { useSessionsStore } from '@/stores/sessions'
+import { isOpenCancelled, useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
 import { useTabsStore } from '@/stores/tabs'
 import { useUiStore } from '@/stores/ui'
 import { t } from '@/i18n'
+import type { ConnectionSummary } from '@/types/ipc'
 import { useSidebarRows, type SidebarRow } from './sidebarRows'
 
 const connections = useConnectionsStore()
@@ -30,7 +31,10 @@ async function createInDb(row: Extract<SidebarRow, { kind: 'db' }>) {
   try {
     const id = row.sessionId ?? await sessions.openDb(row.connectionKey, row.db)
     ui.openCreateKey(id)
-  } catch (error) { ui.notifyError(error, t.sidebar.toasts.openDatabaseFailed) }
+  } catch (error) {
+    if (isOpenCancelled(error)) return
+    ui.notifyError(error, t.sidebar.toasts.openDatabaseFailed)
+  }
 }
 
 function createInPrefix(sessionId: string, prefix: string | null) {
@@ -174,6 +178,7 @@ async function activate(row: SidebarRow) {
         try {
           await sessions.openConnection(row.connection.key)
         } catch (error) {
+          if (isOpenCancelled(error)) return
           ui.notifyError(error, t.sidebar.toasts.connectFailed(row.connection.name))
         }
       }
@@ -187,6 +192,7 @@ async function activate(row: SidebarRow) {
           sessions.expandedDbs.add(`${row.connectionKey}/${row.db}`)
           sessions.activeSessionId = id
         } catch (error) {
+          if (isOpenCancelled(error)) return
           ui.notifyError(error, t.sidebar.toasts.openDbFailed(row.db))
         }
       }
@@ -310,13 +316,25 @@ function exportKey(sessionId: string, key: KeyId) {
   ui.openExport({ sessionId, keys: [key], pattern: '', scope: 'keys' })
 }
 
+async function connectWithCredentials(connection: ConnectionSummary) {
+  try {
+    await sessions.openConnectionWithTransientSecrets(connection.key)
+  } catch (error) {
+    if (isOpenCancelled(error)) return
+    ui.notifyError(error, t.sidebar.toasts.connectFailed(connection.name))
+  }
+}
+
 /** DB 行可能还没打开：与「新建 Key…」一样先开会话，只读判断交给对话框（它读的是会话）。 */
 async function transferInDb(row: Extract<SidebarRow, { kind: 'db' }>, action: 'export' | 'import') {
   try {
     const sessionId = row.sessionId ?? await sessions.openDb(row.connectionKey, row.db)
     if (action === 'export') ui.openExport({ sessionId, keys: [], pattern: '*', scope: 'pattern' })
     else ui.openImport({ sessionId })
-  } catch (error) { ui.notifyError(error, t.sidebar.toasts.openDatabaseFailed) }
+  } catch (error) {
+    if (isOpenCancelled(error)) return
+    ui.notifyError(error, t.sidebar.toasts.openDatabaseFailed)
+  }
 }
 
 function isReadonly(sessionId: string) {
@@ -534,6 +552,13 @@ watch(
           <div class="menu-cap clip">{{ row.connection.host }}:{{ row.connection.port }}</div>
           <MenuItem icon="plug" @select="activate(row)">
             {{ row.expanded ? t.sidebar.menu.collapse : t.sidebar.menu.connectAndExpand }}
+          </MenuItem>
+          <MenuItem
+            icon="key"
+            :disabled="sessions.sessionIdsFor(row.connection.key).length > 0"
+            @select="connectWithCredentials(row.connection)"
+          >
+            {{ t.sidebar.menu.connectWithCredentials }}
           </MenuItem>
           <MenuItem icon="pencil" @select="ui.openConnectionDialog(row.connection.key)">
             {{ t.sidebar.menu.editConnection }}

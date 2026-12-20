@@ -13,6 +13,7 @@ import ExportDialog from '@/components/dialogs/ExportDialog.vue'
 import ImportDialog from '@/components/dialogs/ImportDialog.vue'
 import KeyWriteDialog from '@/components/dialogs/KeyWriteDialog.vue'
 import ConnectionDialog from '@/components/dialogs/ConnectionDialog.vue'
+import SecretPromptDialog from '@/components/dialogs/SecretPromptDialog.vue'
 import SettingsDialog from '@/components/dialogs/SettingsDialog.vue'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 import PromptDialog from '@/components/ui/PromptDialog.vue'
@@ -110,6 +111,7 @@ onBeforeUnmount(() => {
     <ImportDialog />
     <ConfirmDialog />
     <PromptDialog />
+    <SecretPromptDialog />
     <Toasts />
   </TooltipProvider>
 </template>

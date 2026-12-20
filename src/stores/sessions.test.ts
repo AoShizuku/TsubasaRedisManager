@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import * as redis from '@/api/redis'
 import { getConnection } from '@/api/connections'
 import { onTaskProgress } from '@/api/events'
+import { AppFault } from '@/api/invoke'
 import type {
   Capability,
   CapabilityReason,
@@ -19,9 +20,10 @@ import type {
 import type { LoadedKey } from '@/lib/keyTree'
 import { keyId, textKeyId } from '@/lib/redisKey'
 import { textValue } from '@/lib/redisText'
-import { useSessionsStore } from './sessions'
+import { isOpenCancelled, useSessionsStore } from './sessions'
 import { useSettingsStore } from './settings'
 import { useTasksStore } from './tasks'
+import { useUiStore } from './ui'
 
 /*
  * 会话 store 的一切网络行为都走 `@/api/*`，把这一层 mock 掉之后，
@@ -1004,5 +1006,186 @@ describe('失效的 key 标灰（markStale）', () => {
     expect(keyNames(session)).toEqual(['user:1', 'user:2', 'user:3'])
     expect(store.isStale(SESSION_ID, textKeyId('user:1'))).toBe(false)
     expect(store.isStale(SESSION_ID, textKeyId('user:2'))).toBe(true)
+  })
+})
+
+describe('临时凭据与降级建连', () => {
+  const sshSentinelDraft: ConnectionEditDraft = {
+    ...draft,
+    name: 'prod-redis',
+    sshOptions: {
+      host: 'bastion.example.com',
+      port: 22,
+      username: 'ops',
+    },
+    sentinelOptions: {
+      masterName: 'mymaster',
+    },
+  }
+
+  function fault(code: string, args: Record<string, string | number> = {}): AppFault {
+    return new AppFault({ code, message: code, args, detail: null, cause: null, recoverable: true })
+  }
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.resetAllMocks()
+    vi.mocked(getConnection).mockResolvedValue(draft)
+    vi.mocked(redis.getDatabaseList).mockResolvedValue([{ index: 0, keys: 0 }])
+    vi.mocked(redis.scanKeys).mockResolvedValue({ keys: [], cursor: '0', completed: true })
+    vi.mocked(redis.closeConnection).mockResolvedValue(undefined)
+  })
+
+  it('遇到 secret_unavailable：暂停转圈、弹出对应字段的临时凭据框，提交后带凭据重试成功', async () => {
+    vi.mocked(getConnection).mockResolvedValue(sshSentinelDraft)
+    vi.mocked(redis.openStoredConnection)
+      .mockRejectedValueOnce(fault('connection_store.secret_unavailable', { backend: 'secret-service' }))
+      .mockResolvedValueOnce({ ...opened, connectionId: SESSION_ID })
+
+    const store = useSessionsStore()
+    const ui = useUiStore()
+    const opening = store.openDb('conn-a', 0)
+
+    await vi.waitFor(() => {
+      expect(ui.secretPromptState).not.toBeNull()
+    })
+    // 弹窗等待用户输入期间必须停掉转圈
+    expect(store.isConnecting('conn-a')).toBe(false)
+    expect(ui.secretPromptState?.connectionName).toBe('prod-redis')
+    expect(ui.secretPromptState?.reason).toContain('gnome-keyring')
+    expect(ui.secretPromptState?.fields).toEqual([
+      'redisAuth',
+      'sshPassword',
+      'sshPassphrase',
+      'sentinelNodePassword',
+    ])
+    expect(ui.secretPromptState?.missingField).toBeNull()
+
+    ui.resolveSecretPrompt({ redisAuth: 'r-pass', sshPassword: 's-pass' })
+    const sessionId = await opening
+
+    expect(sessionId).toBe(SESSION_ID)
+    expect(store.isConnecting('conn-a')).toBe(false)
+    expect(vi.mocked(redis.openStoredConnection)).toHaveBeenNthCalledWith(1, 'conn-a', 0)
+    expect(vi.mocked(redis.openStoredConnection)).toHaveBeenNthCalledWith(2, 'conn-a', 0, {
+      redisAuth: 'r-pass',
+      sshPassword: 's-pass',
+    })
+  })
+
+  it('遇到 secret_missing：把缺失字段标给对话框，多轮重试时合并已填凭据', async () => {
+    vi.mocked(getConnection).mockResolvedValue(sshSentinelDraft)
+    vi.mocked(redis.openStoredConnection)
+      .mockRejectedValueOnce(fault('connection_store.secret_missing', { field: 'redisAuth' }))
+      .mockRejectedValueOnce(fault('connection_store.secret_missing', { field: 'sshPassword' }))
+      .mockResolvedValueOnce({ ...opened, connectionId: SESSION_ID })
+
+    const store = useSessionsStore()
+    const ui = useUiStore()
+    const opening = store.openDb('conn-a', 0)
+
+    await vi.waitFor(() => {
+      expect(ui.secretPromptState?.missingField).toBe('redisAuth')
+    })
+    ui.resolveSecretPrompt({ redisAuth: 'r-pass' })
+
+    await vi.waitFor(() => {
+      expect(ui.secretPromptState?.missingField).toBe('sshPassword')
+    })
+    ui.resolveSecretPrompt({ sshPassword: 's-pass' })
+
+    await expect(opening).resolves.toBe(SESSION_ID)
+    expect(vi.mocked(redis.openStoredConnection)).toHaveBeenNthCalledWith(3, 'conn-a', 0, {
+      redisAuth: 'r-pass',
+      sshPassword: 's-pass',
+    })
+  })
+
+  it('遇到 config.ssh_auth_required：将 sshPassword 标为缺失并重试成功', async () => {
+    vi.mocked(getConnection).mockResolvedValue(sshSentinelDraft)
+    vi.mocked(redis.openStoredConnection)
+      .mockRejectedValueOnce(fault('config.ssh_auth_required'))
+      .mockResolvedValueOnce({ ...opened, connectionId: SESSION_ID })
+
+    const store = useSessionsStore()
+    const ui = useUiStore()
+    const opening = store.openDb('conn-a', 0)
+
+    await vi.waitFor(() => {
+      expect(ui.secretPromptState?.missingField).toBe('sshPassword')
+    })
+    ui.resolveSecretPrompt({ sshPassword: 'ssh-only' })
+
+    await expect(opening).resolves.toBe(SESSION_ID)
+    expect(vi.mocked(redis.openStoredConnection)).toHaveBeenNthCalledWith(2, 'conn-a', 0, {
+      sshPassword: 'ssh-only',
+    })
+  })
+
+  it('取消临时凭据框：抛出可识别的取消错误、停掉转圈且不建立会话', async () => {
+    vi.mocked(redis.openStoredConnection).mockRejectedValueOnce(
+      fault('connection_store.secret_unavailable', { backend: 'windows' }),
+    )
+
+    const store = useSessionsStore()
+    const ui = useUiStore()
+    const opening = store.openDb('conn-a', 0)
+
+    await vi.waitFor(() => {
+      expect(ui.secretPromptState).not.toBeNull()
+    })
+    ui.resolveSecretPrompt(null)
+
+    let caught: unknown = null
+    try {
+      await opening
+    } catch (error) {
+      caught = error
+    }
+    expect(isOpenCancelled(caught)).toBe(true)
+    expect(store.isConnecting('conn-a')).toBe(false)
+    expect(store.sessions.size).toBe(0)
+  })
+
+  it('非凭据错误直接透出，不弹临时凭据框', async () => {
+    const err = fault('redis.connection_failed')
+    vi.mocked(redis.openStoredConnection).mockRejectedValueOnce(err)
+
+    const store = useSessionsStore()
+    const ui = useUiStore()
+    await expect(store.openDb('conn-a', 0)).rejects.toBe(err)
+    expect(ui.secretPromptState).toBeNull()
+    expect(store.isConnecting('conn-a')).toBe(false)
+  })
+
+  it('openConnectionWithTransientSecrets：先弹窗再直接带凭据建连；取消时静默返回', async () => {
+    vi.mocked(redis.openStoredConnection).mockResolvedValue({ ...opened, connectionId: SESSION_ID })
+
+    const store = useSessionsStore()
+    const ui = useUiStore()
+
+    // 取消：不发连接请求，不抛错
+    const cancelled = store.openConnectionWithTransientSecrets('conn-a')
+    await vi.waitFor(() => {
+      expect(ui.secretPromptState).not.toBeNull()
+    })
+    expect(ui.secretPromptState?.reason).toBeUndefined()
+    expect(ui.secretPromptState?.fields).toEqual(['redisAuth'])
+    ui.resolveSecretPrompt(null)
+    await expect(cancelled).resolves.toBeUndefined()
+    expect(redis.openStoredConnection).not.toHaveBeenCalled()
+
+    // 提交：直接带着临时凭据建连并展开
+    const connecting = store.openConnectionWithTransientSecrets('conn-a')
+    await vi.waitFor(() => {
+      expect(ui.secretPromptState).not.toBeNull()
+    })
+    ui.resolveSecretPrompt({ redisAuth: 'direct-pass' })
+    await connecting
+
+    expect(vi.mocked(redis.openStoredConnection)).toHaveBeenCalledWith('conn-a', 0, {
+      redisAuth: 'direct-pass',
+    })
+    expect(store.expandedConnections.has('conn-a')).toBe(true)
   })
 })

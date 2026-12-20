@@ -49,4 +49,35 @@ describe('ui 的单槽对话框', () => {
     ui.resolvePrompt({ v: 'y' })
     await expect(second).resolves.toEqual({ v: 'y' })
   })
+
+  it('临时凭据框：提交后直接返还并清空状态，取消返还 null，被顶掉的按取消了结', async () => {
+    const ui = useUiStore()
+    const first = ui.promptSecrets({
+      connectionName: 'prod',
+      reason: '系统密钥链不可用',
+      fields: ['redisAuth', 'sshPassword'],
+      missingField: 'sshPassword',
+    })
+    expect(ui.secretPromptState?.connectionName).toBe('prod')
+    expect(ui.secretPromptState?.missingField).toBe('sshPassword')
+
+    // 新的临时凭据框顶掉前一个时，前一个按 null 了结，不挂死调用方
+    const second = ui.promptSecrets({
+      connectionName: 'staging',
+      fields: ['redisAuth'],
+    })
+    await expect(first).resolves.toBeNull()
+    expect(ui.secretPromptState?.connectionName).toBe('staging')
+    expect(ui.secretPromptState?.missingField).toBeNull()
+
+    ui.resolveSecretPrompt({ redisAuth: 'once-only' })
+    await expect(second).resolves.toEqual({ redisAuth: 'once-only' })
+    expect(ui.secretPromptState).toBeNull()
+
+    // 取消返还 null 且状态清空
+    const third = ui.promptSecrets({ connectionName: 'dev', fields: ['redisAuth'] })
+    ui.resolveSecretPrompt(null)
+    await expect(third).resolves.toBeNull()
+    expect(ui.secretPromptState).toBeNull()
+  })
 })

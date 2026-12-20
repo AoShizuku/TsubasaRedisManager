@@ -249,7 +249,8 @@ ID 只收完整的 `<ms>-<seq>`：`-` / `+` 这类区间端点会取到别的条
   按它约束，少一条、参数对不上 vue-tsc 都报错。Rust 测试 `every_code_is_mirrored_in_ipc_ts` 检查每个 code
   都登记过。新增 code 是三处一起改：`error_codes.rs`、`ipc.ts`、两份词典。
 - **已有的 code 不改名。** 前端按其中一些分支（`redis.key_exists`、`redis.stream_*` 与 `_partial` 后缀、
-  `redis.capability_unsupported`、`redis.readonly_write_rejected`、`redis.connection_not_found`；JSON 查看器的
+  `redis.capability_unsupported`、`redis.readonly_write_rejected`、`redis.connection_not_found`、`connection_store.secret_unavailable`、
+  `connection_store.secret_missing`、`config.ssh_auth_required`；JSON 查看器的
   `redis.json_key_changed`、`redis.json_path_missing`、`redis.json_node_changed`、`redis.json_path_unaddressable`、
   `redis.json_path_exists`、`redis.json_invalid`、`redis.json_keys_too_large`、`redis.json_text_too_large`），
   改名不会编译出错，只会悄悄走错分支。

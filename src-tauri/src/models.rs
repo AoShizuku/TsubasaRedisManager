@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppErrorPayload;
+use crate::services::credential_store::SecretField;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,7 +50,7 @@ pub struct SentinelOptions {
     pub node_password: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionSummary {
     pub key: String,
@@ -143,6 +144,62 @@ pub struct ConnectionStoreSentinelDraft {
     pub master_name: String,
     pub node_password: Option<String>,
     pub clear_node_password: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionSaveResult {
+    pub summary: ConnectionSummary,
+    pub unsaved_secrets: Vec<SecretField>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TransientSecrets {
+    #[serde(default)]
+    pub redis_auth: Option<String>,
+    #[serde(default)]
+    pub ssh_password: Option<String>,
+    #[serde(default)]
+    pub ssh_passphrase: Option<String>,
+    #[serde(default)]
+    pub sentinel_node_password: Option<String>,
+}
+
+impl TransientSecrets {
+    pub fn get(&self, field: SecretField) -> Option<&str> {
+        let value = match field {
+            SecretField::RedisAuth => self.redis_auth.as_deref(),
+            SecretField::SshPassword => self.ssh_password.as_deref(),
+            SecretField::SshPassphrase => self.ssh_passphrase.as_deref(),
+            SecretField::SentinelNodePassword => self.sentinel_node_password.as_deref(),
+        };
+        value.filter(|value| !value.trim().is_empty())
+    }
+
+    pub fn set(&mut self, field: SecretField, value: Option<String>) {
+        let slot = match field {
+            SecretField::RedisAuth => &mut self.redis_auth,
+            SecretField::SshPassword => &mut self.ssh_password,
+            SecretField::SshPassphrase => &mut self.ssh_passphrase,
+            SecretField::SentinelNodePassword => &mut self.sentinel_node_password,
+        };
+        *slot = value;
+    }
+
+    pub fn merge_from(&mut self, incoming: &TransientSecrets) {
+        for field in SecretField::all() {
+            if let Some(value) = incoming.get(field) {
+                self.set(field, Some(value.to_string()));
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        SecretField::all()
+            .into_iter()
+            .all(|field| self.get(field).is_none())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

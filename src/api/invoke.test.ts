@@ -127,6 +127,28 @@ describe('AppFault 按 code 与 args 出句子', () => {
     )
   })
 
+  it('系统密钥链不可用：按密钥链实现在中英文下各出一整句，Linux 指明 gnome-keyring 与 KWallet', () => {
+    const unavailable = (backend: 'windows' | 'macos' | 'secret-service') =>
+      new AppFault(payload({ code: 'connection_store.secret_unavailable', args: { backend } })).message
+
+    expect(unavailable('windows')).toBe('Windows 凭据管理器不可用，无法读写连接密码')
+    expect(unavailable('macos')).toBe('macOS 钥匙串不可用，无法读写连接密码')
+    expect(unavailable('secret-service')).toBe(
+      '系统密钥服务不可用（需要运行 gnome-keyring 或 KWallet），无法读写连接密码',
+    )
+    expect(unavailable('secret-service')).toContain('gnome-keyring')
+    expect(unavailable('secret-service')).toContain('KWallet')
+
+    setLocale('en')
+    expect(unavailable('windows')).toBe('Windows Credential Manager is unavailable')
+    expect(unavailable('macos')).toBe('macOS Keychain is unavailable')
+    expect(unavailable('secret-service')).toBe(
+      'The system Secret Service is unavailable (requires gnome-keyring or KWallet)',
+    )
+    expect(unavailable('secret-service')).toContain('gnome-keyring')
+    expect(unavailable('secret-service')).toContain('KWallet')
+  })
+
   it('英文界面出英文句子；已经产生的错误不随切换改变', () => {
     const before = new AppFault(payload({ code: 'redis.connection_not_found', detail: 'conn-1' }))
     setLocale('en')

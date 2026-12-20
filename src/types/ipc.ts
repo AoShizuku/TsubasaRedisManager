@@ -201,7 +201,7 @@ export interface ErrorArgsByCode {
   'connection_store.not_found': NoArgs
   'connection_store.load_failed': NoArgs
   'connection_store.save_failed': NoArgs
-  'connection_store.secret_unavailable': NoArgs
+  'connection_store.secret_unavailable': { backend: KeychainBackend }
   'connection_store.secret_missing': { field: SecretField }
   'connection_store.secret_read_failed': NoArgs
   'connection_store.secret_write_failed': NoArgs
@@ -229,6 +229,9 @@ export type SshAuthMethod = 'password' | 'publicKey'
 
 /** 带 ID 清单的 Stream 写命令，`redis.stream_too_many_ids` 按它说是哪一种操作。 */
 export type StreamBatchOperation = 'delete' | 'ack' | 'claim' | 'nack' | 'ackDelete'
+
+/** 系统密钥链的后端实现，对应 Rust `credential_store::KEYCHAIN_BACKEND`。 */
+export type KeychainBackend = 'windows' | 'macos' | 'secret-service'
 
 /** 存在系统密钥链里的连接秘密字段，对应 Rust `credential_store::SecretField`。 */
 export type SecretField = 'redisAuth' | 'sshPassword' | 'sshPassphrase' | 'sentinelNodePassword'
@@ -366,6 +369,20 @@ export interface ConnectionSaveDraft {
   sslOptions?: SslOptions | null
   sshOptions?: ConnectionStoreSshDraft | null
   sentinelOptions?: ConnectionStoreSentinelDraft | null
+}
+
+/** connection_store_save 的返回。密钥链不可用时配置照常保存，未保存的秘密字段列在 `unsavedSecrets` 里。 */
+export interface ConnectionSaveResult {
+  summary: ConnectionSummary
+  unsavedSecrets: SecretField[]
+}
+
+/** redis_open_stored_connection 的可选临时凭据（仅本次运行有效，不落盘）。 */
+export interface TransientSecrets {
+  redisAuth?: string | null
+  sshPassword?: string | null
+  sshPassphrase?: string | null
+  sentinelNodePassword?: string | null
 }
 
 export interface ConnectionMigrationResult {

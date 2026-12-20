@@ -77,8 +77,25 @@ export default {
   testFailed: '连接测试失败',
   loadFailed: '读取连接配置失败',
   savedReconnect: '配置已更新，该连接已断开，请重新连接',
+  savedUnsavedSecrets: '连接配置已保存，但系统密钥链不可用，密码不会被保存；连接时可右键选择「使用临时凭据连接…」',
+  savedUnsavedSecretsReconnect:
+    '连接配置已保存，但系统密钥链不可用，密码不会被保存；该连接已断开，请重新连接（需要密码时可右键选择「使用临时凭据连接…」）',
   updated: '连接已更新',
   saved: '连接已保存',
+
+  /** 临时凭据对话框（密钥链不可用、凭据缺失，或手动「使用临时凭据连接」）。 */
+  transient: {
+    title: '输入临时凭据',
+    note: '仅本次使用，保存在内存中而不写入磁盘；重启应用，或编辑、删除该连接后清除。留空的字段保持不变，密钥链可用时仍从密钥链读取。',
+    missing: '缺失',
+    connect: '连接',
+    fields: {
+      redisAuth: '连接密码',
+      sshPassword: 'SSH 密码',
+      sshPassphrase: 'SSH 私钥口令',
+      sentinelNodePassword: '哨兵节点密码',
+    },
+  },
 
   /** 前端即时校验（`connectionDraft.ts` 的 `validate`）。后端那道校验才是权威。 */
   issue: {

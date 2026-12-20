@@ -19,7 +19,7 @@ import { isBinaryKey, keyId, keyIdText, keyLabel, textKeyId, type KeyId } from '
 import { useConnectionsStore } from '@/stores/connections'
 import { useClonesStore, cloneRunning } from '@/stores/clones'
 import { useTasksStore } from '@/stores/tasks'
-import { useSessionsStore } from '@/stores/sessions'
+import { isOpenCancelled, useSessionsStore } from '@/stores/sessions'
 import { useTabsStore } from '@/stores/tabs'
 import { useUiStore } from '@/stores/ui'
 import { t } from '@/i18n'
@@ -265,6 +265,7 @@ async function submit() {
     ui.notify('ok', t.keyWrite.created)
     ui.keyWriteDialog = null
   } catch (cause) {
+    if (isOpenCancelled(cause)) return
     const fault = toFault(cause)
     if (written.value) {
       conflict.value = true

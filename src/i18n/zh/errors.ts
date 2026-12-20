@@ -8,6 +8,7 @@ import type {
   ErrorArgsByCode,
   ErrorCode,
   JsonInvalidReason,
+  KeychainBackend,
   SecretField,
   StreamBatchOperation,
 } from '@/types/ipc'
@@ -101,6 +102,20 @@ function tooManyIds(operation: StreamBatchOperation, max: number, received: numb
     case 'delete':
     default:
       return `一次最多删除 ${tail}`
+  }
+}
+
+/** 系统密钥链不可用：按后端实现各出一整句。 */
+function secretUnavailable(backend: KeychainBackend): string {
+  switch (backend) {
+    case 'windows':
+      return 'Windows 凭据管理器不可用，无法读写连接密码'
+    case 'macos':
+      return 'macOS 钥匙串不可用，无法读写连接密码'
+    case 'secret-service':
+      return '系统密钥服务不可用（需要运行 gnome-keyring 或 KWallet），无法读写连接密码'
+    default:
+      return '系统密钥链不可用，无法读写连接密码'
   }
 }
 
@@ -304,7 +319,7 @@ export default {
   'connection_store.not_found': '找不到这个连接配置',
   'connection_store.load_failed': '读取连接配置失败',
   'connection_store.save_failed': '保存连接配置失败',
-  'connection_store.secret_unavailable': '系统凭据存储不可用',
+  'connection_store.secret_unavailable': ({ backend }) => secretUnavailable(backend),
   'connection_store.secret_missing': ({ field }) => secretMissing(field),
   'connection_store.secret_read_failed': '读取连接凭据失败',
   'connection_store.secret_write_failed': '保存连接凭据失败',

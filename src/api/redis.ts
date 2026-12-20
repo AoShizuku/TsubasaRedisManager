@@ -49,6 +49,7 @@ import type {
   SubscriptionTaskOptions,
   TaskStarted,
   TaskStatusSnapshot,
+  TransientSecrets,
   TtlCondition,
   TtlMode,
   ValueRef,
@@ -61,8 +62,16 @@ export function openConnection(config: ConnectionConfig): Promise<ConnectionOpen
   return call('redis_open_connection', { config })
 }
 
-export function openStoredConnection(connectionKey: string, db?: number): Promise<ConnectionOpened> {
-  return call('redis_open_stored_connection', { connectionKey, db: db ?? null })
+export function openStoredConnection(
+  connectionKey: string,
+  db?: number,
+  transientSecrets?: TransientSecrets,
+): Promise<ConnectionOpened> {
+  return call('redis_open_stored_connection', {
+    connectionKey,
+    db: db ?? null,
+    transientSecrets: transientSecrets ?? null,
+  })
 }
 
 export function closeConnection(connectionId: string): Promise<void> {

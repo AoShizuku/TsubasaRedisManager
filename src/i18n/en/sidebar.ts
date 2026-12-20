@@ -36,6 +36,7 @@ const sidebar: Messages['sidebar'] = {
   menu: {
     collapse: 'Collapse',
     connectAndExpand: 'Connect and expand',
+    connectWithCredentials: 'Connect with credentials…',
     editConnection: 'Edit connection…',
     disconnect: 'Disconnect',
     deleteConnection: 'Delete connection',

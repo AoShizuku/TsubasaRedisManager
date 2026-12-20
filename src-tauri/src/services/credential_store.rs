@@ -8,6 +8,13 @@ use crate::error::{AppError, AppResult, ErrorCode};
 
 const KEYRING_SERVICE_NAME: &str = "com.tsubasa.redismanager.connection";
 
+#[cfg(windows)]
+pub const KEYCHAIN_BACKEND: &str = "windows";
+#[cfg(target_os = "macos")]
+pub const KEYCHAIN_BACKEND: &str = "macos";
+#[cfg(not(any(windows, target_os = "macos")))]
+pub const KEYCHAIN_BACKEND: &str = "secret-service";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SecretField {
@@ -150,18 +157,14 @@ where
     }
 
     fn get_store(&self) -> AppResult<CoreStore> {
-        self.get_or_init().map_err(|e| {
-            connection_store_error(ErrorCode::ConnectionStoreSecretUnavailable, e.to_string())
-        })
+        self.get_or_init()
+            .map_err(|e| secret_unavailable_error(e.to_string()))
     }
 
     fn map_op_error(&self, store: &CoreStore, err: KeyringError, fallback: ErrorCode) -> AppError {
         if is_unavailable_error(&err) {
             self.invalidate(store);
-            return connection_store_error(
-                ErrorCode::ConnectionStoreSecretUnavailable,
-                err.to_string(),
-            );
+            return secret_unavailable_error(err.to_string());
         }
 
         connection_store_error(fallback, err.to_string())
@@ -278,6 +281,14 @@ impl CredentialStore for KeyringCredentialStore {
 /// 连接配置存储的失败（`connection_store.*`）。detail 是文件系统或系统凭据库的原文。
 pub fn connection_store_error(code: ErrorCode, detail: String) -> AppError {
     AppError::coded(code).detail(detail).into()
+}
+
+/// 系统密钥链不可用（`connection_store.secret_unavailable`），带上平台实现标识供前端出文案。
+pub fn secret_unavailable_error(detail: String) -> AppError {
+    AppError::coded(ErrorCode::ConnectionStoreSecretUnavailable)
+        .arg("backend", KEYCHAIN_BACKEND)
+        .detail(detail)
+        .into()
 }
 
 fn account_name(connection_key: &str, field: SecretField) -> String {
@@ -476,6 +487,10 @@ mod tests {
             .get_secret("conn-1", SecretField::RedisAuth)
             .unwrap_err();
         assert_eq!(err.code(), ErrorCode::ConnectionStoreSecretUnavailable);
+        assert_eq!(
+            err.payload().args.get("backend"),
+            Some(&crate::error::ErrorArg::from(KEYCHAIN_BACKEND))
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         cache
@@ -532,6 +547,10 @@ mod tests {
                 .get_secret("conn-1", SecretField::RedisAuth)
                 .unwrap_err();
             assert_eq!(err.code(), ErrorCode::ConnectionStoreSecretUnavailable);
+            assert_eq!(
+                err.payload().args.get("backend"),
+                Some(&crate::error::ErrorArg::from(KEYCHAIN_BACKEND))
+            );
             assert_eq!(calls.load(Ordering::SeqCst), 1);
 
             cache
@@ -563,21 +582,26 @@ mod tests {
             }
         });
 
+        let set_err = cache
+            .set_secret("conn-1", SecretField::RedisAuth, "v1")
+            .unwrap_err();
+        assert_eq!(set_err.code(), ErrorCode::ConnectionStoreSecretUnavailable);
         assert_eq!(
-            cache
-                .set_secret("conn-1", SecretField::RedisAuth, "v1")
-                .unwrap_err()
-                .code(),
-            ErrorCode::ConnectionStoreSecretUnavailable
+            set_err.payload().args.get("backend"),
+            Some(&crate::error::ErrorArg::from(KEYCHAIN_BACKEND))
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
+        let delete_err = cache
+            .delete_secret("conn-1", SecretField::RedisAuth)
+            .unwrap_err();
         assert_eq!(
-            cache
-                .delete_secret("conn-1", SecretField::RedisAuth)
-                .unwrap_err()
-                .code(),
+            delete_err.code(),
             ErrorCode::ConnectionStoreSecretUnavailable
+        );
+        assert_eq!(
+            delete_err.payload().args.get("backend"),
+            Some(&crate::error::ErrorArg::from(KEYCHAIN_BACKEND))
         );
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 

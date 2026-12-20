@@ -1,5 +1,12 @@
 import type { Messages } from '../types'
-import type { CliRejectionRule, ErrorArgsByCode, JsonInvalidReason, SecretField, StreamBatchOperation } from '@/types/ipc'
+import type {
+  CliRejectionRule,
+  ErrorArgsByCode,
+  JsonInvalidReason,
+  KeychainBackend,
+  SecretField,
+  StreamBatchOperation,
+} from '@/types/ipc'
 import { count, plural } from '../helpers'
 import capabilities from './capabilities'
 
@@ -92,6 +99,19 @@ function tooManyIds(operation: StreamBatchOperation, max: number, received: numb
 
 function entries(n: number): string {
   return `${count(n)} ${plural(n, 'entry', 'entries')}`
+}
+
+function secretUnavailable(backend: KeychainBackend): string {
+  switch (backend) {
+    case 'windows':
+      return 'Windows Credential Manager is unavailable'
+    case 'macos':
+      return 'macOS Keychain is unavailable'
+    case 'secret-service':
+      return 'The system Secret Service is unavailable (requires gnome-keyring or KWallet)'
+    default:
+      return 'The system keychain is unavailable'
+  }
 }
 
 function secretMissing(field: SecretField): string {
@@ -298,7 +318,7 @@ const errors: Messages['errors'] = {
   'connection_store.not_found': 'Connection not found',
   'connection_store.load_failed': 'Failed to load connection settings',
   'connection_store.save_failed': 'Failed to save connection settings',
-  'connection_store.secret_unavailable': 'The system credential store is unavailable',
+  'connection_store.secret_unavailable': ({ backend }) => secretUnavailable(backend),
   'connection_store.secret_missing': ({ field }) => secretMissing(field),
   'connection_store.secret_read_failed': 'Failed to read the connection credentials',
   'connection_store.secret_write_failed': 'Failed to save the connection credentials',

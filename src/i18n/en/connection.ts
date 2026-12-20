@@ -76,8 +76,25 @@ const connection: Messages['connection'] = {
   testFailed: 'Connection test failed',
   loadFailed: 'Failed to load connection settings',
   savedReconnect: 'Settings updated and the connection was closed; please reconnect',
+  savedUnsavedSecrets:
+    'Connection settings saved, but the system keychain is unavailable so passwords won\'t be saved; right-click the connection and choose "Connect with credentials…" when needed',
+  savedUnsavedSecretsReconnect:
+    'Connection settings saved, but the system keychain is unavailable so passwords won\'t be saved; the connection was closed and needs to be reconnected (use "Connect with credentials…" if a password is required)',
   updated: 'Connection updated',
   saved: 'Connection saved',
+
+  transient: {
+    title: 'Enter temporary credentials',
+    note: 'For this run only — kept in memory and not saved to disk; cleared on restart or when you edit or delete this connection. Blank fields are left untouched and still read from the keychain when available.',
+    missing: 'Missing',
+    connect: 'Connect',
+    fields: {
+      redisAuth: 'Connection password',
+      sshPassword: 'SSH password',
+      sshPassphrase: 'SSH passphrase',
+      sentinelNodePassword: 'Sentinel node password',
+    },
+  },
 
   issue: {
     hostRequired: 'Redis host is required',

@@ -8,8 +8,8 @@ use serde_json::Value;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{
     ConnectionConfig, ConnectionEditDraft, ConnectionMigrationResult, ConnectionSaveDraft,
-    ConnectionStoreSentinelDraft, ConnectionStoreSshDraft, ConnectionSummary, SentinelOptions,
-    SshOptions, SslOptions,
+    ConnectionSaveResult, ConnectionStoreSentinelDraft, ConnectionStoreSshDraft, ConnectionSummary,
+    SentinelOptions, SshOptions, SslOptions, TransientSecrets,
 };
 use crate::services::credential_store::{connection_store_error, CredentialStore, SecretField};
 
@@ -157,7 +157,16 @@ pub fn save_connection(
     path: impl AsRef<Path>,
     secrets: &dyn CredentialStore,
     draft: ConnectionSaveDraft,
-) -> AppResult<ConnectionSummary> {
+) -> AppResult<ConnectionSaveResult> {
+    save_connection_inner(path, secrets, draft, true)
+}
+
+fn save_connection_inner(
+    path: impl AsRef<Path>,
+    secrets: &dyn CredentialStore,
+    draft: ConnectionSaveDraft,
+    allow_degrade: bool,
+) -> AppResult<ConnectionSaveResult> {
     let path = path.as_ref();
     let mut store = read_store(path)?;
     let key = draft
@@ -166,22 +175,64 @@ pub fn save_connection(
         .filter(|key| !key.trim().is_empty())
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let previous_config = store.connections.get(&key).cloned();
-    let (new_flags, mutations) =
-        prepare_save_plan(secrets, &key, &draft, previous_config.as_ref())?;
+    let plan = prepare_save_plan(
+        secrets,
+        &key,
+        &draft,
+        previous_config.as_ref(),
+        allow_degrade,
+    )?;
 
-    let stored = stored_from_draft(&draft, new_flags);
+    let stored = stored_from_draft(&draft, plan.stored_flags);
     store.connections.insert(key.clone(), stored);
     write_store(path, &store)?;
-    if let Err(err) = apply_secret_mutations(secrets, &key, &mutations) {
-        rollback_config(path, &mut store, &key, previous_config);
-        return Err(err);
+
+    let outcome = match apply_secret_mutations(secrets, &key, &plan.mutations, allow_degrade) {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            rollback_config(path, &mut store, &key, previous_config);
+            return Err(err);
+        }
+    };
+
+    let mut actual_flags = plan.actual_flags;
+    let mut unsaved_set = [false; 4];
+    for field in plan.unsaved_secrets {
+        unsaved_set[secret_field_index(field)] = true;
     }
+    for field in outcome.degraded_clear {
+        actual_flags.set(field, false);
+    }
+    for field in outcome.degraded_set {
+        actual_flags.set(field, false);
+        unsaved_set[secret_field_index(field)] = true;
+    }
+
+    let final_stored_flags = plan.stored_flags.map(|_| actual_flags);
+    if final_stored_flags != plan.stored_flags {
+        if let Some(config) = store.connections.get_mut(&key) {
+            config.saved_secrets = final_stored_flags;
+        }
+        if let Err(err) = write_store(path, &store) {
+            rollback_applied_mutations(secrets, &key, &plan.mutations, &outcome.applied_indices);
+            rollback_config(path, &mut store, &key, previous_config);
+            return Err(err);
+        }
+    }
+
+    let unsaved_secrets = SecretField::all()
+        .into_iter()
+        .filter(|field| unsaved_set[secret_field_index(*field)])
+        .collect();
 
     let config = store
         .connections
         .get(&key)
         .expect("saved connection should exist");
-    Ok(summary_for(&key, config, new_flags))
+    Ok(ConnectionSaveResult {
+        summary: summary_for(&key, config, actual_flags),
+        unsaved_secrets,
+    })
 }
 
 pub fn delete_connection(
@@ -230,6 +281,7 @@ pub fn resolve_connection_config(
     secrets: &dyn CredentialStore,
     key: &str,
     db: Option<i64>,
+    transient: Option<&TransientSecrets>,
 ) -> AppResult<ConnectionConfig> {
     let store = read_store(path.as_ref())?;
     let config = store.connections.get(key).ok_or_else(|| {
@@ -239,19 +291,32 @@ pub fn resolve_connection_config(
         )
     })?;
     let saved_secrets = config.saved_secrets;
-    let auth = resolve_secret_field(secrets, key, saved_secrets, SecretField::RedisAuth)?;
+    let auth = resolve_secret_field(
+        secrets,
+        key,
+        saved_secrets,
+        transient,
+        SecretField::RedisAuth,
+    )?;
     let ssh_options = match &config.ssh_options {
         Some(ssh) => Some(SshOptions {
             host: ssh.host.clone(),
             port: ssh.port,
             username: ssh.username.clone(),
-            password: resolve_secret_field(secrets, key, saved_secrets, SecretField::SshPassword)?,
+            password: resolve_secret_field(
+                secrets,
+                key,
+                saved_secrets,
+                transient,
+                SecretField::SshPassword,
+            )?,
             privatekey: ssh.privatekey.clone(),
             privatekeybookmark: ssh.privatekeybookmark.clone(),
             passphrase: resolve_secret_field(
                 secrets,
                 key,
                 saved_secrets,
+                transient,
                 SecretField::SshPassphrase,
             )?,
             timeout: ssh.timeout,
@@ -265,6 +330,7 @@ pub fn resolve_connection_config(
                 secrets,
                 key,
                 saved_secrets,
+                transient,
                 SecretField::SentinelNodePassword,
             )?,
         }),
@@ -332,7 +398,8 @@ pub fn migrate_legacy_connections(
             continue;
         }
 
-        match save_connection(path, secrets, draft) {
+        // 旧版迁移绝不静默丢密码：密钥链不可用时照旧回滚并计入 failed。
+        match save_connection_inner(path, secrets, draft, false) {
             Ok(_) => {
                 known_keys.push(key.clone());
                 result.migrated.push(key);
@@ -498,8 +565,12 @@ fn resolve_secret_field(
     secrets: &dyn CredentialStore,
     key: &str,
     saved_secrets: Option<SavedSecrets>,
+    transient: Option<&TransientSecrets>,
     field: SecretField,
 ) -> AppResult<Option<String>> {
+    if let Some(secret) = transient.and_then(|t| t.get(field)) {
+        return Ok(Some(secret.to_string()));
+    }
     match saved_secrets {
         Some(flags) => {
             if !flags.get(field) {
@@ -606,18 +677,41 @@ fn compute_new_flags(
     flags
 }
 
+const fn secret_field_index(field: SecretField) -> usize {
+    match field {
+        SecretField::RedisAuth => 0,
+        SecretField::SshPassword => 1,
+        SecretField::SshPassphrase => 2,
+        SecretField::SentinelNodePassword => 3,
+    }
+}
+
+struct SavePlan {
+    stored_flags: Option<SavedSecrets>,
+    actual_flags: SavedSecrets,
+    unsaved_secrets: Vec<SecretField>,
+    mutations: Vec<SecretMutation>,
+}
+
+struct MutationOutcome {
+    applied_indices: Vec<usize>,
+    degraded_set: Vec<SecretField>,
+    degraded_clear: Vec<SecretField>,
+}
+
 fn prepare_save_plan(
     secrets: &dyn CredentialStore,
     key: &str,
     draft: &ConnectionSaveDraft,
     previous_config: Option<&StoredConnectionConfig>,
-) -> AppResult<(SavedSecrets, Vec<SecretMutation>)> {
+    allow_degrade: bool,
+) -> AppResult<SavePlan> {
     let actions = SecretField::all().map(|field| (field, secret_action(draft, field)));
 
     match previous_config {
         None => {
-            let new_flags = compute_new_flags(SavedSecrets::default(), &actions);
-            validate_draft(draft, new_flags)?;
+            let planned_flags = compute_new_flags(SavedSecrets::default(), &actions);
+            validate_draft(draft, planned_flags)?;
             let mut mutations = Vec::new();
             for (field, action) in actions {
                 if let SecretAction::Set(val) = action {
@@ -628,12 +722,19 @@ fn prepare_save_plan(
                     });
                 }
             }
-            Ok((new_flags, mutations))
+            Ok(SavePlan {
+                stored_flags: Some(planned_flags),
+                actual_flags: planned_flags,
+                unsaved_secrets: Vec::new(),
+                mutations,
+            })
         }
         Some(prev) => match prev.saved_secrets {
             Some(prev_flags) => {
-                let new_flags = compute_new_flags(prev_flags, &actions);
-                validate_draft(draft, new_flags)?;
+                let planned_flags = compute_new_flags(prev_flags, &actions);
+                validate_draft(draft, planned_flags)?;
+                let mut actual_flags = planned_flags;
+                let mut unsaved_secrets = Vec::new();
                 let mut mutations = Vec::new();
                 for (field, action) in actions {
                     let had_secret = prev_flags.get(field);
@@ -641,25 +742,45 @@ fn prepare_save_plan(
                         SecretAction::Keep => {}
                         SecretAction::Clear => {
                             if had_secret {
-                                let old = secrets.get_secret(key, field)?;
-                                if old.is_some() {
-                                    mutations.push(SecretMutation {
+                                match secrets.get_secret(key, field) {
+                                    Ok(Some(old)) => mutations.push(SecretMutation {
                                         field,
-                                        rollback: old,
+                                        rollback: Some(old),
                                         target: None,
-                                    });
+                                    }),
+                                    Ok(None) => {}
+                                    Err(err)
+                                        if allow_degrade
+                                            && err.code()
+                                                == ErrorCode::ConnectionStoreSecretUnavailable =>
+                                    {
+                                        actual_flags.set(field, false);
+                                    }
+                                    Err(err) => return Err(err),
                                 }
                             }
                         }
                         SecretAction::Set(val) => {
                             if had_secret {
-                                let old = secrets.get_secret(key, field)?;
-                                if old.as_deref() != Some(val.as_str()) {
-                                    mutations.push(SecretMutation {
-                                        field,
-                                        rollback: old,
-                                        target: Some(val),
-                                    });
+                                match secrets.get_secret(key, field) {
+                                    Ok(old) => {
+                                        if old.as_deref() != Some(val.as_str()) {
+                                            mutations.push(SecretMutation {
+                                                field,
+                                                rollback: old,
+                                                target: Some(val),
+                                            });
+                                        }
+                                    }
+                                    Err(err)
+                                        if allow_degrade
+                                            && err.code()
+                                                == ErrorCode::ConnectionStoreSecretUnavailable =>
+                                    {
+                                        actual_flags.set(field, false);
+                                        unsaved_secrets.push(field);
+                                    }
+                                    Err(err) => return Err(err),
                                 }
                             } else {
                                 mutations.push(SecretMutation {
@@ -671,27 +792,59 @@ fn prepare_save_plan(
                         }
                     }
                 }
-                Ok((new_flags, mutations))
+                Ok(SavePlan {
+                    stored_flags: Some(actual_flags),
+                    actual_flags,
+                    unsaved_secrets,
+                    mutations,
+                })
             }
             // 旧配置缺省 savedSecrets：先按旧规则探测适用字段，补齐 Keep 的标志并拿到回滚值。
             None => {
                 let mut probed: [Option<String>; 4] = [None, None, None, None];
+                let mut probe_unavailable = [false; 4];
                 let mut prev_flags = SavedSecrets::default();
-                for (index, field) in SecretField::all().into_iter().enumerate() {
-                    if field_applicable(prev, field) {
-                        let old = secrets.get_secret(key, field)?;
-                        prev_flags.set(field, old.is_some());
-                        probed[index] = old;
+                let mut validation_prev_flags = SavedSecrets::default();
+                let mut unprobed_keep = false;
+                for (index, (field, action)) in actions.iter().enumerate() {
+                    if field_applicable(prev, *field) {
+                        match secrets.get_secret(key, *field) {
+                            Ok(old) => {
+                                let present = old.is_some();
+                                prev_flags.set(*field, present);
+                                validation_prev_flags.set(*field, present);
+                                probed[index] = old;
+                            }
+                            Err(err)
+                                if allow_degrade
+                                    && err.code()
+                                        == ErrorCode::ConnectionStoreSecretUnavailable =>
+                            {
+                                probe_unavailable[index] = true;
+                                if matches!(action, SecretAction::Keep) {
+                                    unprobed_keep = true;
+                                    validation_prev_flags.set(*field, true);
+                                }
+                            }
+                            Err(err) => return Err(err),
+                        }
                     }
                 }
-                let new_flags = compute_new_flags(prev_flags, &actions);
-                validate_draft(draft, new_flags)?;
+                let validation_flags = compute_new_flags(validation_prev_flags, &actions);
+                validate_draft(draft, validation_flags)?;
+                let mut actual_flags = compute_new_flags(prev_flags, &actions);
+                let mut unsaved_secrets = Vec::new();
                 let mut mutations = Vec::new();
-                for ((field, action), old) in actions.into_iter().zip(probed) {
+                for ((field, action), (old, unavailable)) in actions
+                    .into_iter()
+                    .zip(probed.into_iter().zip(probe_unavailable))
+                {
                     match action {
                         SecretAction::Keep => {}
                         SecretAction::Clear => {
-                            if old.is_some() {
+                            if unavailable {
+                                actual_flags.set(field, false);
+                            } else if old.is_some() {
                                 mutations.push(SecretMutation {
                                     field,
                                     rollback: old,
@@ -700,7 +853,10 @@ fn prepare_save_plan(
                             }
                         }
                         SecretAction::Set(val) => {
-                            if old.as_deref() != Some(val.as_str()) {
+                            if unavailable {
+                                actual_flags.set(field, false);
+                                unsaved_secrets.push(field);
+                            } else if old.as_deref() != Some(val.as_str()) {
                                 mutations.push(SecretMutation {
                                     field,
                                     rollback: old,
@@ -710,7 +866,12 @@ fn prepare_save_plan(
                         }
                     }
                 }
-                Ok((new_flags, mutations))
+                Ok(SavePlan {
+                    stored_flags: (!unprobed_keep).then_some(actual_flags),
+                    actual_flags,
+                    unsaved_secrets,
+                    mutations,
+                })
             }
         },
     }
@@ -720,20 +881,48 @@ fn apply_secret_mutations(
     secrets: &dyn CredentialStore,
     key: &str,
     mutations: &[SecretMutation],
-) -> AppResult<()> {
-    for (applied, mutation) in mutations.iter().enumerate() {
-        if let Err(err) =
-            write_secret_state(secrets, key, mutation.field, mutation.target.as_deref())
-        {
-            for previous in mutations[..applied].iter().rev() {
-                let _ =
-                    write_secret_state(secrets, key, previous.field, previous.rollback.as_deref());
+    allow_degrade: bool,
+) -> AppResult<MutationOutcome> {
+    let mut applied_indices = Vec::new();
+    let mut degraded_set = Vec::new();
+    let mut degraded_clear = Vec::new();
+
+    for (index, mutation) in mutations.iter().enumerate() {
+        match write_secret_state(secrets, key, mutation.field, mutation.target.as_deref()) {
+            Ok(()) => applied_indices.push(index),
+            Err(err)
+                if allow_degrade && err.code() == ErrorCode::ConnectionStoreSecretUnavailable =>
+            {
+                if mutation.target.is_some() {
+                    degraded_set.push(mutation.field);
+                } else {
+                    degraded_clear.push(mutation.field);
+                }
             }
-            return Err(err);
+            Err(err) => {
+                rollback_applied_mutations(secrets, key, mutations, &applied_indices);
+                return Err(err);
+            }
         }
     }
 
-    Ok(())
+    Ok(MutationOutcome {
+        applied_indices,
+        degraded_set,
+        degraded_clear,
+    })
+}
+
+fn rollback_applied_mutations(
+    secrets: &dyn CredentialStore,
+    key: &str,
+    mutations: &[SecretMutation],
+    applied_indices: &[usize],
+) {
+    for &index in applied_indices.iter().rev() {
+        let previous = &mutations[index];
+        let _ = write_secret_state(secrets, key, previous.field, previous.rollback.as_deref());
+    }
 }
 
 fn write_secret_state(
@@ -767,7 +956,7 @@ fn rollback_config(
 
 fn stored_from_draft(
     draft: &ConnectionSaveDraft,
-    saved_secrets: SavedSecrets,
+    saved_secrets: Option<SavedSecrets>,
 ) -> StoredConnectionConfig {
     StoredConnectionConfig {
         name: draft.name.clone(),
@@ -795,7 +984,7 @@ fn stored_from_draft(
             .map(|sentinel| StoredSentinelOptions {
                 master_name: sentinel.master_name,
             }),
-        saved_secrets: Some(saved_secrets),
+        saved_secrets,
     }
 }
 
@@ -854,7 +1043,9 @@ mod tests {
     use crate::models::{
         ConnectionSaveDraft, ConnectionStoreSentinelDraft, ConnectionStoreSshDraft, SslOptions,
     };
-    use crate::services::credential_store::{CredentialStore, MemoryCredentialStore, SecretField};
+    use crate::services::credential_store::{
+        secret_unavailable_error, CredentialStore, MemoryCredentialStore, SecretField,
+    };
     use tempfile::{NamedTempFile, TempDir};
 
     #[derive(Clone, Default)]
@@ -983,7 +1174,9 @@ mod tests {
         let path = temp_store_path();
         let secrets = MemoryCredentialStore::default();
 
-        let summary = save_connection(path.path(), &secrets, draft(Some("conn-1"))).unwrap();
+        let saved = save_connection(path.path(), &secrets, draft(Some("conn-1"))).unwrap();
+        assert!(saved.unsaved_secrets.is_empty());
+        let summary = saved.summary;
         let summaries = list_connections(path.path(), &secrets).unwrap();
         let edit = get_connection(path.path(), &secrets, "conn-1").unwrap();
         let raw_file = std::fs::read_to_string(path.path()).unwrap();
@@ -1036,7 +1229,9 @@ mod tests {
         update.ssh_options.as_mut().unwrap().password = Some("".into());
         update.ssh_options.as_mut().unwrap().passphrase = None;
         update.sentinel_options.as_mut().unwrap().node_password = Some("   ".into());
-        let summary = save_connection(path.path(), &secrets, update).unwrap();
+        let saved = save_connection(path.path(), &secrets, update).unwrap();
+        assert!(saved.unsaved_secrets.is_empty());
+        let summary = saved.summary;
 
         assert!(summary.has_auth);
         assert_eq!(
@@ -1077,7 +1272,9 @@ mod tests {
         clear.ssh_options.as_mut().unwrap().clear_passphrase = Some(true);
         clear.sentinel_options.as_mut().unwrap().node_password = None;
         clear.sentinel_options.as_mut().unwrap().clear_node_password = Some(true);
-        let summary = save_connection(path.path(), &secrets, clear).unwrap();
+        let saved = save_connection(path.path(), &secrets, clear).unwrap();
+        assert!(saved.unsaved_secrets.is_empty());
+        let summary = saved.summary;
 
         assert!(!summary.has_auth);
         assert!(!summary.has_ssh_password);
@@ -1423,7 +1620,8 @@ mod tests {
         let secrets = MemoryCredentialStore::default();
         save_connection(path.path(), &secrets, draft(Some("conn-1"))).unwrap();
 
-        let config = resolve_connection_config(path.path(), &secrets, "conn-1", Some(12)).unwrap();
+        let config =
+            resolve_connection_config(path.path(), &secrets, "conn-1", Some(12), None).unwrap();
 
         assert_eq!(config.host, "redis.local");
         assert_eq!(config.port, 6380);
@@ -1559,14 +1757,25 @@ mod tests {
         sets: Arc<Mutex<Vec<(String, SecretField)>>>,
         deletes: Arc<Mutex<Vec<(String, SecretField)>>>,
         fail_all: bool,
+        unavailable_all: bool,
         fail_keys: Vec<String>,
+        fail_read_field: Option<SecretField>,
         fail_set_field: Option<SecretField>,
+        unavailable_set_field: Option<SecretField>,
+        unavailable_delete_field: Option<SecretField>,
     }
 
     impl CountingCredentialStore {
         fn always_failing() -> Self {
             Self {
                 fail_all: true,
+                ..Self::default()
+            }
+        }
+
+        fn always_unavailable() -> Self {
+            Self {
+                unavailable_all: true,
                 ..Self::default()
             }
         }
@@ -1621,10 +1830,16 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((connection_key.to_string(), field));
-            if self.fail_all || self.fail_keys.iter().any(|k| k == connection_key) {
+            if self.unavailable_all
+                || self.fail_all
+                || self.fail_keys.iter().any(|k| k == connection_key)
+            {
+                return Err(secret_unavailable_error("keyring unavailable".into()));
+            }
+            if self.fail_read_field == Some(field) {
                 return Err(connection_store_error(
-                    ErrorCode::ConnectionStoreSecretUnavailable,
-                    "keyring unavailable".into(),
+                    ErrorCode::ConnectionStoreSecretReadFailed,
+                    "forced read failure".into(),
                 ));
             }
             Ok(self
@@ -1645,6 +1860,9 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((connection_key.to_string(), field));
+            if self.unavailable_all || self.unavailable_set_field == Some(field) {
+                return Err(secret_unavailable_error("keyring unavailable".into()));
+            }
             if self.fail_all
                 || self.fail_keys.iter().any(|k| k == connection_key)
                 || self.fail_set_field == Some(field)
@@ -1666,6 +1884,9 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((connection_key.to_string(), field));
+            if self.unavailable_all || self.unavailable_delete_field == Some(field) {
+                return Err(secret_unavailable_error("keyring unavailable".into()));
+            }
             if self.fail_all || self.fail_keys.iter().any(|k| k == connection_key) {
                 return Err(connection_store_error(
                     ErrorCode::ConnectionStoreSecretDeleteFailed,
@@ -1716,7 +1937,8 @@ mod tests {
         // 新建无密码连接：零密钥链调用
         let created =
             save_connection(path.path(), &broken, plain_draft(Some("no-secret"))).unwrap();
-        assert!(!created.has_auth);
+        assert!(created.unsaved_secrets.is_empty());
+        assert!(!created.summary.has_auth);
         assert_eq!(broken.total_calls(), 0);
 
         // 列表与编辑读取：零密钥链调用，且标志准确
@@ -1754,9 +1976,10 @@ mod tests {
         edit_meta.ssh_options.as_mut().unwrap().passphrase = None;
         edit_meta.sentinel_options = None;
         let updated = save_connection(path.path(), &broken, edit_meta).unwrap();
-        assert_eq!(updated.name, "Renamed Secret");
-        assert!(updated.has_auth);
-        assert!(updated.has_ssh_password);
+        assert!(updated.unsaved_secrets.is_empty());
+        assert_eq!(updated.summary.name, "Renamed Secret");
+        assert!(updated.summary.has_auth);
+        assert!(updated.summary.has_ssh_password);
         assert_eq!(broken.total_calls(), 0);
 
         // 删除无密码连接：零密钥链调用
@@ -2073,7 +2296,9 @@ mod tests {
             }),
         };
 
-        let summary = save_connection(path.path(), &secrets, update).unwrap();
+        let saved = save_connection(path.path(), &secrets, update).unwrap();
+        assert!(saved.unsaved_secrets.is_empty());
+        let summary = saved.summary;
         assert!(summary.has_auth);
         assert!(summary.has_ssh_password);
         assert!(!summary.has_ssh_passphrase);
@@ -2109,7 +2334,7 @@ mod tests {
         let broken = CountingCredentialStore::always_failing();
         save_connection(plain_path.path(), &broken, plain_draft(Some("plain"))).unwrap();
         let resolved_plain =
-            resolve_connection_config(plain_path.path(), &broken, "plain", None).unwrap();
+            resolve_connection_config(plain_path.path(), &broken, "plain", None, None).unwrap();
         assert_eq!(resolved_plain.auth, None);
         assert_eq!(broken.total_calls(), 0);
 
@@ -2135,7 +2360,8 @@ mod tests {
         ];
         for (field, original, expected_name) in cases {
             secrets.delete_secret("conn-1", field).unwrap();
-            let err = resolve_connection_config(path.path(), &secrets, "conn-1", None).unwrap_err();
+            let err =
+                resolve_connection_config(path.path(), &secrets, "conn-1", None, None).unwrap_err();
             let payload = err.payload();
             assert_eq!(payload.code, "connection_store.secret_missing");
             assert_eq!(
@@ -2170,7 +2396,7 @@ mod tests {
 
         let empty = MemoryCredentialStore::default();
         let resolved_legacy =
-            resolve_connection_config(legacy_path.path(), &empty, "legacy", None).unwrap();
+            resolve_connection_config(legacy_path.path(), &empty, "legacy", None, None).unwrap();
         assert_eq!(resolved_legacy.auth, None);
         assert_eq!(resolved_legacy.ssh_options.as_ref().unwrap().password, None);
         assert_eq!(
@@ -2246,7 +2472,9 @@ mod tests {
             node_password: None,
             clear_node_password: None,
         });
-        let summary = save_connection(path.path(), &secrets, drop_ssh).unwrap();
+        let saved = save_connection(path.path(), &secrets, drop_ssh).unwrap();
+        assert!(saved.unsaved_secrets.is_empty());
+        let summary = saved.summary;
         assert!(summary.has_auth);
         assert!(!summary.has_ssh_password);
         assert!(!summary.has_sentinel_node_password);
@@ -2393,6 +2621,437 @@ mod tests {
                 .into_iter()
                 .map(|field| ("legacy".into(), field))
                 .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn save_degrades_on_secret_unavailable_for_new_connection_and_clears_disk_flags() {
+        let path = temp_store_path();
+        let unavailable = CountingCredentialStore::always_unavailable();
+
+        let saved = save_connection(path.path(), &unavailable, draft(Some("conn-1"))).unwrap();
+        assert_eq!(
+            saved.unsaved_secrets,
+            vec![
+                SecretField::RedisAuth,
+                SecretField::SshPassword,
+                SecretField::SshPassphrase,
+                SecretField::SentinelNodePassword,
+            ]
+        );
+        assert!(!saved.summary.has_auth);
+        assert!(!saved.summary.has_ssh_password);
+        assert!(!saved.summary.has_ssh_passphrase);
+        assert!(!saved.summary.has_sentinel_node_password);
+
+        // 校验 JSON 契约（camelCase）
+        let serialized = serde_json::to_value(&saved).unwrap();
+        assert_eq!(
+            serialized["unsavedSecrets"],
+            serde_json::json!([
+                "redisAuth",
+                "sshPassword",
+                "sshPassphrase",
+                "sentinelNodePassword"
+            ])
+        );
+
+        // 磁盘上的配置已保存，且 savedSecrets 全为 false、不落明文密码
+        let raw_file = std::fs::read_to_string(path.path()).unwrap();
+        assert!(!raw_file.contains("redis-secret"));
+        assert!(!raw_file.contains("ssh-password"));
+        assert!(!raw_file.contains("ssh-passphrase"));
+        assert!(!raw_file.contains("sentinel-secret"));
+        let on_disk: Value = serde_json::from_str(&raw_file).unwrap();
+        assert_eq!(
+            on_disk["connections"]["conn-1"]["savedSecrets"],
+            serde_json::json!({
+                "redisAuth": false,
+                "sshPassword": false,
+                "sshPassphrase": false,
+                "sentinelNodePassword": false
+            })
+        );
+
+        // 仅用密码鉴权的 SSH 新连接同样可以通过校验并降级保存
+        let mut ssh_password_only = draft(Some("ssh-only"));
+        ssh_password_only.auth = None;
+        ssh_password_only.ssh_options.as_mut().unwrap().privatekey = None;
+        ssh_password_only.ssh_options.as_mut().unwrap().passphrase = None;
+        ssh_password_only.sentinel_options = None;
+        let saved_ssh = save_connection(path.path(), &unavailable, ssh_password_only).unwrap();
+        assert_eq!(saved_ssh.unsaved_secrets, vec![SecretField::SshPassword]);
+        assert!(!saved_ssh.summary.has_ssh_password);
+    }
+
+    #[test]
+    fn edit_existing_connection_degrades_set_and_clear_under_secret_unavailable() {
+        let path = temp_store_path();
+        let healthy = MemoryCredentialStore::default();
+        let mut initial = plain_draft(Some("conn-1"));
+        initial.auth = Some("old-redis-secret".into());
+        save_connection(path.path(), &healthy, initial).unwrap();
+
+        let unavailable = CountingCredentialStore::always_unavailable();
+
+        // 已有 has_auth == true，在密钥链不可用时改密码：配置保存，磁盘 redisAuth 置 false，unsaved_secrets == [RedisAuth]
+        let mut change_pw = plain_draft(Some("conn-1"));
+        change_pw.name = Some("Updated Name".into());
+        change_pw.auth = Some("new-redis-secret".into());
+        let saved = save_connection(path.path(), &unavailable, change_pw).unwrap();
+        assert_eq!(saved.summary.name, "Updated Name");
+        assert!(!saved.summary.has_auth);
+        assert_eq!(saved.unsaved_secrets, vec![SecretField::RedisAuth]);
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(path.path()).unwrap()).unwrap();
+        assert_eq!(
+            on_disk["connections"]["conn-1"]["savedSecrets"]["redisAuth"],
+            serde_json::json!(false)
+        );
+
+        // 重新用健康密钥链存回密码，再测清除密码时密钥链不可用：不进 unsaved_secrets，标志置 false
+        let mut restore = plain_draft(Some("conn-1"));
+        restore.auth = Some("restored-secret".into());
+        save_connection(path.path(), &healthy, restore).unwrap();
+
+        let mut clear_pw = plain_draft(Some("conn-1"));
+        clear_pw.name = Some("Cleared Name".into());
+        clear_pw.clear_auth = Some(true);
+        let cleared = save_connection(path.path(), &unavailable, clear_pw).unwrap();
+        assert_eq!(cleared.summary.name, "Cleared Name");
+        assert!(!cleared.summary.has_auth);
+        assert!(cleared.unsaved_secrets.is_empty());
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(path.path()).unwrap()).unwrap();
+        assert_eq!(
+            on_disk["connections"]["conn-1"]["savedSecrets"]["redisAuth"],
+            serde_json::json!(false)
+        );
+
+        // 也测回滚读成功、delete_secret 返回 secret_unavailable 的分支
+        let mut restore2 = plain_draft(Some("conn-1"));
+        restore2.auth = Some("restored-secret-2".into());
+        let mut partial_delete = CountingCredentialStore::default();
+        save_connection(path.path(), &partial_delete, restore2).unwrap();
+        partial_delete.unavailable_delete_field = Some(SecretField::RedisAuth);
+
+        let mut clear_pw2 = plain_draft(Some("conn-1"));
+        clear_pw2.clear_auth = Some(true);
+        let cleared2 = save_connection(path.path(), &partial_delete, clear_pw2).unwrap();
+        assert!(!cleared2.summary.has_auth);
+        assert!(cleared2.unsaved_secrets.is_empty());
+    }
+
+    #[test]
+    fn save_degrades_partially_when_only_one_field_hits_secret_unavailable() {
+        let path = temp_store_path();
+        let secrets = CountingCredentialStore {
+            unavailable_set_field: Some(SecretField::SshPassword),
+            ..Default::default()
+        };
+
+        let mut partial = draft(Some("conn-1"));
+        partial.ssh_options.as_mut().unwrap().passphrase = None;
+        partial.sentinel_options = None;
+        let saved = save_connection(path.path(), &secrets, partial).unwrap();
+
+        assert!(saved.summary.has_auth);
+        assert!(!saved.summary.has_ssh_password);
+        assert_eq!(saved.unsaved_secrets, vec![SecretField::SshPassword]);
+        assert_eq!(
+            secrets
+                .read_raw("conn-1", SecretField::RedisAuth)
+                .as_deref(),
+            Some("redis-secret")
+        );
+        assert_eq!(secrets.read_raw("conn-1", SecretField::SshPassword), None);
+
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(path.path()).unwrap()).unwrap();
+        assert_eq!(
+            on_disk["connections"]["conn-1"]["savedSecrets"],
+            serde_json::json!({
+                "redisAuth": true,
+                "sshPassword": false,
+                "sshPassphrase": false,
+                "sentinelNodePassword": false
+            })
+        );
+    }
+
+    #[test]
+    fn save_rolls_back_even_after_earlier_field_degraded_when_non_unavailable_error_occurs() {
+        let path = temp_store_path();
+        let secrets = CountingCredentialStore {
+            unavailable_set_field: Some(SecretField::SshPassword),
+            fail_set_field: Some(SecretField::SentinelNodePassword),
+            ..Default::default()
+        };
+
+        let err = save_connection(path.path(), &secrets, draft(Some("conn-1"))).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::ConnectionStoreSecretWriteFailed);
+        assert!(list_connections(path.path(), &secrets).unwrap().is_empty());
+        assert_eq!(secrets.read_raw("conn-1", SecretField::RedisAuth), None);
+        assert_eq!(secrets.read_raw("conn-1", SecretField::SshPassphrase), None);
+
+        // 回滚读返回 secret_read_failed（非 secret_unavailable）时也不降级、直接报错
+        let healthy = MemoryCredentialStore::default();
+        let mut init = plain_draft(Some("conn-2"));
+        init.auth = Some("orig".into());
+        save_connection(path.path(), &healthy, init).unwrap();
+
+        let read_fail = CountingCredentialStore {
+            fail_read_field: Some(SecretField::RedisAuth),
+            ..Default::default()
+        };
+        let mut update = plain_draft(Some("conn-2"));
+        update.name = Some("Should Not Save".into());
+        update.auth = Some("updated".into());
+        let err = save_connection(path.path(), &read_fail, update).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::ConnectionStoreSecretReadFailed);
+        assert_eq!(
+            get_connection(path.path(), &healthy, "conn-2")
+                .unwrap()
+                .name
+                .as_deref(),
+            Some("Local Redis")
+        );
+    }
+
+    #[test]
+    fn legacy_edit_under_secret_unavailable_preserves_none_only_when_keep_could_not_be_probed() {
+        let path = temp_store_path();
+        let legacy_json = serde_json::json!({
+            "connections": {
+                "legacy-keep": {
+                    "name": "Legacy Keep",
+                    "host": "redis.local",
+                    "port": 6379,
+                    "sshOptions": {
+                        "host": "bastion.local",
+                        "port": 22,
+                        "username": "ops"
+                    }
+                },
+                "legacy-overwrite": {
+                    "name": "Legacy Overwrite",
+                    "host": "redis.local",
+                    "port": 6379
+                }
+            }
+        });
+        std::fs::write(
+            path.path(),
+            serde_json::to_string_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+
+        let unavailable = CountingCredentialStore::always_unavailable();
+
+        // legacy-keep 保留 SSH 密码（Keep 探测不到），同时改写 Redis 密码：磁盘维持 savedSecrets 缺省，RedisAuth 进 unsaved_secrets
+        let mut keep_draft = plain_draft(Some("legacy-keep"));
+        keep_draft.name = Some("Renamed Legacy".into());
+        keep_draft.auth = Some("new-redis-pw".into());
+        keep_draft.ssh_options = Some(ConnectionStoreSshDraft {
+            host: "bastion.local".into(),
+            port: 22,
+            username: "ops".into(),
+            password: None,
+            clear_password: None,
+            privatekey: None,
+            privatekeybookmark: None,
+            passphrase: None,
+            clear_passphrase: None,
+            timeout: None,
+        });
+        let kept = save_connection(path.path(), &unavailable, keep_draft).unwrap();
+        assert_eq!(kept.summary.name, "Renamed Legacy");
+        assert_eq!(kept.unsaved_secrets, vec![SecretField::RedisAuth]);
+
+        // legacy-overwrite 仅有一个适用字段 RedisAuth 且用户显式覆写（没有失败的 Keep 探测）：磁盘写入 savedSecrets = Some(all false)
+        let mut overwrite_draft = plain_draft(Some("legacy-overwrite"));
+        overwrite_draft.auth = Some("new-pw".into());
+        let overwritten = save_connection(path.path(), &unavailable, overwrite_draft).unwrap();
+        assert_eq!(overwritten.unsaved_secrets, vec![SecretField::RedisAuth]);
+
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(path.path()).unwrap()).unwrap();
+        assert!(on_disk["connections"]["legacy-keep"]
+            .get("savedSecrets")
+            .is_none());
+        assert_eq!(
+            on_disk["connections"]["legacy-overwrite"]["savedSecrets"],
+            serde_json::json!({
+                "redisAuth": false,
+                "sshPassword": false,
+                "sshPassphrase": false,
+                "sentinelNodePassword": false
+            })
+        );
+    }
+
+    #[test]
+    fn migration_does_not_degrade_on_secret_unavailable() {
+        let path = temp_store_path();
+        let unavailable = CountingCredentialStore::always_unavailable();
+        let payload = serde_json::json!([
+            {
+                "key": "legacy-secret",
+                "host": "legacy.local",
+                "port": 6379,
+                "auth": "legacy-secret-pw"
+            }
+        ]);
+
+        let result = migrate_legacy_connections(path.path(), &unavailable, payload).unwrap();
+
+        assert!(result.migrated.is_empty());
+        assert!(result.migrated_indexes.is_empty());
+        assert_eq!(result.failed, vec!["legacy-secret"]);
+        assert!(list_connections(path.path(), &unavailable)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn resolve_connection_config_uses_transient_secrets_without_touching_keyring() {
+        let path = temp_store_path();
+        let healthy = MemoryCredentialStore::default();
+        save_connection(path.path(), &healthy, draft(Some("conn-1"))).unwrap();
+
+        // 1. 四个字段全部通过 transient 提供时，即使密钥链彻底不可用或为空，也零调用通过
+        let full_transient: TransientSecrets = serde_json::from_value(serde_json::json!({
+            "redisAuth": "temp-redis",
+            "sshPassword": "temp-ssh",
+            "sshPassphrase": "temp-phrase",
+            "sentinelNodePassword": "temp-sentinel"
+        }))
+        .unwrap();
+
+        let unavailable = CountingCredentialStore::always_unavailable();
+        let resolved = resolve_connection_config(
+            path.path(),
+            &unavailable,
+            "conn-1",
+            Some(3),
+            Some(&full_transient),
+        )
+        .unwrap();
+        assert_eq!(unavailable.total_calls(), 0);
+        assert_eq!(resolved.db, Some(3));
+        assert_eq!(resolved.auth.as_deref(), Some("temp-redis"));
+        assert_eq!(
+            resolved.ssh_options.as_ref().unwrap().password.as_deref(),
+            Some("temp-ssh")
+        );
+        assert_eq!(
+            resolved.ssh_options.as_ref().unwrap().passphrase.as_deref(),
+            Some("temp-phrase")
+        );
+        assert_eq!(
+            resolved
+                .sentinel_options
+                .as_ref()
+                .unwrap()
+                .node_password
+                .as_deref(),
+            Some("temp-sentinel")
+        );
+
+        let empty_store = CountingCredentialStore::default();
+        let resolved_over_missing = resolve_connection_config(
+            path.path(),
+            &empty_store,
+            "conn-1",
+            None,
+            Some(&full_transient),
+        )
+        .unwrap();
+        assert_eq!(empty_store.total_calls(), 0);
+        assert_eq!(resolved_over_missing.auth.as_deref(), Some("temp-redis"));
+
+        // 2. 部分 transient + 空白字段回退密钥链：sshPassword 走 transient，其余仍从密钥链读
+        let backing = CountingCredentialStore::default();
+        backing.insert_raw("conn-1", SecretField::RedisAuth, "stored-redis");
+        backing.insert_raw("conn-1", SecretField::SshPassphrase, "stored-phrase");
+        backing.insert_raw(
+            "conn-1",
+            SecretField::SentinelNodePassword,
+            "stored-sentinel",
+        );
+
+        let partial_transient: TransientSecrets = serde_json::from_value(serde_json::json!({
+            "redisAuth": "   ",
+            "sshPassword": "temp-ssh-only"
+        }))
+        .unwrap();
+        let partial_resolved = resolve_connection_config(
+            path.path(),
+            &backing,
+            "conn-1",
+            None,
+            Some(&partial_transient),
+        )
+        .unwrap();
+        assert_eq!(partial_resolved.auth.as_deref(), Some("stored-redis"));
+        assert_eq!(
+            partial_resolved
+                .ssh_options
+                .as_ref()
+                .unwrap()
+                .password
+                .as_deref(),
+            Some("temp-ssh-only")
+        );
+        assert_eq!(
+            partial_resolved
+                .ssh_options
+                .as_ref()
+                .unwrap()
+                .passphrase
+                .as_deref(),
+            Some("stored-phrase")
+        );
+        assert_eq!(
+            partial_resolved
+                .sentinel_options
+                .as_ref()
+                .unwrap()
+                .node_password
+                .as_deref(),
+            Some("stored-sentinel")
+        );
+        assert!(!backing
+            .get_calls()
+            .iter()
+            .any(|(_, field)| *field == SecretField::SshPassword));
+        assert_eq!(
+            backing.get_calls(),
+            vec![
+                ("conn-1".into(), SecretField::RedisAuth),
+                ("conn-1".into(), SecretField::SshPassphrase),
+                ("conn-1".into(), SecretField::SentinelNodePassword),
+            ]
+        );
+
+        // 3. 降级保存（savedSecrets 全为 false）的连接通过 transient 注入密码可正常解析，且不写盘
+        let degraded_path = temp_store_path();
+        save_connection(degraded_path.path(), &unavailable, draft(Some("degraded"))).unwrap();
+        let before_file = std::fs::read_to_string(degraded_path.path()).unwrap();
+        unavailable.reset_counts();
+        let degraded_resolved = resolve_connection_config(
+            degraded_path.path(),
+            &unavailable,
+            "degraded",
+            None,
+            Some(&full_transient),
+        )
+        .unwrap();
+        assert_eq!(unavailable.total_calls(), 0);
+        assert_eq!(degraded_resolved.auth.as_deref(), Some("temp-redis"));
+        assert_eq!(
+            std::fs::read_to_string(degraded_path.path()).unwrap(),
+            before_file
         );
     }
 }

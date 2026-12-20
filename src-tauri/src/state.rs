@@ -83,10 +83,171 @@ pub struct TaskRecord {
     pub paused: Arc<AtomicBool>,
 }
 
+#[derive(Default)]
+pub struct TransientSecretsStore {
+    entries: HashMap<String, crate::models::TransientSecrets>,
+    /// 按连接 key 递增的清除代数：防止在途的 `open_connection().await` 结束后把保存/删除前
+    /// 传入的旧临时秘密写回缓存。
+    versions: HashMap<String, u64>,
+}
+
 #[derive(Clone, Default)]
 pub struct AppState {
     pub clone_tasks: Arc<Mutex<HashMap<String, crate::models::CloneTaskSnapshot>>>,
     pub sessions: Arc<Mutex<HashMap<String, RedisSession>>>,
     pub tasks: Arc<Mutex<HashMap<String, TaskRecord>>>,
     pub capability_sink: Arc<OnceLock<CapabilitySink>>,
+    /// 进程内临时秘密（按连接 key 索引，不落盘）。仅在「仅本次使用」建连成功后写入，
+    /// 供切 DB 复用；连接保存或删除时清除。同步锁：临界区只有一次 map 读写，不跨 await。
+    pub transient_secrets: Arc<std::sync::Mutex<TransientSecretsStore>>,
+}
+
+impl AppState {
+    pub fn transient_secrets_for(
+        &self,
+        connection_key: &str,
+    ) -> Option<crate::models::TransientSecrets> {
+        self.transient_secrets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .get(connection_key)
+            .cloned()
+    }
+
+    pub fn transient_secrets_version(&self, connection_key: &str) -> u64 {
+        self.transient_secrets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .versions
+            .get(connection_key)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn merge_transient_secrets_if_unchanged(
+        &self,
+        connection_key: &str,
+        expected_version: u64,
+        incoming: &crate::models::TransientSecrets,
+    ) {
+        let mut store = self
+            .transient_secrets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = store.versions.get(connection_key).copied().unwrap_or(0);
+        if current != expected_version {
+            return;
+        }
+        let mut merged = store
+            .entries
+            .get(connection_key)
+            .cloned()
+            .unwrap_or_default();
+        merged.merge_from(incoming);
+        if !merged.is_empty() {
+            store.entries.insert(connection_key.to_string(), merged);
+        }
+    }
+
+    pub fn clear_transient_secrets(&self, connection_key: &str) {
+        let mut store = self
+            .transient_secrets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        store.entries.remove(connection_key);
+        let version = store
+            .versions
+            .entry(connection_key.to_string())
+            .or_insert(0);
+        *version = version.wrapping_add(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppState;
+    use crate::models::TransientSecrets;
+    use crate::services::credential_store::SecretField;
+
+    #[test]
+    fn transient_secrets_merge_ignores_blanks_preserves_untouched_and_clears() {
+        let state = AppState::default();
+        assert_eq!(state.transient_secrets_for("conn-1"), None);
+
+        // 空白输入不会写入空条目
+        let blank = TransientSecrets {
+            redis_auth: Some("   ".into()),
+            ssh_password: Some("".into()),
+            ssh_passphrase: None,
+            sentinel_node_password: Some("\t\n".into()),
+        };
+        assert!(blank.is_empty());
+        let v0 = state.transient_secrets_version("conn-1");
+        state.merge_transient_secrets_if_unchanged("conn-1", v0, &blank);
+        assert_eq!(state.transient_secrets_for("conn-1"), None);
+
+        // 首次写入 redisAuth（保留有效密码前后空白）
+        let first = TransientSecrets {
+            redis_auth: Some(" secret-1 ".into()),
+            ..Default::default()
+        };
+        state.merge_transient_secrets_if_unchanged("conn-1", v0, &first);
+        let cached = state.transient_secrets_for("conn-1").unwrap();
+        assert_eq!(cached.get(SecretField::RedisAuth), Some(" secret-1 "));
+        assert_eq!(cached.get(SecretField::SshPassword), None);
+
+        // 部分合并不会抹掉已缓存的其他字段，也不会被空白覆盖
+        let partial = TransientSecrets {
+            redis_auth: Some("   ".into()),
+            ssh_password: Some("ssh-pass".into()),
+            ..Default::default()
+        };
+        state.merge_transient_secrets_if_unchanged("conn-1", v0, &partial);
+        let merged = state.transient_secrets_for("conn-1").unwrap();
+        assert_eq!(merged.get(SecretField::RedisAuth), Some(" secret-1 "));
+        assert_eq!(merged.get(SecretField::SshPassword), Some("ssh-pass"));
+
+        // 同一字段传入新值会覆盖旧值，不影响其他连接
+        let other = TransientSecrets {
+            sentinel_node_password: Some("node-pass".into()),
+            ..Default::default()
+        };
+        let other_v = state.transient_secrets_version("conn-2");
+        state.merge_transient_secrets_if_unchanged("conn-2", other_v, &other);
+        state.merge_transient_secrets_if_unchanged(
+            "conn-1",
+            v0,
+            &TransientSecrets {
+                redis_auth: Some("secret-2".into()),
+                ..Default::default()
+            },
+        );
+        let updated = state.transient_secrets_for("conn-1").unwrap();
+        assert_eq!(updated.get(SecretField::RedisAuth), Some("secret-2"));
+        assert_eq!(updated.get(SecretField::SshPassword), Some("ssh-pass"));
+
+        // 清除只影响目标连接，且在途旧版本的写回会被丢弃
+        state.clear_transient_secrets("conn-1");
+        assert_eq!(state.transient_secrets_for("conn-1"), None);
+        state.merge_transient_secrets_if_unchanged("conn-1", v0, &first);
+        assert_eq!(state.transient_secrets_for("conn-1"), None);
+        let v1 = state.transient_secrets_version("conn-1");
+        assert_ne!(v1, v0);
+        state.merge_transient_secrets_if_unchanged("conn-1", v1, &first);
+        assert_eq!(
+            state
+                .transient_secrets_for("conn-1")
+                .unwrap()
+                .get(SecretField::RedisAuth),
+            Some(" secret-1 ")
+        );
+        assert_eq!(
+            state
+                .transient_secrets_for("conn-2")
+                .unwrap()
+                .get(SecretField::SentinelNodePassword),
+            Some("node-pass")
+        );
+    }
 }

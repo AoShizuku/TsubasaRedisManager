@@ -4,7 +4,7 @@ import Icon from '@/components/ui/Icon.vue'
 import { formatRelativeTime } from '@/lib/format'
 import { shortcutLabel } from '@/lib/shortcuts'
 import { useConnectionsStore } from '@/stores/connections'
-import { useSessionsStore } from '@/stores/sessions'
+import { isOpenCancelled, useSessionsStore } from '@/stores/sessions'
 import { useUiStore } from '@/stores/ui'
 import { t } from '@/i18n'
 
@@ -17,6 +17,7 @@ async function open(key: string) {
   try {
     await sessions.openConnection(key)
   } catch (error) {
+    if (isOpenCancelled(error)) return
     ui.notifyError(error, t.shell.idle.connectFailed)
   }
 }

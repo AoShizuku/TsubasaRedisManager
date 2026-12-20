@@ -3,6 +3,7 @@ import type {
   ConnectionEditDraft,
   ConnectionMigrationResult,
   ConnectionSaveDraft,
+  ConnectionSaveResult,
   ConnectionSummary,
 } from '@/types/ipc'
 
@@ -16,7 +17,7 @@ export function getConnection(key: string): Promise<ConnectionEditDraft> {
   return call('connection_store_get', { key })
 }
 
-export function saveConnection(draft: ConnectionSaveDraft): Promise<ConnectionSummary> {
+export function saveConnection(draft: ConnectionSaveDraft): Promise<ConnectionSaveResult> {
   return call('connection_store_save', { draft })
 }
 

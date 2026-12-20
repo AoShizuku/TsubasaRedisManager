@@ -41,6 +41,7 @@ export default {
   menu: {
     collapse: '折叠',
     connectAndExpand: '连接并展开',
+    connectWithCredentials: '使用临时凭据连接…',
     editConnection: '编辑连接…',
     disconnect: '断开',
     deleteConnection: '删除连接',

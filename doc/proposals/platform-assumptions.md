@@ -440,10 +440,9 @@ cargo metadata 与 package-lock，**看不到这些系统库**，清单会静默
 - [x] **格式化器**（`feat/formatter-unix`）：「格式化器」一节全部：启动路径、可执行位、Homebrew 目录、批处理判链接目标、
   `formatter.executable_not_found` 的平台参数。
   完成：新增的 `cfg(unix)` 测试在 Linux 与 macOS 上通过。
-- [ ] **Linux 开发环境**（`feat/linux-dev-env`）：`scripts/dev/e2e.mjs` 与 `npm run e2e`，删除 `e2e.ps1` 并改引用；
+- [x] **Linux 开发环境**（`feat/linux-dev-env`）：`scripts/dev/e2e.mjs` 与 `npm run e2e`，删除 `e2e.ps1` 并改引用；
   `.vscode/launch.json` 的 Linux 配置；各处命令块与「环境」补 Linux 写法。
   完成：Windows 上跑的测试集合与原脚本一致、全绿；Linux 上全绿。
-  进度：已合入 develop，Windows 上测试集合一致、全绿；待 Linux 实机。
 - [x] **codec 的 WebKit 测试**（`feat/codec-webkit`）：browser mode + Playwright WebKit、`npm run test:webkit`，
   CI 的 Linux 那条运行。
   完成：codec 用例在 WebKit 下全绿。

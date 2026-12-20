@@ -103,6 +103,30 @@ describe('AppFault 按 code 与 args 出句子', () => {
     expect(degraded.text).toBe('保存时保留过期时间（KEEPTTL）不被服务端支持，本次操作没有执行：ERR syntax error')
   })
 
+  it('系统密钥链里找不到已保存的凭据：按字段在中英文下各出一整句', () => {
+    const missing = (field: string) =>
+      new AppFault(payload({ code: 'connection_store.secret_missing', args: { field } })).message
+
+    expect(missing('redisAuth')).toBe('已保存的连接密码在系统密钥链里找不到了，请编辑连接配置重新填写')
+    expect(missing('sshPassword')).toBe('已保存的 SSH 密码在系统密钥链里找不到了，请编辑连接配置重新填写')
+    expect(missing('sshPassphrase')).toBe('已保存的 SSH 私钥口令在系统密钥链里找不到了，请编辑连接配置重新填写')
+    expect(missing('sentinelNodePassword')).toBe('已保存的哨兵节点密码在系统密钥链里找不到了，请编辑连接配置重新填写')
+
+    setLocale('en')
+    expect(missing('redisAuth')).toBe(
+      "The saved connection password wasn't found in the system keychain; edit the connection settings to enter it again",
+    )
+    expect(missing('sshPassword')).toBe(
+      "The saved SSH password wasn't found in the system keychain; edit the connection settings to enter it again",
+    )
+    expect(missing('sshPassphrase')).toBe(
+      "The saved SSH private key passphrase wasn't found in the system keychain; edit the connection settings to enter it again",
+    )
+    expect(missing('sentinelNodePassword')).toBe(
+      "The saved Sentinel node password wasn't found in the system keychain; edit the connection settings to enter it again",
+    )
+  })
+
   it('英文界面出英文句子；已经产生的错误不随切换改变', () => {
     const before = new AppFault(payload({ code: 'redis.connection_not_found', detail: 'conn-1' }))
     setLocale('en')

@@ -1,5 +1,5 @@
 import type { Messages } from '../types'
-import type { CliRejectionRule, ErrorArgsByCode, JsonInvalidReason, StreamBatchOperation } from '@/types/ipc'
+import type { CliRejectionRule, ErrorArgsByCode, JsonInvalidReason, SecretField, StreamBatchOperation } from '@/types/ipc'
 import { count, plural } from '../helpers'
 import capabilities from './capabilities'
 
@@ -92,6 +92,21 @@ function tooManyIds(operation: StreamBatchOperation, max: number, received: numb
 
 function entries(n: number): string {
   return `${count(n)} ${plural(n, 'entry', 'entries')}`
+}
+
+function secretMissing(field: SecretField): string {
+  switch (field) {
+    case 'redisAuth':
+      return "The saved connection password wasn't found in the system keychain; edit the connection settings to enter it again"
+    case 'sshPassword':
+      return "The saved SSH password wasn't found in the system keychain; edit the connection settings to enter it again"
+    case 'sshPassphrase':
+      return "The saved SSH private key passphrase wasn't found in the system keychain; edit the connection settings to enter it again"
+    case 'sentinelNodePassword':
+      return "The saved Sentinel node password wasn't found in the system keychain; edit the connection settings to enter it again"
+    default:
+      return "The saved connection credentials weren't found in the system keychain; edit the connection settings to enter them again"
+  }
 }
 
 const errors: Messages['errors'] = {
@@ -284,6 +299,7 @@ const errors: Messages['errors'] = {
   'connection_store.load_failed': 'Failed to load connection settings',
   'connection_store.save_failed': 'Failed to save connection settings',
   'connection_store.secret_unavailable': 'The system credential store is unavailable',
+  'connection_store.secret_missing': ({ field }) => secretMissing(field),
   'connection_store.secret_read_failed': 'Failed to read the connection credentials',
   'connection_store.secret_write_failed': 'Failed to save the connection credentials',
   'connection_store.secret_delete_failed': 'Failed to delete the connection credentials',

@@ -202,6 +202,7 @@ export interface ErrorArgsByCode {
   'connection_store.load_failed': NoArgs
   'connection_store.save_failed': NoArgs
   'connection_store.secret_unavailable': NoArgs
+  'connection_store.secret_missing': { field: SecretField }
   'connection_store.secret_read_failed': NoArgs
   'connection_store.secret_write_failed': NoArgs
   'connection_store.secret_delete_failed': NoArgs
@@ -228,6 +229,9 @@ export type SshAuthMethod = 'password' | 'publicKey'
 
 /** 带 ID 清单的 Stream 写命令，`redis.stream_too_many_ids` 按它说是哪一种操作。 */
 export type StreamBatchOperation = 'delete' | 'ack' | 'claim' | 'nack' | 'ackDelete'
+
+/** 存在系统密钥链里的连接秘密字段，对应 Rust `credential_store::SecretField`。 */
+export type SecretField = 'redisAuth' | 'sshPassword' | 'sshPassphrase' | 'sentinelNodePassword'
 
 /* ── 连接配置 ─────────────────────────────────────────── */
 

@@ -20,6 +20,39 @@ struct StoredConnections {
     connections: BTreeMap<String, StoredConnectionConfig>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedSecrets {
+    #[serde(default)]
+    redis_auth: bool,
+    #[serde(default)]
+    ssh_password: bool,
+    #[serde(default)]
+    ssh_passphrase: bool,
+    #[serde(default)]
+    sentinel_node_password: bool,
+}
+
+impl SavedSecrets {
+    fn get(&self, field: SecretField) -> bool {
+        match field {
+            SecretField::RedisAuth => self.redis_auth,
+            SecretField::SshPassword => self.ssh_password,
+            SecretField::SshPassphrase => self.ssh_passphrase,
+            SecretField::SentinelNodePassword => self.sentinel_node_password,
+        }
+    }
+
+    fn set(&mut self, field: SecretField, value: bool) {
+        match field {
+            SecretField::RedisAuth => self.redis_auth = value,
+            SecretField::SshPassword => self.ssh_password = value,
+            SecretField::SshPassphrase => self.ssh_passphrase = value,
+            SecretField::SentinelNodePassword => self.sentinel_node_password = value,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredConnectionConfig {
@@ -36,6 +69,9 @@ struct StoredConnectionConfig {
     ssl_options: Option<SslOptions>,
     ssh_options: Option<StoredSshOptions>,
     sentinel_options: Option<StoredSentinelOptions>,
+    /// `None` 表示旧版本写入、尚未回填；`Some` 是权威的「密钥链里是否存了密码」标志。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved_secrets: Option<SavedSecrets>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,8 +95,14 @@ pub fn list_connections(
     path: impl AsRef<Path>,
     secrets: &dyn CredentialStore,
 ) -> AppResult<Vec<ConnectionSummary>> {
-    let store = read_store(path.as_ref())?;
-    summaries(&store, secrets)
+    let path = path.as_ref();
+    let mut store = read_store(path)?;
+    let (summaries, dirty) = collect_summaries(&mut store, secrets);
+    if dirty {
+        // 同步命令在主线程串行执行，不会与保存竞争；回填落盘尽力而为，不因写盘失败阻断列表加载。
+        let _ = write_store(path, &store);
+    }
+    Ok(summaries)
 }
 
 pub fn get_connection(
@@ -68,39 +110,47 @@ pub fn get_connection(
     secrets: &dyn CredentialStore,
     key: &str,
 ) -> AppResult<ConnectionEditDraft> {
-    let store = read_store(path.as_ref())?;
-    let config = store.connections.get(key).ok_or_else(|| {
-        connection_store_error(
-            ErrorCode::ConnectionStoreNotFound,
-            format!("connection key: {key}"),
-        )
-    })?;
-    let presence = secret_presence(secrets, key, config)?;
-
-    Ok(ConnectionEditDraft {
-        key: Some(key.to_string()),
-        name: config.name.clone(),
-        host: config.host.clone(),
-        port: config.port,
-        username: config.username.clone(),
-        db: config.db,
-        separator: config.separator.clone(),
-        connection_read_only: config.connection_read_only,
-        cluster: config.cluster,
-        color: config.color.clone(),
-        order: config.order,
-        auth: None,
-        ssl_options: config.ssl_options.clone(),
-        ssh_options: config.ssh_options.as_ref().map(redacted_ssh_draft),
-        sentinel_options: config
-            .sentinel_options
-            .as_ref()
-            .map(redacted_sentinel_draft),
-        has_auth: presence.has_auth,
-        has_ssh_password: presence.has_ssh_password,
-        has_ssh_passphrase: presence.has_ssh_passphrase,
-        has_sentinel_node_password: presence.has_sentinel_node_password,
-    })
+    let path = path.as_ref();
+    let mut store = read_store(path)?;
+    let (draft, dirty) = {
+        let config = store.connections.get_mut(key).ok_or_else(|| {
+            connection_store_error(
+                ErrorCode::ConnectionStoreNotFound,
+                format!("connection key: {key}"),
+            )
+        })?;
+        let (flags, backfilled) = resolve_or_backfill_flags(secrets, key, config);
+        let draft = ConnectionEditDraft {
+            key: Some(key.to_string()),
+            name: config.name.clone(),
+            host: config.host.clone(),
+            port: config.port,
+            username: config.username.clone(),
+            db: config.db,
+            separator: config.separator.clone(),
+            connection_read_only: config.connection_read_only,
+            cluster: config.cluster,
+            color: config.color.clone(),
+            order: config.order,
+            auth: None,
+            ssl_options: config.ssl_options.clone(),
+            ssh_options: config.ssh_options.as_ref().map(redacted_ssh_draft),
+            sentinel_options: config
+                .sentinel_options
+                .as_ref()
+                .map(redacted_sentinel_draft),
+            has_auth: flags.redis_auth,
+            has_ssh_password: config.ssh_options.is_some() && flags.ssh_password,
+            has_ssh_passphrase: config.ssh_options.is_some() && flags.ssh_passphrase,
+            has_sentinel_node_password: config.sentinel_options.is_some()
+                && flags.sentinel_node_password,
+        };
+        (draft, backfilled)
+    };
+    if dirty {
+        let _ = write_store(path, &store);
+    }
+    Ok(draft)
 }
 
 pub fn save_connection(
@@ -116,14 +166,13 @@ pub fn save_connection(
         .filter(|key| !key.trim().is_empty())
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let previous_config = store.connections.get(&key).cloned();
-    let previous_secrets = secret_snapshot(secrets, &key)?;
-    let target_secrets = secret_targets(&draft, &previous_secrets);
-    validate_draft(&draft, &target_secrets)?;
+    let (new_flags, mutations) =
+        prepare_save_plan(secrets, &key, &draft, previous_config.as_ref())?;
 
-    let stored = stored_from_draft(&draft);
+    let stored = stored_from_draft(&draft, new_flags);
     store.connections.insert(key.clone(), stored);
     write_store(path, &store)?;
-    if let Err(err) = write_secret_targets(secrets, &key, &previous_secrets, &target_secrets) {
+    if let Err(err) = apply_secret_mutations(secrets, &key, &mutations) {
         rollback_config(path, &mut store, &key, previous_config);
         return Err(err);
     }
@@ -132,7 +181,7 @@ pub fn save_connection(
         .connections
         .get(&key)
         .expect("saved connection should exist");
-    summary_for(&key, config, secrets)
+    Ok(summary_for(&key, config, new_flags))
 }
 
 pub fn delete_connection(
@@ -142,7 +191,19 @@ pub fn delete_connection(
 ) -> AppResult<()> {
     let path = path.as_ref();
     let mut store = read_store(path)?;
-    secrets.delete_all_connection_secrets(key)?;
+    match store.connections.get(key) {
+        Some(config) => match config.saved_secrets {
+            Some(flags) => {
+                for field in SecretField::all() {
+                    if flags.get(field) {
+                        secrets.delete_secret(key, field)?;
+                    }
+                }
+            }
+            None => secrets.delete_all_connection_secrets(key)?,
+        },
+        None => secrets.delete_all_connection_secrets(key)?,
+    }
     store.connections.remove(key);
     write_store(path, &store)
 }
@@ -159,8 +220,9 @@ pub fn reorder_connections(
             config.order = Some(index as i64);
         }
     }
+    let (summaries, _dirty) = collect_summaries(&mut store, secrets);
     write_store(path, &store)?;
-    summaries(&store, secrets)
+    Ok(summaries)
 }
 
 pub fn resolve_connection_config(
@@ -176,15 +238,22 @@ pub fn resolve_connection_config(
             format!("connection key: {key}"),
         )
     })?;
+    let saved_secrets = config.saved_secrets;
+    let auth = resolve_secret_field(secrets, key, saved_secrets, SecretField::RedisAuth)?;
     let ssh_options = match &config.ssh_options {
         Some(ssh) => Some(SshOptions {
             host: ssh.host.clone(),
             port: ssh.port,
             username: ssh.username.clone(),
-            password: secrets.get_secret(key, SecretField::SshPassword)?,
+            password: resolve_secret_field(secrets, key, saved_secrets, SecretField::SshPassword)?,
             privatekey: ssh.privatekey.clone(),
             privatekeybookmark: ssh.privatekeybookmark.clone(),
-            passphrase: secrets.get_secret(key, SecretField::SshPassphrase)?,
+            passphrase: resolve_secret_field(
+                secrets,
+                key,
+                saved_secrets,
+                SecretField::SshPassphrase,
+            )?,
             timeout: ssh.timeout,
         }),
         None => None,
@@ -192,7 +261,12 @@ pub fn resolve_connection_config(
     let sentinel_options = match &config.sentinel_options {
         Some(sentinel) => Some(SentinelOptions {
             master_name: sentinel.master_name.clone(),
-            node_password: secrets.get_secret(key, SecretField::SentinelNodePassword)?,
+            node_password: resolve_secret_field(
+                secrets,
+                key,
+                saved_secrets,
+                SecretField::SentinelNodePassword,
+            )?,
         }),
         None => None,
     };
@@ -200,7 +274,7 @@ pub fn resolve_connection_config(
     Ok(ConnectionConfig {
         host: config.host.clone(),
         port: config.port,
-        auth: secrets.get_secret(key, SecretField::RedisAuth)?,
+        auth,
         username: config.username.clone(),
         db: db.or(config.db),
         name: config.name.clone(),
@@ -305,15 +379,20 @@ fn write_store(path: &Path, store: &StoredConnections) -> AppResult<()> {
     })
 }
 
-fn summaries(
-    store: &StoredConnections,
+fn collect_summaries(
+    store: &mut StoredConnections,
     secrets: &dyn CredentialStore,
-) -> AppResult<Vec<ConnectionSummary>> {
+) -> (Vec<ConnectionSummary>, bool) {
+    let mut dirty = false;
     let mut summaries = store
         .connections
-        .iter()
-        .map(|(key, config)| summary_for(key, config, secrets))
-        .collect::<AppResult<Vec<_>>>()?;
+        .iter_mut()
+        .map(|(key, config)| {
+            let (flags, backfilled) = resolve_or_backfill_flags(secrets, key, config);
+            dirty |= backfilled;
+            summary_for(key, config, flags)
+        })
+        .collect::<Vec<_>>();
     summaries.sort_by(|left, right| {
         let left_order = left.order.unwrap_or(i64::MAX);
         let right_order = right.order.unwrap_or(i64::MAX);
@@ -321,17 +400,15 @@ fn summaries(
             .cmp(&right_order)
             .then_with(|| left.key.cmp(&right.key))
     });
-    Ok(summaries)
+    (summaries, dirty)
 }
 
 fn summary_for(
     key: &str,
     config: &StoredConnectionConfig,
-    secrets: &dyn CredentialStore,
-) -> AppResult<ConnectionSummary> {
-    let presence = secret_presence(secrets, key, config)?;
-
-    Ok(ConnectionSummary {
+    flags: SavedSecrets,
+) -> ConnectionSummary {
+    ConnectionSummary {
         key: key.to_string(),
         name: config
             .name
@@ -355,10 +432,11 @@ fn summary_for(
         ssh_enabled: config.ssh_options.is_some(),
         tls_enabled: config.ssl_options.is_some(),
         sentinel_enabled: config.sentinel_options.is_some(),
-        has_auth: presence.has_auth,
-        has_ssh_password: presence.has_ssh_password,
-        has_ssh_passphrase: presence.has_ssh_passphrase,
-        has_sentinel_node_password: presence.has_sentinel_node_password,
+        has_auth: flags.redis_auth,
+        has_ssh_password: config.ssh_options.is_some() && flags.ssh_password,
+        has_ssh_passphrase: config.ssh_options.is_some() && flags.ssh_passphrase,
+        has_sentinel_node_password: config.sentinel_options.is_some()
+            && flags.sentinel_node_password,
         has_tls_key: config
             .ssl_options
             .as_ref()
@@ -374,34 +452,68 @@ fn summary_for(
             .as_ref()
             .and_then(|options| non_blank(options.ca.as_deref()))
             .is_some(),
-    })
+    }
 }
 
-struct SecretPresence {
-    has_auth: bool,
-    has_ssh_password: bool,
-    has_ssh_passphrase: bool,
-    has_sentinel_node_password: bool,
+fn field_applicable(config: &StoredConnectionConfig, field: SecretField) -> bool {
+    match field {
+        SecretField::RedisAuth => true,
+        SecretField::SshPassword | SecretField::SshPassphrase => config.ssh_options.is_some(),
+        SecretField::SentinelNodePassword => config.sentinel_options.is_some(),
+    }
 }
 
-fn secret_presence(
+fn probe_saved_secrets(
     secrets: &dyn CredentialStore,
     key: &str,
     config: &StoredConnectionConfig,
-) -> AppResult<SecretPresence> {
-    Ok(SecretPresence {
-        has_auth: secrets.get_secret(key, SecretField::RedisAuth)?.is_some(),
-        has_ssh_password: config.ssh_options.is_some()
-            && secrets.get_secret(key, SecretField::SshPassword)?.is_some(),
-        has_ssh_passphrase: config.ssh_options.is_some()
-            && secrets
-                .get_secret(key, SecretField::SshPassphrase)?
-                .is_some(),
-        has_sentinel_node_password: config.sentinel_options.is_some()
-            && secrets
-                .get_secret(key, SecretField::SentinelNodePassword)?
-                .is_some(),
-    })
+) -> AppResult<SavedSecrets> {
+    let mut flags = SavedSecrets::default();
+    for field in SecretField::all() {
+        if field_applicable(config, field) {
+            flags.set(field, secrets.get_secret(key, field)?.is_some());
+        }
+    }
+    Ok(flags)
+}
+
+fn resolve_or_backfill_flags(
+    secrets: &dyn CredentialStore,
+    key: &str,
+    config: &mut StoredConnectionConfig,
+) -> (SavedSecrets, bool) {
+    if let Some(flags) = config.saved_secrets {
+        return (flags, false);
+    }
+    match probe_saved_secrets(secrets, key, config) {
+        Ok(flags) => {
+            config.saved_secrets = Some(flags);
+            (flags, true)
+        }
+        Err(_) => (SavedSecrets::default(), false),
+    }
+}
+
+fn resolve_secret_field(
+    secrets: &dyn CredentialStore,
+    key: &str,
+    saved_secrets: Option<SavedSecrets>,
+    field: SecretField,
+) -> AppResult<Option<String>> {
+    match saved_secrets {
+        Some(flags) => {
+            if !flags.get(field) {
+                return Ok(None);
+            }
+            match secrets.get_secret(key, field)? {
+                Some(secret) => Ok(Some(secret)),
+                None => Err(AppError::coded(ErrorCode::ConnectionStoreSecretMissing)
+                    .arg("field", field.ipc_name())
+                    .into()),
+            }
+        }
+        None => secrets.get_secret(key, field),
+    }
 }
 
 fn redacted_ssh_draft(ssh: &StoredSshOptions) -> ConnectionStoreSshDraft {
@@ -428,84 +540,195 @@ fn redacted_sentinel_draft(sentinel: &StoredSentinelOptions) -> ConnectionStoreS
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct SecretSnapshot {
-    redis_auth: Option<String>,
-    ssh_password: Option<String>,
-    ssh_passphrase: Option<String>,
-    sentinel_node_password: Option<String>,
+enum SecretAction {
+    Set(String),
+    Clear,
+    Keep,
 }
 
-impl SecretSnapshot {
-    fn get(&self, field: SecretField) -> &Option<String> {
-        match field {
-            SecretField::RedisAuth => &self.redis_auth,
-            SecretField::SshPassword => &self.ssh_password,
-            SecretField::SshPassphrase => &self.ssh_passphrase,
-            SecretField::SentinelNodePassword => &self.sentinel_node_password,
-        }
+struct SecretMutation {
+    field: SecretField,
+    rollback: Option<String>,
+    target: Option<String>,
+}
+
+fn classify_secret(value: Option<&str>, clear: bool) -> SecretAction {
+    if clear {
+        SecretAction::Clear
+    } else if let Some(secret) = non_blank(value) {
+        SecretAction::Set(secret.to_string())
+    } else {
+        SecretAction::Keep
     }
 }
 
-fn secret_snapshot(secrets: &dyn CredentialStore, key: &str) -> AppResult<SecretSnapshot> {
-    Ok(SecretSnapshot {
-        redis_auth: secrets.get_secret(key, SecretField::RedisAuth)?,
-        ssh_password: secrets.get_secret(key, SecretField::SshPassword)?,
-        ssh_passphrase: secrets.get_secret(key, SecretField::SshPassphrase)?,
-        sentinel_node_password: secrets.get_secret(key, SecretField::SentinelNodePassword)?,
-    })
-}
-
-fn secret_targets(draft: &ConnectionSaveDraft, previous: &SecretSnapshot) -> SecretSnapshot {
-    SecretSnapshot {
-        redis_auth: target_secret(
-            previous.redis_auth.clone(),
-            draft.auth.as_deref(),
-            draft.clear_auth.unwrap_or(false),
-        ),
-        ssh_password: draft.ssh_options.as_ref().and_then(|ssh| {
-            target_secret(
-                previous.ssh_password.clone(),
-                ssh.password.as_deref(),
-                ssh.clear_password.unwrap_or(false),
-            )
-        }),
-        ssh_passphrase: draft.ssh_options.as_ref().and_then(|ssh| {
-            target_secret(
-                previous.ssh_passphrase.clone(),
+fn secret_action(draft: &ConnectionSaveDraft, field: SecretField) -> SecretAction {
+    match field {
+        SecretField::RedisAuth => {
+            classify_secret(draft.auth.as_deref(), draft.clear_auth.unwrap_or(false))
+        }
+        SecretField::SshPassword => match &draft.ssh_options {
+            Some(ssh) => {
+                classify_secret(ssh.password.as_deref(), ssh.clear_password.unwrap_or(false))
+            }
+            None => SecretAction::Clear,
+        },
+        SecretField::SshPassphrase => match &draft.ssh_options {
+            Some(ssh) => classify_secret(
                 ssh.passphrase.as_deref(),
                 ssh.clear_passphrase.unwrap_or(false),
-            )
-        }),
-        sentinel_node_password: draft.sentinel_options.as_ref().and_then(|sentinel| {
-            target_secret(
-                previous.sentinel_node_password.clone(),
+            ),
+            None => SecretAction::Clear,
+        },
+        SecretField::SentinelNodePassword => match &draft.sentinel_options {
+            Some(sentinel) => classify_secret(
                 sentinel.node_password.as_deref(),
                 sentinel.clear_node_password.unwrap_or(false),
-            )
-        }),
+            ),
+            None => SecretAction::Clear,
+        },
     }
 }
 
-fn target_secret(previous: Option<String>, value: Option<&str>, clear: bool) -> Option<String> {
-    if clear {
-        return None;
+fn compute_new_flags(
+    previous_flags: SavedSecrets,
+    actions: &[(SecretField, SecretAction); 4],
+) -> SavedSecrets {
+    let mut flags = SavedSecrets::default();
+    for (field, action) in actions {
+        let next = match action {
+            SecretAction::Set(_) => true,
+            SecretAction::Clear => false,
+            SecretAction::Keep => previous_flags.get(*field),
+        };
+        flags.set(*field, next);
     }
-    non_blank(value).map(str::to_string).or(previous)
+    flags
 }
 
-fn write_secret_targets(
+fn prepare_save_plan(
     secrets: &dyn CredentialStore,
     key: &str,
-    previous: &SecretSnapshot,
-    target: &SecretSnapshot,
-) -> AppResult<()> {
-    for field in secret_fields() {
-        if previous.get(field) == target.get(field) {
-            continue;
-        }
+    draft: &ConnectionSaveDraft,
+    previous_config: Option<&StoredConnectionConfig>,
+) -> AppResult<(SavedSecrets, Vec<SecretMutation>)> {
+    let actions = SecretField::all().map(|field| (field, secret_action(draft, field)));
 
-        if let Err(err) = write_secret_state(secrets, key, field, target.get(field).as_deref()) {
-            restore_secret_snapshot(secrets, key, previous);
+    match previous_config {
+        None => {
+            let new_flags = compute_new_flags(SavedSecrets::default(), &actions);
+            validate_draft(draft, new_flags)?;
+            let mut mutations = Vec::new();
+            for (field, action) in actions {
+                if let SecretAction::Set(val) = action {
+                    mutations.push(SecretMutation {
+                        field,
+                        rollback: None,
+                        target: Some(val),
+                    });
+                }
+            }
+            Ok((new_flags, mutations))
+        }
+        Some(prev) => match prev.saved_secrets {
+            Some(prev_flags) => {
+                let new_flags = compute_new_flags(prev_flags, &actions);
+                validate_draft(draft, new_flags)?;
+                let mut mutations = Vec::new();
+                for (field, action) in actions {
+                    let had_secret = prev_flags.get(field);
+                    match action {
+                        SecretAction::Keep => {}
+                        SecretAction::Clear => {
+                            if had_secret {
+                                let old = secrets.get_secret(key, field)?;
+                                if old.is_some() {
+                                    mutations.push(SecretMutation {
+                                        field,
+                                        rollback: old,
+                                        target: None,
+                                    });
+                                }
+                            }
+                        }
+                        SecretAction::Set(val) => {
+                            if had_secret {
+                                let old = secrets.get_secret(key, field)?;
+                                if old.as_deref() != Some(val.as_str()) {
+                                    mutations.push(SecretMutation {
+                                        field,
+                                        rollback: old,
+                                        target: Some(val),
+                                    });
+                                }
+                            } else {
+                                mutations.push(SecretMutation {
+                                    field,
+                                    rollback: None,
+                                    target: Some(val),
+                                });
+                            }
+                        }
+                    }
+                }
+                Ok((new_flags, mutations))
+            }
+            // 旧配置缺省 savedSecrets：先按旧规则探测适用字段，补齐 Keep 的标志并拿到回滚值。
+            None => {
+                let mut probed: [Option<String>; 4] = [None, None, None, None];
+                let mut prev_flags = SavedSecrets::default();
+                for (index, field) in SecretField::all().into_iter().enumerate() {
+                    if field_applicable(prev, field) {
+                        let old = secrets.get_secret(key, field)?;
+                        prev_flags.set(field, old.is_some());
+                        probed[index] = old;
+                    }
+                }
+                let new_flags = compute_new_flags(prev_flags, &actions);
+                validate_draft(draft, new_flags)?;
+                let mut mutations = Vec::new();
+                for ((field, action), old) in actions.into_iter().zip(probed) {
+                    match action {
+                        SecretAction::Keep => {}
+                        SecretAction::Clear => {
+                            if old.is_some() {
+                                mutations.push(SecretMutation {
+                                    field,
+                                    rollback: old,
+                                    target: None,
+                                });
+                            }
+                        }
+                        SecretAction::Set(val) => {
+                            if old.as_deref() != Some(val.as_str()) {
+                                mutations.push(SecretMutation {
+                                    field,
+                                    rollback: old,
+                                    target: Some(val),
+                                });
+                            }
+                        }
+                    }
+                }
+                Ok((new_flags, mutations))
+            }
+        },
+    }
+}
+
+fn apply_secret_mutations(
+    secrets: &dyn CredentialStore,
+    key: &str,
+    mutations: &[SecretMutation],
+) -> AppResult<()> {
+    for (applied, mutation) in mutations.iter().enumerate() {
+        if let Err(err) =
+            write_secret_state(secrets, key, mutation.field, mutation.target.as_deref())
+        {
+            for previous in mutations[..applied].iter().rev() {
+                let _ =
+                    write_secret_state(secrets, key, previous.field, previous.rollback.as_deref());
+            }
             return Err(err);
         }
     }
@@ -525,21 +748,6 @@ fn write_secret_state(
     }
 }
 
-fn restore_secret_snapshot(secrets: &dyn CredentialStore, key: &str, snapshot: &SecretSnapshot) {
-    for field in secret_fields() {
-        let _ = write_secret_state(secrets, key, field, snapshot.get(field).as_deref());
-    }
-}
-
-fn secret_fields() -> [SecretField; 4] {
-    [
-        SecretField::RedisAuth,
-        SecretField::SshPassword,
-        SecretField::SshPassphrase,
-        SecretField::SentinelNodePassword,
-    ]
-}
-
 fn rollback_config(
     path: &Path,
     store: &mut StoredConnections,
@@ -557,7 +765,10 @@ fn rollback_config(
     let _ = write_store(path, store);
 }
 
-fn stored_from_draft(draft: &ConnectionSaveDraft) -> StoredConnectionConfig {
+fn stored_from_draft(
+    draft: &ConnectionSaveDraft,
+    saved_secrets: SavedSecrets,
+) -> StoredConnectionConfig {
     StoredConnectionConfig {
         name: draft.name.clone(),
         host: draft.host.clone(),
@@ -584,10 +795,11 @@ fn stored_from_draft(draft: &ConnectionSaveDraft) -> StoredConnectionConfig {
             .map(|sentinel| StoredSentinelOptions {
                 master_name: sentinel.master_name,
             }),
+        saved_secrets: Some(saved_secrets),
     }
 }
 
-fn validate_draft(draft: &ConnectionSaveDraft, target_secrets: &SecretSnapshot) -> AppResult<()> {
+fn validate_draft(draft: &ConnectionSaveDraft, saved_secrets: SavedSecrets) -> AppResult<()> {
     // 与打开连接时的校验（`config::build_connection_plan`）同一组 code
     let invalid = |code: ErrorCode| Err(AppError::coded(code).into());
     if draft.host.trim().is_empty() {
@@ -600,9 +812,7 @@ fn validate_draft(draft: &ConnectionSaveDraft, target_secrets: &SecretSnapshot) 
         if ssh.host.trim().is_empty() || ssh.username.trim().is_empty() {
             return invalid(ErrorCode::ConfigSshHostRequired);
         }
-        if non_blank(target_secrets.ssh_password.as_deref()).is_none()
-            && non_blank(ssh.privatekey.as_deref()).is_none()
-        {
+        if !saved_secrets.ssh_password && non_blank(ssh.privatekey.as_deref()).is_none() {
             return invalid(ErrorCode::ConfigSshAuthRequired);
         }
     }
@@ -640,7 +850,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
-    use crate::error::AppResult;
+    use crate::error::{AppResult, ErrorArg};
     use crate::models::{
         ConnectionSaveDraft, ConnectionStoreSentinelDraft, ConnectionStoreSshDraft, SslOptions,
     };
@@ -812,6 +1022,7 @@ mod tests {
         assert!(!raw_file.contains("ssh-password"));
         assert!(!raw_file.contains("ssh-passphrase"));
         assert!(!raw_file.contains("sentinel-secret"));
+        assert!(raw_file.contains("\"savedSecrets\""));
     }
 
     #[test]
@@ -1339,5 +1550,849 @@ mod tests {
         let err = list_connections(dir.path(), &secrets).unwrap_err();
 
         assert_eq!(err.payload().code, "connection_store.load_failed");
+    }
+
+    #[derive(Clone, Default)]
+    struct CountingCredentialStore {
+        secrets: Arc<Mutex<HashMap<(String, SecretField), String>>>,
+        gets: Arc<Mutex<Vec<(String, SecretField)>>>,
+        sets: Arc<Mutex<Vec<(String, SecretField)>>>,
+        deletes: Arc<Mutex<Vec<(String, SecretField)>>>,
+        fail_all: bool,
+        fail_keys: Vec<String>,
+        fail_set_field: Option<SecretField>,
+    }
+
+    impl CountingCredentialStore {
+        fn always_failing() -> Self {
+            Self {
+                fail_all: true,
+                ..Self::default()
+            }
+        }
+
+        fn insert_raw(&self, key: &str, field: SecretField, value: &str) {
+            self.secrets
+                .lock()
+                .unwrap()
+                .insert((key.to_string(), field), value.to_string());
+        }
+
+        fn read_raw(&self, key: &str, field: SecretField) -> Option<String> {
+            self.secrets
+                .lock()
+                .unwrap()
+                .get(&(key.to_string(), field))
+                .cloned()
+        }
+
+        fn get_calls(&self) -> Vec<(String, SecretField)> {
+            self.gets.lock().unwrap().clone()
+        }
+
+        fn set_calls(&self) -> Vec<(String, SecretField)> {
+            self.sets.lock().unwrap().clone()
+        }
+
+        fn delete_calls(&self) -> Vec<(String, SecretField)> {
+            self.deletes.lock().unwrap().clone()
+        }
+
+        fn total_calls(&self) -> usize {
+            self.gets.lock().unwrap().len()
+                + self.sets.lock().unwrap().len()
+                + self.deletes.lock().unwrap().len()
+        }
+
+        fn reset_counts(&self) {
+            self.gets.lock().unwrap().clear();
+            self.sets.lock().unwrap().clear();
+            self.deletes.lock().unwrap().clear();
+        }
+    }
+
+    impl CredentialStore for CountingCredentialStore {
+        fn get_secret(
+            &self,
+            connection_key: &str,
+            field: SecretField,
+        ) -> AppResult<Option<String>> {
+            self.gets
+                .lock()
+                .unwrap()
+                .push((connection_key.to_string(), field));
+            if self.fail_all || self.fail_keys.iter().any(|k| k == connection_key) {
+                return Err(connection_store_error(
+                    ErrorCode::ConnectionStoreSecretUnavailable,
+                    "keyring unavailable".into(),
+                ));
+            }
+            Ok(self
+                .secrets
+                .lock()
+                .unwrap()
+                .get(&(connection_key.to_string(), field))
+                .cloned())
+        }
+
+        fn set_secret(
+            &self,
+            connection_key: &str,
+            field: SecretField,
+            value: &str,
+        ) -> AppResult<()> {
+            self.sets
+                .lock()
+                .unwrap()
+                .push((connection_key.to_string(), field));
+            if self.fail_all
+                || self.fail_keys.iter().any(|k| k == connection_key)
+                || self.fail_set_field == Some(field)
+            {
+                return Err(connection_store_error(
+                    ErrorCode::ConnectionStoreSecretWriteFailed,
+                    "forced write failure".into(),
+                ));
+            }
+            self.secrets
+                .lock()
+                .unwrap()
+                .insert((connection_key.to_string(), field), value.to_string());
+            Ok(())
+        }
+
+        fn delete_secret(&self, connection_key: &str, field: SecretField) -> AppResult<()> {
+            self.deletes
+                .lock()
+                .unwrap()
+                .push((connection_key.to_string(), field));
+            if self.fail_all || self.fail_keys.iter().any(|k| k == connection_key) {
+                return Err(connection_store_error(
+                    ErrorCode::ConnectionStoreSecretDeleteFailed,
+                    "forced delete failure".into(),
+                ));
+            }
+            self.secrets
+                .lock()
+                .unwrap()
+                .remove(&(connection_key.to_string(), field));
+            Ok(())
+        }
+    }
+
+    fn plain_draft(key: Option<&str>) -> ConnectionSaveDraft {
+        ConnectionSaveDraft {
+            key: key.map(str::to_string),
+            name: Some("Local Redis".into()),
+            host: "127.0.0.1".into(),
+            port: 6379,
+            username: None,
+            db: None,
+            separator: None,
+            connection_read_only: None,
+            cluster: None,
+            color: None,
+            order: None,
+            auth: None,
+            clear_auth: None,
+            ssl_options: None,
+            ssh_options: None,
+            sentinel_options: None,
+        }
+    }
+
+    #[test]
+    fn broken_keyring_allows_list_get_reorder_save_and_delete_with_zero_calls() {
+        let path = temp_store_path();
+        let healthy = MemoryCredentialStore::default();
+        let mut with_secret = draft(Some("with-secret"));
+        with_secret.ssh_options.as_mut().unwrap().privatekey = None;
+        with_secret.ssh_options.as_mut().unwrap().passphrase = None;
+        with_secret.sentinel_options = None;
+        save_connection(path.path(), &healthy, with_secret).unwrap();
+
+        let broken = CountingCredentialStore::always_failing();
+
+        // 新建无密码连接：零密钥链调用
+        let created =
+            save_connection(path.path(), &broken, plain_draft(Some("no-secret"))).unwrap();
+        assert!(!created.has_auth);
+        assert_eq!(broken.total_calls(), 0);
+
+        // 列表与编辑读取：零密钥链调用，且标志准确
+        let listed = list_connections(path.path(), &broken).unwrap();
+        assert_eq!(listed.len(), 2);
+        let listed_secret = listed.iter().find(|s| s.key == "with-secret").unwrap();
+        assert!(listed_secret.has_auth);
+        assert!(listed_secret.has_ssh_password);
+        assert!(!listed_secret.has_ssh_passphrase);
+        let edit_secret = get_connection(path.path(), &broken, "with-secret").unwrap();
+        assert!(edit_secret.has_auth);
+        assert!(edit_secret.has_ssh_password);
+        assert_eq!(broken.total_calls(), 0);
+
+        // 排序：零密钥链调用
+        let reordered = reorder_connections(
+            path.path(),
+            &broken,
+            vec!["no-secret".into(), "with-secret".into()],
+        )
+        .unwrap();
+        assert_eq!(reordered[0].key, "no-secret");
+        assert_eq!(broken.total_calls(), 0);
+
+        // 编辑无密码连接与保留已有密码（含 SSH 无私钥、靠 savedSecrets.sshPassword 通过校验）的元数据：零密钥链调用
+        let mut edit_plain = plain_draft(Some("no-secret"));
+        edit_plain.name = Some("Renamed Plain".into());
+        save_connection(path.path(), &broken, edit_plain).unwrap();
+
+        let mut edit_meta = draft(Some("with-secret"));
+        edit_meta.name = Some("Renamed Secret".into());
+        edit_meta.auth = None;
+        edit_meta.ssh_options.as_mut().unwrap().password = None;
+        edit_meta.ssh_options.as_mut().unwrap().privatekey = None;
+        edit_meta.ssh_options.as_mut().unwrap().passphrase = None;
+        edit_meta.sentinel_options = None;
+        let updated = save_connection(path.path(), &broken, edit_meta).unwrap();
+        assert_eq!(updated.name, "Renamed Secret");
+        assert!(updated.has_auth);
+        assert!(updated.has_ssh_password);
+        assert_eq!(broken.total_calls(), 0);
+
+        // 删除无密码连接：零密钥链调用
+        delete_connection(path.path(), &broken, "no-secret").unwrap();
+        assert_eq!(broken.total_calls(), 0);
+        assert_eq!(list_connections(path.path(), &broken).unwrap().len(), 1);
+        assert_eq!(broken.total_calls(), 0);
+    }
+
+    #[test]
+    fn legacy_list_backfills_saved_secrets_and_subsequent_calls_skip_keyring() {
+        let path = temp_store_path();
+        let legacy_json = serde_json::json!({
+            "connections": {
+                "plain": {
+                    "name": "Plain",
+                    "host": "127.0.0.1",
+                    "port": 6379
+                },
+                "full": {
+                    "name": "Full",
+                    "host": "redis.local",
+                    "port": 6380,
+                    "sshOptions": {
+                        "host": "bastion.local",
+                        "port": 22,
+                        "username": "ops"
+                    },
+                    "sentinelOptions": {
+                        "masterName": "mymaster"
+                    }
+                }
+            }
+        });
+        std::fs::write(
+            path.path(),
+            serde_json::to_string_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+
+        let secrets = CountingCredentialStore::default();
+        secrets.insert_raw("plain", SecretField::RedisAuth, "p-auth");
+        secrets.insert_raw("full", SecretField::SshPassword, "s-pass");
+        secrets.insert_raw("full", SecretField::SentinelNodePassword, "n-pass");
+
+        let summaries = list_connections(path.path(), &secrets).unwrap();
+        let plain = summaries.iter().find(|s| s.key == "plain").unwrap();
+        assert!(plain.has_auth);
+        assert!(!plain.has_ssh_password);
+
+        let full = summaries.iter().find(|s| s.key == "full").unwrap();
+        assert!(!full.has_auth);
+        assert!(full.has_ssh_password);
+        assert!(!full.has_ssh_passphrase);
+        assert!(full.has_sentinel_node_password);
+
+        // plain 没开 SSH / 哨兵，只探测了 RedisAuth
+        let plain_gets: Vec<_> = secrets
+            .get_calls()
+            .into_iter()
+            .filter(|(k, _)| k == "plain")
+            .collect();
+        assert_eq!(plain_gets, vec![("plain".into(), SecretField::RedisAuth)]);
+
+        // 磁盘已回填 savedSecrets
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(path.path()).unwrap()).unwrap();
+        assert_eq!(
+            on_disk["connections"]["plain"]["savedSecrets"],
+            serde_json::json!({
+                "redisAuth": true,
+                "sshPassword": false,
+                "sshPassphrase": false,
+                "sentinelNodePassword": false
+            })
+        );
+        assert_eq!(
+            on_disk["connections"]["full"]["savedSecrets"],
+            serde_json::json!({
+                "redisAuth": false,
+                "sshPassword": true,
+                "sshPassphrase": false,
+                "sentinelNodePassword": true
+            })
+        );
+
+        // 之后即使密钥链完全不可用，列表、读取与排序也零调用通过
+        let broken = CountingCredentialStore::always_failing();
+        assert_eq!(list_connections(path.path(), &broken).unwrap().len(), 2);
+        assert!(
+            get_connection(path.path(), &broken, "full")
+                .unwrap()
+                .has_ssh_password
+        );
+        reorder_connections(path.path(), &broken, vec!["full".into(), "plain".into()]).unwrap();
+        assert_eq!(broken.total_calls(), 0);
+    }
+
+    #[test]
+    fn legacy_list_partial_failure_degrades_failed_entry_and_backfills_others() {
+        let path = temp_store_path();
+        let legacy_json = serde_json::json!({
+            "connections": {
+                "broken-conn": {
+                    "host": "broken.local",
+                    "port": 6379
+                },
+                "ok-conn": {
+                    "host": "ok.local",
+                    "port": 6379
+                }
+            }
+        });
+        std::fs::write(
+            path.path(),
+            serde_json::to_string_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+
+        let mut secrets = CountingCredentialStore {
+            fail_keys: vec!["broken-conn".into()],
+            ..Default::default()
+        };
+        secrets.insert_raw("broken-conn", SecretField::RedisAuth, "hidden-secret");
+        secrets.insert_raw("ok-conn", SecretField::RedisAuth, "ok-secret");
+
+        let summaries = list_connections(path.path(), &secrets).unwrap();
+        let broken_summary = summaries.iter().find(|s| s.key == "broken-conn").unwrap();
+        let ok_summary = summaries.iter().find(|s| s.key == "ok-conn").unwrap();
+        assert!(!broken_summary.has_auth);
+        assert!(ok_summary.has_auth);
+
+        // 磁盘上 ok-conn 已回填，broken-conn 保持缺省等待下次重试
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(path.path()).unwrap()).unwrap();
+        assert!(on_disk["connections"]["ok-conn"]
+            .get("savedSecrets")
+            .is_some());
+        assert!(on_disk["connections"]["broken-conn"]
+            .get("savedSecrets")
+            .is_none());
+
+        // 密钥链恢复后再次列表：只补 broken-conn，不再读 ok-conn
+        secrets.fail_keys.clear();
+        secrets.reset_counts();
+        let summaries = list_connections(path.path(), &secrets).unwrap();
+        assert!(
+            summaries
+                .iter()
+                .find(|s| s.key == "broken-conn")
+                .unwrap()
+                .has_auth
+        );
+        assert_eq!(
+            secrets.get_calls(),
+            vec![("broken-conn".into(), SecretField::RedisAuth)]
+        );
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(path.path()).unwrap()).unwrap();
+        assert_eq!(
+            on_disk["connections"]["broken-conn"]["savedSecrets"]["redisAuth"],
+            serde_json::json!(true)
+        );
+    }
+
+    #[test]
+    fn legacy_get_connection_backfills_on_success_and_degrades_on_failure() {
+        let path = temp_store_path();
+        let legacy_json = serde_json::json!({
+            "connections": {
+                "conn-a": { "host": "a.local", "port": 6379 },
+                "conn-b": { "host": "b.local", "port": 6379 }
+            }
+        });
+        std::fs::write(
+            path.path(),
+            serde_json::to_string_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+
+        let broken = CountingCredentialStore::always_failing();
+        let degraded = get_connection(path.path(), &broken, "conn-b").unwrap();
+        assert!(!degraded.has_auth);
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(path.path()).unwrap()).unwrap();
+        assert!(on_disk["connections"]["conn-b"]
+            .get("savedSecrets")
+            .is_none());
+
+        let healthy = CountingCredentialStore::default();
+        healthy.insert_raw("conn-a", SecretField::RedisAuth, "a-secret");
+        let loaded = get_connection(path.path(), &healthy, "conn-a").unwrap();
+        assert!(loaded.has_auth);
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(path.path()).unwrap()).unwrap();
+        assert_eq!(
+            on_disk["connections"]["conn-a"]["savedSecrets"]["redisAuth"],
+            serde_json::json!(true)
+        );
+        assert!(on_disk["connections"]["conn-b"]
+            .get("savedSecrets")
+            .is_none());
+
+        // 回填后不再碰密钥链
+        broken.reset_counts();
+        assert!(
+            get_connection(path.path(), &broken, "conn-a")
+                .unwrap()
+                .has_auth
+        );
+        assert_eq!(broken.total_calls(), 0);
+    }
+
+    #[test]
+    fn legacy_reorder_connections_backfills_healthy_and_tolerates_failure() {
+        let path = temp_store_path();
+        let legacy_json = serde_json::json!({
+            "connections": {
+                "a": { "host": "a.local", "port": 6379 },
+                "b": { "host": "b.local", "port": 6379 }
+            }
+        });
+        std::fs::write(
+            path.path(),
+            serde_json::to_string_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+
+        let secrets = CountingCredentialStore {
+            fail_keys: vec!["b".into()],
+            ..Default::default()
+        };
+        secrets.insert_raw("a", SecretField::RedisAuth, "a-secret");
+
+        let summaries =
+            reorder_connections(path.path(), &secrets, vec!["b".into(), "a".into()]).unwrap();
+        assert_eq!(summaries[0].key, "b");
+        assert!(!summaries[0].has_auth);
+        assert_eq!(summaries[1].key, "a");
+        assert!(summaries[1].has_auth);
+
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(path.path()).unwrap()).unwrap();
+        assert_eq!(on_disk["connections"]["b"]["order"], serde_json::json!(0));
+        assert!(on_disk["connections"]["b"].get("savedSecrets").is_none());
+        assert_eq!(on_disk["connections"]["a"]["order"], serde_json::json!(1));
+        assert_eq!(
+            on_disk["connections"]["a"]["savedSecrets"]["redisAuth"],
+            serde_json::json!(true)
+        );
+    }
+
+    #[test]
+    fn legacy_save_connection_backfills_keep_fields_accurately() {
+        let path = temp_store_path();
+        let legacy_json = serde_json::json!({
+            "connections": {
+                "legacy": {
+                    "name": "Old",
+                    "host": "redis.local",
+                    "port": 6379,
+                    "sshOptions": {
+                        "host": "bastion.local",
+                        "port": 22,
+                        "username": "ops"
+                    },
+                    "sentinelOptions": {
+                        "masterName": "mymaster"
+                    }
+                }
+            }
+        });
+        std::fs::write(
+            path.path(),
+            serde_json::to_string_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+
+        let secrets = CountingCredentialStore::default();
+        secrets.insert_raw("legacy", SecretField::RedisAuth, "r-secret");
+        secrets.insert_raw("legacy", SecretField::SshPassword, "s-secret");
+
+        let update = ConnectionSaveDraft {
+            key: Some("legacy".into()),
+            name: Some("Renamed".into()),
+            host: "redis.local".into(),
+            port: 6379,
+            username: None,
+            db: None,
+            separator: None,
+            connection_read_only: None,
+            cluster: None,
+            color: None,
+            order: None,
+            auth: None,
+            clear_auth: None,
+            ssl_options: None,
+            ssh_options: Some(ConnectionStoreSshDraft {
+                host: "bastion.local".into(),
+                port: 22,
+                username: "ops".into(),
+                password: None,
+                clear_password: None,
+                privatekey: None,
+                privatekeybookmark: None,
+                passphrase: None,
+                clear_passphrase: None,
+                timeout: None,
+            }),
+            sentinel_options: Some(ConnectionStoreSentinelDraft {
+                master_name: "mymaster".into(),
+                node_password: None,
+                clear_node_password: None,
+            }),
+        };
+
+        let summary = save_connection(path.path(), &secrets, update).unwrap();
+        assert!(summary.has_auth);
+        assert!(summary.has_ssh_password);
+        assert!(!summary.has_ssh_passphrase);
+        assert!(!summary.has_sentinel_node_password);
+        assert!(secrets.set_calls().is_empty());
+        assert!(secrets.delete_calls().is_empty());
+
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(path.path()).unwrap()).unwrap();
+        assert_eq!(
+            on_disk["connections"]["legacy"]["savedSecrets"],
+            serde_json::json!({
+                "redisAuth": true,
+                "sshPassword": true,
+                "sshPassphrase": false,
+                "sentinelNodePassword": false
+            })
+        );
+    }
+
+    #[test]
+    fn resolve_connection_config_skips_false_flags_reports_secret_missing_and_never_writes() {
+        // 校验 SecretField::ipc_name 与 serde 序列化一致
+        for field in SecretField::all() {
+            assert_eq!(
+                serde_json::to_value(field).unwrap(),
+                serde_json::json!(field.ipc_name())
+            );
+        }
+
+        // 全部标志为 false 时打开不碰密钥链
+        let plain_path = temp_store_path();
+        let broken = CountingCredentialStore::always_failing();
+        save_connection(plain_path.path(), &broken, plain_draft(Some("plain"))).unwrap();
+        let resolved_plain =
+            resolve_connection_config(plain_path.path(), &broken, "plain", None).unwrap();
+        assert_eq!(resolved_plain.auth, None);
+        assert_eq!(broken.total_calls(), 0);
+
+        // 标志为 true 但密钥链里条目被删：每个字段都报 secret_missing 并带精确 field 参数，且绝不回写文件
+        let path = temp_store_path();
+        let secrets = MemoryCredentialStore::default();
+        save_connection(path.path(), &secrets, draft(Some("conn-1"))).unwrap();
+        let before_file = std::fs::read_to_string(path.path()).unwrap();
+
+        let cases = [
+            (SecretField::RedisAuth, "redis-secret", "redisAuth"),
+            (SecretField::SshPassword, "ssh-password", "sshPassword"),
+            (
+                SecretField::SshPassphrase,
+                "ssh-passphrase",
+                "sshPassphrase",
+            ),
+            (
+                SecretField::SentinelNodePassword,
+                "sentinel-secret",
+                "sentinelNodePassword",
+            ),
+        ];
+        for (field, original, expected_name) in cases {
+            secrets.delete_secret("conn-1", field).unwrap();
+            let err = resolve_connection_config(path.path(), &secrets, "conn-1", None).unwrap_err();
+            let payload = err.payload();
+            assert_eq!(payload.code, "connection_store.secret_missing");
+            assert_eq!(
+                payload.args.get("field"),
+                Some(&ErrorArg::Text(expected_name.into()))
+            );
+            assert_eq!(std::fs::read_to_string(path.path()).unwrap(), before_file);
+            secrets.set_secret("conn-1", field, original).unwrap();
+        }
+
+        // 旧配置缺省 savedSecrets 时，密钥链里返回 None 照旧当「没设密码」，不报 secret_missing，也不回写文件
+        let legacy_path = temp_store_path();
+        let legacy_json = serde_json::json!({
+            "connections": {
+                "legacy": {
+                    "host": "redis.local",
+                    "port": 6379,
+                    "sshOptions": {
+                        "host": "bastion.local",
+                        "port": 22,
+                        "username": "ops",
+                        "privatekey": "fixtures/id_ed25519"
+                    },
+                    "sentinelOptions": {
+                        "masterName": "mymaster"
+                    }
+                }
+            }
+        });
+        let legacy_raw = serde_json::to_string_pretty(&legacy_json).unwrap();
+        std::fs::write(legacy_path.path(), &legacy_raw).unwrap();
+
+        let empty = MemoryCredentialStore::default();
+        let resolved_legacy =
+            resolve_connection_config(legacy_path.path(), &empty, "legacy", None).unwrap();
+        assert_eq!(resolved_legacy.auth, None);
+        assert_eq!(resolved_legacy.ssh_options.as_ref().unwrap().password, None);
+        assert_eq!(
+            resolved_legacy.ssh_options.as_ref().unwrap().passphrase,
+            None
+        );
+        assert_eq!(
+            resolved_legacy
+                .sentinel_options
+                .as_ref()
+                .unwrap()
+                .node_password,
+            None
+        );
+        assert_eq!(
+            std::fs::read_to_string(legacy_path.path()).unwrap(),
+            legacy_raw
+        );
+    }
+
+    #[test]
+    fn save_connection_avoids_unnecessary_keyring_calls() {
+        let path = temp_store_path();
+        let secrets = CountingCredentialStore::default();
+
+        // 首次保存只有 redisAuth 与 sshPassword，无 passphrase / sentinel
+        let mut initial = draft(Some("conn-1"));
+        initial.ssh_options.as_mut().unwrap().privatekey = None;
+        initial.ssh_options.as_mut().unwrap().passphrase = None;
+        initial.sentinel_options = None;
+        save_connection(path.path(), &secrets, initial).unwrap();
+        // 新建保存绝不先读密钥链，只写两个非空秘密
+        assert!(secrets.get_calls().is_empty());
+        assert_eq!(
+            secrets.set_calls(),
+            vec![
+                ("conn-1".into(), SecretField::RedisAuth),
+                ("conn-1".into(), SecretField::SshPassword),
+            ]
+        );
+        assert!(secrets.delete_calls().is_empty());
+
+        // 清除本就为 false 的字段 + Keep 已有秘密：零调用
+        secrets.reset_counts();
+        let mut noop = draft(Some("conn-1"));
+        noop.auth = None;
+        noop.ssh_options.as_mut().unwrap().password = None;
+        noop.ssh_options.as_mut().unwrap().privatekey = None;
+        noop.ssh_options.as_mut().unwrap().passphrase = None;
+        noop.ssh_options.as_mut().unwrap().clear_passphrase = Some(true);
+        noop.sentinel_options = None;
+        save_connection(path.path(), &secrets, noop).unwrap();
+        assert_eq!(secrets.total_calls(), 0);
+
+        // 校验失败（清除唯一 SSH 密码且没有私钥）：在读回滚值前就失败，零调用
+        secrets.reset_counts();
+        let mut invalid_clear = draft(Some("conn-1"));
+        invalid_clear.auth = None;
+        invalid_clear.ssh_options.as_mut().unwrap().password = None;
+        invalid_clear.ssh_options.as_mut().unwrap().clear_password = Some(true);
+        invalid_clear.ssh_options.as_mut().unwrap().privatekey = None;
+        invalid_clear.ssh_options.as_mut().unwrap().passphrase = None;
+        invalid_clear.sentinel_options = None;
+        let err = save_connection(path.path(), &secrets, invalid_clear).unwrap_err();
+        assert_eq!(err.payload().code, "config.ssh_auth_required");
+        assert_eq!(secrets.total_calls(), 0);
+
+        // 去掉整个 SSH 段：只读并删 sshPassword，不碰 redisAuth / sshPassphrase / sentinel
+        secrets.reset_counts();
+        let mut drop_ssh = plain_draft(Some("conn-1"));
+        drop_ssh.sentinel_options = Some(ConnectionStoreSentinelDraft {
+            master_name: "mymaster".into(),
+            node_password: None,
+            clear_node_password: None,
+        });
+        let summary = save_connection(path.path(), &secrets, drop_ssh).unwrap();
+        assert!(summary.has_auth);
+        assert!(!summary.has_ssh_password);
+        assert!(!summary.has_sentinel_node_password);
+        assert_eq!(
+            secrets.get_calls(),
+            vec![("conn-1".into(), SecretField::SshPassword)]
+        );
+        assert!(secrets.set_calls().is_empty());
+        assert_eq!(
+            secrets.delete_calls(),
+            vec![("conn-1".into(), SecretField::SshPassword)]
+        );
+
+        // 去掉没有密码的 Sentinel 段：零调用
+        secrets.reset_counts();
+        let drop_sentinel = plain_draft(Some("conn-1"));
+        save_connection(path.path(), &secrets, drop_sentinel).unwrap();
+        assert_eq!(secrets.total_calls(), 0);
+
+        // 写入与现有值相同的 redisAuth：只读一次，跳过 set_secret
+        secrets.reset_counts();
+        let mut same_auth = plain_draft(Some("conn-1"));
+        same_auth.auth = Some("redis-secret".into());
+        save_connection(path.path(), &secrets, same_auth).unwrap();
+        assert_eq!(
+            secrets.get_calls(),
+            vec![("conn-1".into(), SecretField::RedisAuth)]
+        );
+        assert!(secrets.set_calls().is_empty());
+        assert!(secrets.delete_calls().is_empty());
+
+        // 给原本 flag == false 的字段设新值：直接 set，不先 get
+        secrets.reset_counts();
+        let mut add_sentinel_secret = plain_draft(Some("conn-1"));
+        add_sentinel_secret.sentinel_options = Some(ConnectionStoreSentinelDraft {
+            master_name: "mymaster".into(),
+            node_password: Some("new-node-pass".into()),
+            clear_node_password: None,
+        });
+        save_connection(path.path(), &secrets, add_sentinel_secret).unwrap();
+        assert!(secrets.get_calls().is_empty());
+        assert_eq!(
+            secrets.set_calls(),
+            vec![("conn-1".into(), SecretField::SentinelNodePassword)]
+        );
+    }
+
+    #[test]
+    fn save_connection_rollback_restores_only_mutated_fields() {
+        let path = temp_store_path();
+        let mut secrets = CountingCredentialStore::default();
+        let mut initial = draft(Some("conn-1"));
+        initial.sentinel_options = None;
+        save_connection(path.path(), &secrets, initial).unwrap();
+
+        secrets.fail_set_field = Some(SecretField::SshPassword);
+        secrets.reset_counts();
+
+        // 清除 redisAuth（会先删掉），改写 sshPassword（会失败），sshPassphrase 保持 Keep
+        let mut update = draft(Some("conn-1"));
+        update.auth = None;
+        update.clear_auth = Some(true);
+        update.ssh_options.as_mut().unwrap().password = Some("new-ssh".into());
+        update.ssh_options.as_mut().unwrap().passphrase = None;
+        update.sentinel_options = None;
+
+        let err = save_connection(path.path(), &secrets, update).unwrap_err();
+        assert_eq!(err.payload().code, "connection_store.secret_write_failed");
+
+        // redisAuth 已恢复，sshPassword 维持原值，sshPassphrase 从头到尾没被碰过
+        assert_eq!(
+            secrets
+                .read_raw("conn-1", SecretField::RedisAuth)
+                .as_deref(),
+            Some("redis-secret")
+        );
+        assert_eq!(
+            secrets
+                .read_raw("conn-1", SecretField::SshPassword)
+                .as_deref(),
+            Some("ssh-password")
+        );
+        assert_eq!(
+            secrets
+                .read_raw("conn-1", SecretField::SshPassphrase)
+                .as_deref(),
+            Some("ssh-passphrase")
+        );
+        assert!(!secrets
+            .get_calls()
+            .iter()
+            .any(|(_, f)| *f == SecretField::SshPassphrase));
+        assert!(!secrets
+            .set_calls()
+            .iter()
+            .any(|(_, f)| *f == SecretField::SshPassphrase));
+        assert!(!secrets
+            .delete_calls()
+            .iter()
+            .any(|(_, f)| *f == SecretField::SshPassphrase));
+
+        // 磁盘配置已回滚，savedSecrets.redisAuth 仍为 true
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(path.path()).unwrap()).unwrap();
+        assert_eq!(
+            on_disk["connections"]["conn-1"]["savedSecrets"]["redisAuth"],
+            serde_json::json!(true)
+        );
+    }
+
+    #[test]
+    fn delete_connection_only_deletes_true_flags_and_legacy_deletes_all() {
+        let path = temp_store_path();
+        let secrets = CountingCredentialStore::default();
+
+        let mut auth_only = plain_draft(Some("auth-only"));
+        auth_only.auth = Some("only-secret".into());
+        save_connection(path.path(), &secrets, auth_only).unwrap();
+
+        secrets.reset_counts();
+        delete_connection(path.path(), &secrets, "auth-only").unwrap();
+        assert_eq!(
+            secrets.delete_calls(),
+            vec![("auth-only".into(), SecretField::RedisAuth)]
+        );
+        assert!(secrets.get_calls().is_empty());
+
+        // 旧配置缺省 savedSecrets：仍全删四个字段
+        let legacy_json = serde_json::json!({
+            "connections": {
+                "legacy": { "host": "127.0.0.1", "port": 6379 }
+            }
+        });
+        std::fs::write(
+            path.path(),
+            serde_json::to_string_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+        secrets.reset_counts();
+        delete_connection(path.path(), &secrets, "legacy").unwrap();
+        assert_eq!(
+            secrets.delete_calls(),
+            SecretField::all()
+                .into_iter()
+                .map(|field| ("legacy".into(), field))
+                .collect::<Vec<_>>()
+        );
     }
 }

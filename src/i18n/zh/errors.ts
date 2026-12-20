@@ -3,7 +3,14 @@
  * 条目与 `src/types/ipc.ts` 的 `ErrorArgsByCode` 一一对应：少一个 code、参数对不上都编译不过。
  * `detail`（服务端与库的原文）不在这里，由 `AppFault.text` 接在句子后面。
  */
-import type { CliRejectionRule, ErrorArgsByCode, ErrorCode, JsonInvalidReason, StreamBatchOperation } from '@/types/ipc'
+import type {
+  CliRejectionRule,
+  ErrorArgsByCode,
+  ErrorCode,
+  JsonInvalidReason,
+  SecretField,
+  StreamBatchOperation,
+} from '@/types/ipc'
 import { count } from '../helpers'
 import capabilities from './capabilities'
 
@@ -94,6 +101,22 @@ function tooManyIds(operation: StreamBatchOperation, max: number, received: numb
     case 'delete':
     default:
       return `一次最多删除 ${tail}`
+  }
+}
+
+/** 系统密钥链里找不到已保存的凭据：按字段各出一整句。 */
+function secretMissing(field: SecretField): string {
+  switch (field) {
+    case 'redisAuth':
+      return '已保存的连接密码在系统密钥链里找不到了，请编辑连接配置重新填写'
+    case 'sshPassword':
+      return '已保存的 SSH 密码在系统密钥链里找不到了，请编辑连接配置重新填写'
+    case 'sshPassphrase':
+      return '已保存的 SSH 私钥口令在系统密钥链里找不到了，请编辑连接配置重新填写'
+    case 'sentinelNodePassword':
+      return '已保存的哨兵节点密码在系统密钥链里找不到了，请编辑连接配置重新填写'
+    default:
+      return '已保存的连接凭据在系统密钥链里找不到了，请编辑连接配置重新填写'
   }
 }
 
@@ -282,6 +305,7 @@ export default {
   'connection_store.load_failed': '读取连接配置失败',
   'connection_store.save_failed': '保存连接配置失败',
   'connection_store.secret_unavailable': '系统凭据存储不可用',
+  'connection_store.secret_missing': ({ field }) => secretMissing(field),
   'connection_store.secret_read_failed': '读取连接凭据失败',
   'connection_store.secret_write_failed': '保存连接凭据失败',
   'connection_store.secret_delete_failed': '删除连接凭据失败',

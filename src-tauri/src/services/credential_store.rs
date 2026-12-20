@@ -2,12 +2,14 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use keyring::{Entry, Error as KeyringError};
+use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult, ErrorCode};
 
 const KEYRING_SERVICE_NAME: &str = "com.tsubasa.redismanager.connection";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum SecretField {
     RedisAuth,
     SshPassword,
@@ -25,7 +27,17 @@ impl SecretField {
         }
     }
 
-    fn all() -> [SecretField; 4] {
+    /// 跨 IPC 与错误参数用的字段名，与 `#[serde(rename_all = "camelCase")]` 一致。
+    pub const fn ipc_name(self) -> &'static str {
+        match self {
+            SecretField::RedisAuth => "redisAuth",
+            SecretField::SshPassword => "sshPassword",
+            SecretField::SshPassphrase => "sshPassphrase",
+            SecretField::SentinelNodePassword => "sentinelNodePassword",
+        }
+    }
+
+    pub const fn all() -> [SecretField; 4] {
         [
             SecretField::RedisAuth,
             SecretField::SshPassword,

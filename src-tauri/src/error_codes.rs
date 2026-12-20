@@ -226,6 +226,8 @@ error_codes! {
     ConnectionStoreLoadFailed = "connection_store.load_failed" => "Failed to load connections",
     ConnectionStoreSaveFailed = "connection_store.save_failed" => "Failed to save connections",
     ConnectionStoreSecretUnavailable = "connection_store.secret_unavailable" => "Connection secret storage is unavailable",
+    /// args: `field`（`redisAuth` / `sshPassword` / `sshPassphrase` / `sentinelNodePassword`）。
+    ConnectionStoreSecretMissing = "connection_store.secret_missing" => "A saved connection secret is missing from the system keychain",
     ConnectionStoreSecretReadFailed = "connection_store.secret_read_failed" => "Connection secret could not be read",
     ConnectionStoreSecretWriteFailed = "connection_store.secret_write_failed" => "Connection secret could not be saved",
     ConnectionStoreSecretDeleteFailed = "connection_store.secret_delete_failed" => "Connection secret could not be deleted",

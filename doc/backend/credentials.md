@@ -57,6 +57,18 @@
 - 缺省 `savedSecrets` 或连接不在配置文件里时，照旧清理全部四个字段。
 - 始终先删密钥链、成功后再从 `connections.json` 移除并落盘，删密钥链失败时保留配置以便重试。
 
+## 平台 store 与可重试初始化
+
+`credential_store.rs` 直接依赖 `keyring-core` 与三个平台 store crate，不走 `keyring` 便捷层的全局默认 store：
+
+- **三平台 store 与 feature**：
+  - Windows：`windows-native-keyring-store`（默认配置）；
+  - macOS：`apple-native-keyring-store`（`keychain` feature）；
+  - Linux 及其他桌面 Unix：`zbus-secret-service-keyring-store`（`crypto-rust` feature）。
+- **凭据名与升级兼容**：各平台一律使用 `Store::new()` 默认配置，条目经 `store.build(KEYRING_SERVICE_NAME, &account_name(connection_key, field), None)` 构造，不改变 service 名与 `{connection_key}:{field}` 账号名拼法。Windows 下的目标名固定为 `{connection_key}:{field}.com.tsubasa.redismanager.connection`，由 `cfg(windows)` 单测 `windows_target_name_matches_keyring_v1` 通过显式 `target` 修饰符读回并验证。
+- **可重试缓存（`StoreCache`）**：`PLATFORM_STORE` 持有 `Mutex<Option<Arc<keyring_core::CredentialStore>>>`，不调用 `keyring_core::set_default_store`（后者一旦构造失败就粘住不可恢复）。构造失败时不写入缓存，下次调用重新构造；运行时遇到 `NoStorageAccess`、`PlatformFailure` 或 `NoDefaultStore` 时按 `Arc::ptr_eq` 丢弃失效的缓存实例，使密钥服务事后启动、解锁或重启后不必重启应用即可恢复。
+- **错误归类**：store 构造失败，以及上述三类运行时存储不可达错误，统一归为 `ErrorCode::ConnectionStoreSecretUnavailable`；`NoEntry` 在读时返回 `Ok(None)`、删时返回 `Ok(())`；其余错误保留缓存并按操作归为 `ConnectionStoreSecretReadFailed` / `WriteFailed` / `DeleteFailed`。`KeyringCredentialStore` 仍为零大小类型，调用方不感知缓存细节。
+
 ## 不做
 
 - **密钥链不可用时退回明文写进 `connections.json`。** 配置文件只存「是否存了密码」四个布尔标志，绝不落盘密码明文。

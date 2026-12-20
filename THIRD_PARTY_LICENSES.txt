@@ -2884,7 +2884,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 
 ==============================================================================
-53. apple-native-keyring-store 1.0.1, keyring 4.1.5, keyring-core 1.0.0, windows-native-keyring-store 1.1.0, zbus-secret-service-keyring-store 1.0.0
+53. apple-native-keyring-store 1.0.1, keyring-core 1.0.0, windows-native-keyring-store 1.1.0, zbus-secret-service-keyring-store 1.0.0
 ==============================================================================
 
 Apache License
@@ -3090,7 +3090,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-54. apple-native-keyring-store 1.0.1, keyring 4.1.5, keyring-core 1.0.0, windows-native-keyring-store 1.1.0, zbus-secret-service-keyring-store 1.0.0
+54. apple-native-keyring-store 1.0.1, keyring-core 1.0.0, windows-native-keyring-store 1.1.0, zbus-secret-service-keyring-store 1.0.0
 ==============================================================================
 
 Copyright (c) 2016 keyring Developers

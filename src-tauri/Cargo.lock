@@ -2525,18 +2525,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "keyring"
-version = "4.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0298a59b384c540e408a600c8b375a09b49c3f97debc080e2c30675d79a6368a"
-dependencies = [
- "apple-native-keyring-store",
- "keyring-core",
- "windows-native-keyring-store",
- "zbus-secret-service-keyring-store",
-]
-
-[[package]]
 name = "keyring-core"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5598,12 +5586,13 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 name = "tsubasa-redis-manager"
 version = "0.2.0"
 dependencies = [
+ "apple-native-keyring-store",
  "base64 0.22.1",
  "brotli",
  "flate2",
  "fontdb",
  "futures-util",
- "keyring",
+ "keyring-core",
  "redis",
  "reqwest 0.12.28",
  "russh",
@@ -5621,7 +5610,9 @@ dependencies = [
  "thiserror 2.0.19",
  "tokio",
  "uuid",
+ "windows-native-keyring-store",
  "windows-sys 0.61.2",
+ "zbus-secret-service-keyring-store",
 ]
 
 [[package]]

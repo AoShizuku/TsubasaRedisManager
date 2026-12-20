@@ -16,7 +16,7 @@ into the binary and carries no distribution duty.
 Dependencies for every platform Cargo resolves are listed, not only the host
 one, so a macOS or Linux build is covered by the same inventory.
 
-Covered: 57 npm packages, 598 Rust crates.
+Covered: 57 npm packages, 597 Rust crates.
 
 ## npm packages
 
@@ -322,7 +322,6 @@ Covered: 57 npm packages, 598 Rust crates.
 | keccak | 0.2.0 | Apache-2.0 OR MIT |
 | kem | 0.3.0 | Apache-2.0 OR MIT |
 | keyboard-types | 0.7.0 | MIT OR Apache-2.0 |
-| keyring | 4.1.5 | MIT OR Apache-2.0 |
 | keyring-core | 1.0.0 | MIT OR Apache-2.0 |
 | libappindicator | 0.9.0 | Apache-2.0 OR MIT |
 | libappindicator-sys | 0.9.0 | Apache-2.0 OR MIT |

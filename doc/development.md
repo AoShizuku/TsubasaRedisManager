@@ -38,7 +38,8 @@ ACL 场景的用户由测试自己用 `ACL SETUSER … reset` 建、用完删。
 
 脚本是 Node 写的，三个平台共用这一份：Node 本来就是开发前提，不另写 PowerShell 或 bash 版，否则实例矩阵、
 测试清单、环境变量要几处同步。容器一律只绑 `127.0.0.1`；集群是一个容器里跑 6 个节点（`scripts/dev/redis-cluster.sh`，
-理由见它的头部注释），脚本挂进容器执行，所以它钉成 LF（见「CI 与发布」末条）。
+理由见它的头部注释），由 `e2e.mjs` 读出脚本内容直接交给容器的 `sh -c` 执行，不走宿主机 bind mount——
+Windows 客户端连 WSL2 原生 dockerd 或远端守护进程时，Windows 盘符路径无法被 Linux 守护进程直接挂载。
 先拆旧环境再起新的，用 `docker exec` 轮询每个实例就绪（不靠 sleep 猜），失败的测试二进制汇总后以非零退出；
 跑完环境留着，`npm run e2e -- --down` 才拆。
 
@@ -129,7 +130,7 @@ JS 引擎是 JSC。codec 是纯字节逻辑，引擎差异已经出过一次（`
   3. 推送 develop，`gh workflow run ci.yml --ref develop` 跑一次带 macOS 的 CI，等三个平台全绿；
   4. main 快进到该提交，在 main 上打 `v<版本>` tag，推送 main 与 tag。
 - `.gitattributes` 把会被 Linux 的 sh / bash 执行的文件钉成 LF：工作流的 `run:` 块混进 CR，bash 报
-  `$'\r': command not found`；`scripts/dev/*.sh` 挂进容器跑，CRLF 时 sh 报 `set: illegal option -`。
+  `$'\r': command not found`；`scripts/dev/*.sh` 在容器或 Unix shell 里执行时，CRLF 会让 sh 报 `set: illegal option -`。
 
 ## 许可清单
 

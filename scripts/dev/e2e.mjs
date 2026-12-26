@@ -16,6 +16,7 @@
 // 只用 Node 内置模块，不加依赖。
 
 import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -100,11 +101,10 @@ function docker(args, options = {}) {
   return result
 }
 
-function dockerRun(name, { ports, env = [], mount, image, command = [] }) {
+function dockerRun(name, { ports, env = [], image, command = [] }) {
   const args = ['run', '-d', '--name', name]
   for (const [hostPort, containerPort] of ports) args.push('-p', `${HOST}:${hostPort}:${containerPort}`)
   for (const pair of env) args.push('-e', pair)
-  if (mount) args.push('--mount', mount)
   args.push(image, ...command)
   // stderr 直通终端：首次运行要拉镜像，进度与出错原因都在那里
   const result = docker(args, { stdio: ['ignore', 'ignore', 'inherit'] })
@@ -142,15 +142,16 @@ function startEnv() {
   })
 
   // 6 个节点挤在一个容器里，理由见 redis-cluster.sh 头部。
-  // 用 --mount 而不是 -v：-v 用冒号分隔源与目标，Windows 盘符（D:\…）里的冒号要靠 docker 特判；
-  // --mount 是键值对，Docker Desktop 的 Windows 路径与 Linux 原生 Docker 的路径都原样写。
-  // 它按 CSV 解析，source 加引号，路径里有逗号也不会被切开。
+  // 不把脚本 bind mount 进容器，而是读出内容交给 `sh -c`：Windows 客户端连 WSL2 原生 dockerd
+  // 或远端守护进程时，宿主机路径（D:\…）不是 Linux 守护进程里的绝对路径，--mount 会直接报错；
+  // 经参数数组传脚本内容不依赖宿主机路径映射，对 Docker Desktop、WSL2 原生 docker-ce、
+  // Linux 原生与远端守护进程都成立，顺带把 CRLF 归一成 LF。
   console.log(`起集群 (${HOST}:${CLUSTER_PORTS[0]} …${CLUSTER_PORTS.at(-1)})…`)
+  const clusterScript = fs.readFileSync(CLUSTER_SCRIPT, 'utf8').replace(/\r\n/g, '\n')
   dockerRun('tsubasa-cluster', {
     ports: CLUSTER_PORTS.map((port) => [port, port]),
-    mount: `type=bind,"source=${CLUSTER_SCRIPT}",target=/init.sh,readonly`,
     image: IMAGE,
-    command: ['sh', '/init.sh'],
+    command: ['sh', '-c', clusterScript],
   })
 
   for (const spec of MATRIX) {

@@ -450,12 +450,14 @@ cargo metadata 与 package-lock，**看不到这些系统库**，清单会静默
 
 ### 凭据存储
 
-- [ ] **标志与回填**（`feat/credential-flags`）：「是否存了密码记在配置里」。
+- [x] **标志与回填**（`feat/credential-flags`）：「是否存了密码记在配置里」。
   完成：列表、保存、删除不依赖密钥链的单测；旧配置回填；`secret_missing`。
 - [ ] **初始化可重试**（`feat/keyring-core`）：「初始化可重试」，重跑 `gen-notices.mjs`。
   完成：Windows 目标名单测、重试单测；升级实测。
+  进度：已合入 develop，三平台 CI、Windows 目标名与重试单测通过；待覆盖安装升级实测。
 - [ ] **降级与仅本次使用**（`feat/transient-secrets`）：「密钥链不可用不等于连接不可用」，前两项合入后开始。
   完成：降级与回滚的单测；Linux 无 Secret Service 会话的实测。
+  进度：已合入 develop，三平台 CI 与降级/回滚单测通过；待 Linux 无 Secret Service 会话实测。
 
 ### macOS 外壳
 
